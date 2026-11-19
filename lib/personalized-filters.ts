@@ -16,6 +16,10 @@ export const publicationCircuitMatch = (item: Publication, circuit: string) => {
 };
 export const trainingPlatform = (source: string) => { const key = normalizeSearchText(source); return /cenet|inet/.test(key) ? "cenet" : /infod|aulastic/.test(key) ? "infod" : /fdci|capacitacion docente/.test(key) ? "fdci" : "other"; };
 export const publicationSearchText = (item: Publication, now = new Date()) => [item.title, item.summary, item.level, item.area, item.junta, item.location, item.character, item.category, item.source, item.metadata, item.circuit, item.source_circuit_raw, item.kind === "vacante" ? "designaciones vacantes" : "", now.getTime() - new Date(`${item.updated_at}Z`).getTime() < 30 * 864e5 ? "novedades" : ""].join(" ");
+export const publicationMatchesQuery = (item: Publication, query: string, now = new Date()) => {
+  const text = normalizeSearchText(publicationSearchText(item, now));
+  return normalizeSearchText(query).split(" ").filter(Boolean).every(word => text.includes(word));
+};
 
 export function parsePersonalFilters(params: URLSearchParams, kind: PersonalKind): PersonalFilters {
   const filters = Object.fromEntries(Object.keys(emptyPersonalFilters).map(key => [key, params.get(key) ?? emptyPersonalFilters[key as keyof PersonalFilters]])) as PersonalFilters;
@@ -29,7 +33,7 @@ export function parsePersonalFilters(params: URLSearchParams, kind: PersonalKind
 }
 
 export function passesPersonalFilters(item: Publication, profile: Profile, kind: PersonalKind, filters: PersonalFilters, now = new Date()) {
-  if (filters.query.trim() && !normalizeSearchText(publicationSearchText(item, now)).includes(normalizeSearchText(filters.query))) return false;
+  if (filters.query.trim() && !publicationMatchesQuery(item, filters.query, now)) return false;
   if (filters.character !== "todos") {
     if (kind === "vacante" && !matchesCharacter(item.character, filters.character as typeof OFFICIAL_CHARACTERS[number])) return false;
     if (kind === "capacitacion") {
@@ -39,7 +43,6 @@ export function passesPersonalFilters(item: Publication, profile: Profile, kind:
   }
   if (kind === "vacante") {
     if (filters.junta !== "todas" && !matchesJunta(item, filters.junta as typeof OFFICIAL_JUNTAS[number]["id"])) return false;
-    if (filters.circuit !== "todos" && !publicationCircuitMatch(item, filters.circuit)) return false;
     return true;
   }
   if (filters.source.startsWith("platform:")) {
