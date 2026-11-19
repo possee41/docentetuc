@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { normalizeSimeVacancy } from "./sime-publications.ts";
+import { applySimeDetail } from "./sime-publications.ts";
+import { parseSimeCatalogFilters, simeCatalogPage, type SimeCatalogFilters } from "./sime-catalog.ts";
+
+const now = new Date("2026-10-22T15:00:00Z");
+const boardNames = ["Inicial y Primaria", "Secundaria", "Técnica, Agrotécnica y No Formal", "Superior, Especial y Artística"];
+const filters: SimeCatalogFilters = { query: "", junta: "todas", character: "todos", view: "todas" };
+
+test("recorre SIME por junta, palabras y estado sin duplicados ni tope oculto", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec("CREATE TABLE publications(id TEXT PRIMARY KEY,source TEXT,kind TEXT,title TEXT,summary TEXT,level TEXT,area TEXT,junta TEXT,location TEXT,shift TEXT,character TEXT,metadata TEXT,status TEXT,normalized_status TEXT,starts_at TEXT,ends_at TEXT,updated_at TEXT)");
+  const insert = sqlite.prepare("INSERT INTO publications VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  sqlite.exec("BEGIN");
+  for (let n = 1; n <= 501; n++) {
+    const juntaId = n % 4 + 1;
+    const vacancy = { id: n, codigo: `PDVC-20261022-${n}`, caracter: n % 2 ? "SUPLENTE" : "INTERINO", fechaPublicacionInicio: "22/10/2026 08:00", fechaPublicacionFin: n === 1 ? "22/10/2026 09:00" : "23/10/2026 18:00", cargos: n === 2 || n === 500 ? "[9000306/00] ESC. 172 - MAESTRO DE JARDIN" : "[9000306/00] ESC. 172 - PRECEPTOR", abierto: true };
+    let item = normalizeSimeVacancy(vacancy, boardNames[juntaId - 1], juntaId, undefined, now);
+    applySimeDetail(item, { descripcion: "Inscripción online por SIME" }, now.toISOString());
+    item = normalizeSimeVacancy(vacancy, boardNames[juntaId - 1], juntaId, item.metadata, now);
+    insert.run(item.id, item.source, item.kind, item.title, item.summary, item.level, item.area, item.junta, item.location, item.shift, item.character, item.metadata || "{}", item.status, item.status, item.startsAt, item.endsAt, now.toISOString());
+  }
+  sqlite.exec("COMMIT");
+  const db = { prepare: (sql: string) => ({ bind: (...values: string[]) => ({ all: async <T>() => ({ results: sqlite.prepare(sql).all(...values) as T[] }) }) }) };
+  async function collect(selected: SimeCatalogFilters) {
+    let cursor = "";
+    const ids: string[] = [];
+    let scanned = 0;
+    do {
+      const page = await simeCatalogPage(db, selected, cursor, now);
+      ids.push(...page.items.map(item => item.id));
+      scanned += page.scanned;
+      cursor = page.nextCursor || "";
+    } while (cursor);
+    assert.equal(new Set(ids).size, ids.length);
+    return { ids, scanned };
+  }
+  assert.deepEqual((await collect({ ...filters, query: "jardin maestro", junta: "inicial-primaria", character: "Interino" })).ids, ["sime:500"]);
+  assert.deepEqual((await collect({ ...filters, view: "finalizadas" })).ids, ["sime:1"]);
+  const all = await collect(filters);
+  assert.equal(all.ids.length, 500);
+  assert.equal(all.scanned, 501);
+  assert.ok(all.ids.includes("sime:2"));
+  assert.ok(all.ids.includes("sime:500"));
+  for (const junta of ["inicial-primaria", "secundaria", "tecnica", "superior-especial-artistica"]) {
+    assert.ok((await collect({ ...filters, junta })).ids.length > 100, junta);
+  }
+  assert.throws(() => parseSimeCatalogFilters(new URLSearchParams("junta=otra")));
+  await assert.rejects(simeCatalogPage(db, filters, "bad-cursor", now));
+  sqlite.close();
+});

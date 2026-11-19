@@ -11,6 +11,7 @@ export type MatchPublication = {
   kind: string; title: string; summary?: string; level?: string; area?: string; role?: string; junta?: string;
   location?: string; department?: string; locality?: string; shift?: string; character?: string; circuit?: string;
   sourceCircuitRaw?: string; circuitInferenceSource?: string; recipients?: string;
+  positions?: { area?: string; role?: string; shift?: string }[];
 };
 
 export type MatchCriterion = { key: string; label: string; expected: string; matched: boolean; available: boolean; outcome: "MATCH" | "NO_MATCH" | "UNKNOWN"; required: boolean };
@@ -34,6 +35,7 @@ export function designationRoleFromTitle(title: string) {
 }
 
 function publicationCircuit(publication: MatchPublication) {
+  if (publication.circuitInferenceSource === "unavailable") return inferCircuit({});
   const value = normalize(publication.circuit || "");
   const id = value.match(/^(i{1,3}|iv|v|[1-5])$/)?.[1];
   if (id) return inferCircuit({ explicit: `Circuito ${id}` });
@@ -43,6 +45,13 @@ function publicationCircuit(publication: MatchPublication) {
 }
 
 export function profileMatch(publication: MatchPublication, profile: MatchProfile): MatchResult {
+  if (publication.positions?.length) {
+    return publication.positions.map(position => profileMatch({ ...publication, ...position, positions: undefined }, profile))
+      .sort((a, b) => {
+        const rank = (value: MatchResult) => value.criteria.some(criterion => criterion.outcome === "NO_MATCH") ? 0 : value.outcome === "MATCH" ? 2 : 1;
+        return rank(b) - rank(a) || b.matched - a.matched || b.score - a.score || b.confidence - a.confidence;
+      })[0];
+  }
   const criteria: MatchCriterion[] = [];
   const add = (key: string, label: string, expected: ProfileValue, actual: (string | undefined)[], required = true, known?: boolean, inferPositiveMatchWhenUnknown = false) => {
     const wanted = values(expected);
@@ -60,10 +69,10 @@ export function profileMatch(publication: MatchPublication, profile: MatchProfil
   // Junta and level describe the same broad dimension; don't double-count it.
   add(publication.kind === "capacitacion" ? "level" : "junta", publication.kind === "capacitacion" ? "Nivel" : "Junta / nivel", publication.kind === "capacitacion" ? expectedLevel : profile.boards?.length ? expectedBoard : expectedLevel || profile.junta, [publication.junta, publication.level]);
 
-  const role = publication.role || (publication.kind === "vacante" ? designationRoleFromTitle(publication.title) : undefined);
+  const role = publication.role ?? (publication.kind === "vacante" ? designationRoleFromTitle(publication.title) : undefined);
   const preferredAreas = together(profile.areas?.length ? profile.areas : profile.area, profile.subjects);
   if (publication.kind === "vacante") {
-    add("area", "Área o materia", preferredAreas, [publication.area, role]);
+    add("area", "Área o materia", preferredAreas, [publication.area || role]);
     add("role", "Cargo o rol", profile.roles, [role]);
   } else if (publication.kind === "capacitacion") {
     add("area", "Área o interés formativo", together(profile.trainingInterests, preferredAreas), [publication.area, publication.title, publication.summary, publication.recipients], true, Boolean(publication.area?.trim() || publication.recipients?.trim()), true);

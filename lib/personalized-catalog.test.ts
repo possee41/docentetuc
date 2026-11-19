@@ -34,7 +34,7 @@ test("respeta evidencia, umbral, estados y cupo sin falsos positivos", () => {
   const partial = row("vacante", official, { character: "Interino" });
   assert.equal(profileMatch(publicationForMatch(partial), { levels: ["Secundario"], areas: ["Matemática"], roles: ["Profesor de Matemática"], characters: ["Suplente"] }).status, "partial");
   assert.equal(eligiblePersonalPublication(partial, { ...profile, characters: ["Suplente"], personal_match_threshold: 70 }, "vacante", now), false);
-  assert.equal(eligiblePersonalPublication(row("vacante", official, { circuit: "II" }), { ...profile, circuits: ["I"] }, "vacante", now), false);
+  assert.equal(profileMatch(publicationForMatch(row("vacante", official, { circuit: "II", location: "Yerba Buena" })), { circuits: ["I"] }).criteria[0]?.outcome, "UNKNOWN");
   assert.equal(eligiblePersonalPublication(row("vacante", official, { location: "Yerba Buena" }), { ...profile, locality: "San Miguel" }, "vacante", now), false);
   assert.equal(eligiblePersonalPublication(row("vacante", official, { shift: "Tarde" }), { ...profile, shifts: ["Mañana"] }, "vacante", now), false);
   assert.equal(eligiblePersonalPublication(row("vacante", official, { title: "Escuela X - Preceptor", area: "Historia" }), profile, "vacante", now), false);
@@ -57,7 +57,31 @@ test("respeta evidencia, umbral, estados y cupo sin falsos positivos", () => {
   assert.equal(profileMatch({ kind: "vacante", title: "Profesor de Matemática", level: "Secundario" }, { levels: ["Secundario"], roles: ["Profesor de Matemática"], shifts: ["Mañana"], locality: "Capital" }).status, "unknown");
   assert.throws(() => parsePersonalFilters(new URLSearchParams("character=Inexistente"), "vacante"));
   assert.equal(passesPersonalFilters(row("vacante", official, { circuit: "II", shift: "Mañana" }), profile, "vacante", { ...emptyPersonalFilters, circuit: "II", junta: "secundaria", query: "matemática" }, now), true);
-  assert.equal(passesPersonalFilters(row("vacante", official, { circuit: "II" }), profile, "vacante", { ...emptyPersonalFilters, circuit: "I" }, now), false);
+  assert.equal(passesPersonalFilters(row("vacante", official, { circuit: "II" }), profile, "vacante", { ...emptyPersonalFilters, circuit: "I" }, now), true);
+});
+
+test("Para mí conserva coincidencias SIME inciertas con dos pruebas y rechaza conflictos comprobados", () => {
+  const sparse = { ...profile, roles: [], shifts: ["Mañana"], circuits: ["I"] };
+  const item = row("vacante", official);
+  const match = profileMatch(publicationForMatch(item), { boards: sparse.boards, subjects: sparse.subjects, shifts: sparse.shifts, circuits: sparse.circuits });
+  assert.equal(match.outcome, "UNKNOWN");
+  assert.equal(match.matched, 2);
+  assert.equal(eligiblePersonalPublication(item, sparse, "vacante", now), true);
+  assert.equal(eligiblePersonalPublication(item, { ...sparse, subjects: [], areas: [], levels: [] }, "vacante", now), false);
+  assert.equal(eligiblePersonalPublication(row("vacante", official, { area: "Historia" }), sparse, "vacante", now), false);
+  assert.equal(eligiblePersonalPublication(row("vacante", official, { shift: "Tarde" }), sparse, "vacante", now), false);
+  assert.equal(passesPersonalFilters(item, sparse, "vacante", { ...emptyPersonalFilters, query: "profesor escuela matemática", circuit: "V" }, now), true);
+});
+
+test("un pedido SIME con varios cargos evalúa cada cargo completo", () => {
+  const metadata = JSON.stringify({ ...JSON.parse(official), official: { ...JSON.parse(official).official, positions: [
+    { role: "Maestro de Jardín", subject: "Jardín", shift: "Tarde" },
+    { role: "Profesor de Matemática", subject: "Matemática", shift: "Mañana" },
+  ] } });
+  const item = row("vacante", metadata, { title: "Escuela 172 - Maestro de Jardín", area: "Jardín", shift: "" });
+  const second = { ...profile, roles: ["Profesor de Matemática"], subjects: ["Matemática"], areas: [], shifts: ["Mañana"] };
+  assert.equal(eligiblePersonalPublication(item, second, "vacante", now), true);
+  assert.equal(eligiblePersonalPublication(item, { ...second, subjects: ["Jardín"] }, "vacante", now), false);
 });
 
 test("recorre 7.200 publicaciones y encuentra coincidencias después del registro 400 y al final", async () => {

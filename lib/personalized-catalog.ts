@@ -25,11 +25,13 @@ export function hasPersonalCriteria(profile: Profile, kind: PersonalKind) {
 
 export function publicationForMatch(publication: Publication): MatchPublication {
   const training = publication.kind === "capacitacion" ? parseTrainingMetadata(publication.metadata) : null;
+  const positions = publication.source === "SIME" ? officialMetadata(publication)?.positions?.filter(position => position.role || position.subject).map(position => ({ area: position.subject || position.role || "", role: position.role || "", shift: position.shift || "" })) : undefined;
   return { kind: publication.kind, title: publication.title, summary: publication.summary, level: publication.level,
     area: publication.area, role: publication.kind === "vacante" ? designationFacts(publication).role : undefined,
     junta: publication.junta, location: publication.location, shift: publication.shift, character: publication.character,
-    circuit: publication.circuit, sourceCircuitRaw: publication.source_circuit_raw || (training ? [training.recipients, training.content].filter(Boolean).join(" ") : ""),
-    circuitInferenceSource: publication.circuit_inference_source, recipients: training?.recipients };
+    circuit: publication.source === "SIME" ? undefined : publication.circuit, sourceCircuitRaw: publication.source === "SIME" ? "" : publication.source_circuit_raw || (training ? [training.recipients, training.content].filter(Boolean).join(" ") : ""),
+    circuitInferenceSource: publication.source === "SIME" ? "unavailable" : publication.circuit_inference_source,
+    recipients: training?.recipients, positions: positions && positions.length > 1 ? positions : undefined };
 }
 
 export function publicationLifecycleForDisplay(item: Publication, now = new Date()) {
@@ -56,7 +58,15 @@ export function eligiblePersonalPublication(item: Publication, profile: Profile,
   if (item.kind !== kind || officialMetadata(item)?.canonicalId) return false;
   if (kind === "vacante" && (!hasOfficialTopic(item, "INSCRIPCION_SIME") || !["ACTIVE", "UPCOMING"].includes(publicationLifecycleForDisplay(item, now)))) return false;
   if (kind === "capacitacion" && !["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForDisplay(item, now))) return false;
-  return isEligibleMatchResult(profileMatch(publicationForMatch(item), matchProfileFromUser(profile)), profile.personal_match_threshold);
+  const match = profileMatch(publicationForMatch(item), matchProfileFromUser(profile));
+  if (isEligibleMatchResult(match, profile.personal_match_threshold)) return true;
+  // SIME often omits territory/shift. Keep two supported preferences visible in
+  // the catalog as uncertain, while an explicit conflict still excludes them.
+  return kind === "vacante" && item.source === "SIME" && match.outcome === "UNKNOWN"
+    && match.score >= Math.min(100, Math.max(0, profile.personal_match_threshold))
+    && match.criteria.filter(criterion => criterion.outcome === "MATCH").length >= 2
+    && match.criteria.some(criterion => ["area", "role"].includes(criterion.key) && criterion.outcome === "MATCH")
+    && match.criteria.every(criterion => criterion.outcome !== "NO_MATCH");
 }
 
 export const PERSONAL_CATALOG_SQL = `SELECT * FROM publications WHERE kind=? AND id>? ORDER BY id LIMIT ${PERSONAL_SCAN_SIZE + 1}`;
