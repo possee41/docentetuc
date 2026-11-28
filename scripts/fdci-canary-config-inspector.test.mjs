@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createFdciCanaryConfigInspector, FDCI_CANARY_CONFIG as C } from './fdci-canary-config-inspector.mjs';
 
-const info=(count,total_pages=1,page=1)=>({count,total_count:count,page,per_page:100,total_pages});
+const info=(count,total_pages=1,page=1,total_count=count)=>({count,total_count,page,per_page:100,total_pages});
 const envelope=result=>({success:true,errors:[],result});
 const bindingVars=(overrides={}, {includeCanaryFlag=true,codeSha=null}={})=>[
   ['FDCI_AUTOMATION_ENABLED','false'],['FDCI_CANARY_TEST_ENABLED','false'],['FDCI_EXTERNAL_ENABLED','false'],
@@ -29,7 +29,8 @@ function fixture(overrides={}){
     [`/accounts/${C.accountId}/workers/scripts/${C.worker}/subdomain`,{result:{enabled:overrides.workersDev??true,previews_enabled:overrides.previews??false}}],
     [`/accounts/${C.accountId}/workers/subdomain`,{result:{subdomain:'possee41'}}],
     [`/accounts/${C.accountId}/workers/scripts/${C.worker}/schedules`,{result:{schedules:overrides.crons||[]}}],
-    [`/accounts/${C.accountId}/workers/domains`,{result:domains,result_info:info(domains.length)}],
+    // Captured Cloudflare domains response: errors:null and no total_pages.
+    [`/accounts/${C.accountId}/workers/domains`,{errors:null,result:domains,result_info:{page:1,per_page:100,count:domains.length,total_count:domains.length}}],
     ['/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=1&per_page=100',{result:[{id:'zone-1'}],result_info:info(1)}],
     ['/zones/zone-1/workers/routes',{result:routes}],
   ]);
@@ -97,6 +98,16 @@ test('refuses incomplete or unauthorized responses instead of treating them as n
   const deployment=inconsistent.records.get(deploymentsKey);
   inconsistent.records.set(deploymentsKey,{...deployment,result_info:info(1,0)});
   await assert.rejects(makeInspector(evidenceDir,inconsistent.records).inspector.inspect(),/pagination.*incomplete/);
+  const missingPage=fixture();
+  const missingPageDomains=`/accounts/${C.accountId}/workers/domains`;
+  missingPage.records.set(missingPageDomains,{errors:null,result:[],result_info:{page:1,per_page:100,count:0,total_count:1}});
+  await assert.rejects(makeInspector(evidenceDir,missingPage.records).inspector.inspect(),/pagination.*returned 0 of 1/);
+  const domainError=fixture();
+  domainError.records.set(missingPageDomains,{errors:[{code:1000,message:'synthetic'}],result:[],result_info:{page:1,per_page:100,count:0,total_count:0}});
+  await assert.rejects(makeInspector(evidenceDir,domainError.records).inspector.inspect(),/unsuccessful/);
+  const inconsistentDomains=fixture();
+  inconsistentDomains.records.set(missingPageDomains,{errors:null,result:[],result_info:{page:1,per_page:100,count:0,total_count:101,total_pages:1}});
+  await assert.rejects(makeInspector(evidenceDir,inconsistentDomains.records).inspector.inspect(),/pagination.*inconsistent/);
   await assert.rejects(makeInspector(evidenceDir,first.records,{malformPath:'/zones/zone-1/workers/routes'}).inspector.inspect(),/routes response omitted its result array/);
 }));
 
@@ -104,23 +115,25 @@ test('processes paged APIs and accepts the documented unpaged Worker routes shap
   const f=fixture();
   const deploymentsPath=`/accounts/${C.accountId}/workers/scripts/${C.worker}/deployments`;
   const first=f.records.get(deploymentsPath);
-  f.records.set(`${deploymentsPath}?page=1&per_page=100`,{...first,result_info:info(1,2,1)});
-  f.records.set(`${deploymentsPath}?page=2&per_page=100`,{result:{deployments:[{id:'older',strategy:'percentage',versions:[{version_id:'other-version',percentage:100}]}]},result_info:info(1,2,2)});
+  const deploymentRows=[...first.result.deployments,...Array.from({length:99},(_,i)=>({id:`older-${i}`,strategy:'percentage',versions:[{version_id:'other-version',percentage:100}]}))];
+  f.records.set(`${deploymentsPath}?page=1&per_page=100`,{result:{deployments:deploymentRows},result_info:info(100,2,1,101)});
+  f.records.set(`${deploymentsPath}?page=2&per_page=100`,{result:{deployments:[{id:'older-last',strategy:'percentage',versions:[{version_id:'other-version',percentage:100}]}]},result_info:info(1,2,2,101)});
   f.records.set(`/accounts/${C.accountId}/workers/scripts/${C.worker}/versions/other-version`,{result:version('other-version')});
   const domainsPath=`/accounts/${C.accountId}/workers/domains`;
   const zonePath='/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=1&per_page=100';
-  f.records.set(`${domainsPath}?page=1&per_page=100`,{result:[],result_info:info(0,2,1)});
-  f.records.set(`${domainsPath}?page=2&per_page=100`,{result:[],result_info:info(0,2,2)});
-  f.records.set(zonePath,{result:[{id:'zone-1'}],result_info:info(1,2,1)});
-  f.records.set('/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=2&per_page=100',{result:[{id:'zone-2'}],result_info:info(1,2,2)});
+  f.records.set(`${domainsPath}?page=1&per_page=100`,{errors:null,result:Array.from({length:100},(_,i)=>({id:`domain-${i}`,hostname:`d${i}.example`,service:'other-worker'})),result_info:{page:1,per_page:100,count:100,total_count:101}});
+  f.records.set(`${domainsPath}?page=2&per_page=100`,{errors:null,result:[{id:'domain-other',hostname:'other.example',service:'other-worker'}],result_info:{page:2,per_page:100,count:1,total_count:101}});
+  const zoneRows=Array.from({length:100},(_,i)=>({id:`zone-${i+1}`}));
+  f.records.set(zonePath,{result:zoneRows,result_info:info(100,2,1,101)});
+  f.records.set('/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=2&per_page=100',{result:[{id:'zone-101'}],result_info:info(1,2,2,101)});
+  for(const zone of [...zoneRows,{id:'zone-101'}])f.records.set(`/zones/${zone.id}/workers/routes`,{result:[]});
   f.records.set('/zones/zone-1/workers/routes',{result:[{id:'route-a',pattern:'other.example/*',script:'other-worker'}]});
-  f.records.set('/zones/zone-2/workers/routes',{result:[]});
   const {inspector,calls}=makeInspector(evidenceDir,f.records);await inspector.inspect();
   assert.ok(calls.some(call=>call.url.searchParams.get('page')==='2'));
   assert.equal(calls.filter(call=>call.url.pathname.endsWith(domainsPath)).length,2);
   assert.equal(calls.filter(call=>call.url.pathname.endsWith('/zones')).length,2);
   const routeCalls=calls.filter(call=>call.url.pathname.endsWith('/workers/routes'));
-  assert.equal(routeCalls.length,2);
+  assert.equal(routeCalls.length,101);
   assert.ok(routeCalls.every(call=>call.url.search===''));
 }));
 

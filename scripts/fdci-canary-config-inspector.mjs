@@ -75,26 +75,42 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
     } catch { throw new Error('Cloudflare configuration evidence could not be recorded; stopping inspection.'); }
     if (response.status !== 200 || response.redirected || (response.url && response.url !== url.toString()))
       throw new Error(`Cloudflare configuration API returned HTTP ${response.status}; state is indeterminate.`);
-    if (!original || original.success !== true || !Array.isArray(original.errors) || original.errors.length !== 0)
+    // Cloudflare's domains endpoint was captured returning `errors: null` on a
+    // successful HTTP 200 response. Treat only null as the empty error set;
+    // malformed values and non-empty arrays still fail closed.
+    const noErrors = original?.errors === null || (Array.isArray(original?.errors) && original.errors.length === 0);
+    if (!original || original.success !== true || !noErrors)
       throw new Error(`Cloudflare configuration response is incomplete or unsuccessful (${url.pathname}).`);
     return original;
   }
 
   async function paged(path, query, select) {
     const rows = [];
-    let page = 1, pageCount = null;
+    let page = 1, pageCount = null, totalCount = null;
     do {
       const body = await get(path, { ...query, page, per_page: 100 });
       const list = select(body.result);
       const info = body.result_info;
       if (!Array.isArray(list) || !info || info.page !== page || info.per_page !== 100 ||
-          !Number.isInteger(info.total_pages) || info.total_pages < 1 || info.count !== list.length)
+          !Number.isInteger(info.count) || info.count !== list.length ||
+          !Number.isInteger(info.total_count) || info.total_count < 0 || info.count > info.total_count ||
+          (info.total_pages !== undefined && (!Number.isInteger(info.total_pages) || info.total_pages < 1)))
         throw new Error(`Cloudflare pagination for ${path} is incomplete; cannot infer absence.`);
-      if (pageCount === null) pageCount = info.total_pages;
-      else if (pageCount !== info.total_pages) throw new Error(`Cloudflare pagination for ${path} changed during inspection.`);
+      const derivedPages = Math.max(1, Math.ceil(info.total_count / info.per_page));
+      const reportedPages = info.total_pages ?? derivedPages;
+      if (reportedPages !== derivedPages)
+        throw new Error(`Cloudflare pagination for ${path} is inconsistent; cannot infer absence.`);
+      if (pageCount === null) {
+        pageCount = reportedPages;
+        totalCount = info.total_count;
+      } else if (pageCount !== reportedPages || totalCount !== info.total_count) {
+        throw new Error(`Cloudflare pagination for ${path} changed during inspection.`);
+      }
       rows.push(...list);
       page++;
     } while (page <= pageCount);
+    if (rows.length !== totalCount)
+      throw new Error(`Cloudflare pagination for ${path} returned ${rows.length} of ${totalCount} rows; cannot infer absence.`);
     return rows;
   }
 
