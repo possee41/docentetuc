@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { createCanaryD1RestAdapter } from './public-snapshot-canary-d1-rest.mjs';
 import { CANARY_DATABASE, canarySqlForPhase, runCanarySql } from './public-snapshot-canary-db.mjs';
@@ -7,6 +10,13 @@ import { CANARY_DATABASE, canarySqlForPhase, runCanarySql } from './public-snaps
 const token = 'synthetic-token-must-not-leak';
 const meta = { rows_read: 1, rows_written: 0, duration: 0.2, served_by: 'miniflare' };
 const response = (result, status = 200) => new Response(JSON.stringify({ success: true, errors: [], result: [{ success: true, results: result, meta }] }), { status });
+async function withEvidence(run) {
+  const evidenceDir = await mkdtemp(join(tmpdir(), 'fdci-d1-evidence-'));
+  try { await run(evidenceDir); } finally { await rm(evidenceDir, { recursive: true, force: true }); }
+}
+async function readEvidence(dir) {
+  return (await readFile(join(dir, 'cloudflare-d1-responses.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+}
 
 test('fixed endpoint, authorized reads, and raw D1 result metadata are preserved', async () => {
   const calls = [];
@@ -36,6 +46,54 @@ test('phase whitelist rejects arbitrary SQL and disallowed adapter methods befor
   assert.throws(() => createCanaryD1RestAdapter({ token, phase: 'anything' }), /Unsupported/);
   assert.equal(calls, 0);
 });
+
+test('first() preserves original D1 metadata in local evidence before returning its row', async () => withEvidence(async evidenceDir => {
+  const sql = canarySqlForPhase('baseline')[0];
+  const row = { database_name: CANARY_DATABASE.name, database_id: CANARY_DATABASE.id };
+  const adapter = createCanaryD1RestAdapter({ token, phase: 'baseline', evidenceDir, fetchImpl: async () => response([row]) });
+  assert.deepEqual(await adapter.prepare(sql).first(), row);
+  const [entry] = await readEvidence(evidenceDir);
+  assert.equal(entry.phase, 'baseline'); assert.equal(entry.sql, sql); assert.equal(entry.http.status, 200);
+  assert.deepEqual(entry.response.result[0].meta, meta); assert.deepEqual(entry.metadata, meta);
+}));
+
+test('all() preserves original D1 metadata in local evidence', async () => withEvidence(async evidenceDir => {
+  const sql = canarySqlForPhase('baseline')[1];
+  const adapter = createCanaryD1RestAdapter({ token, phase: 'baseline', evidenceDir, fetchImpl: async () => response([]) });
+  const result = await adapter.prepare(sql).all();
+  assert.deepEqual(result.meta, meta);
+  assert.deepEqual((await readEvidence(evidenceDir))[0].metadata, meta);
+}));
+
+test('run() preserves original D1 metadata in local evidence', async () => withEvidence(async evidenceDir => {
+  const sql = canarySqlForPhase('migrations').find(statement => /^CREATE TABLE/.test(statement));
+  const adapter = createCanaryD1RestAdapter({ token, phase: 'migrations', evidenceDir, fetchImpl: async () => response([]) });
+  const result = await adapter.prepare(sql).run();
+  assert.deepEqual(result.meta, meta);
+  assert.deepEqual((await readEvidence(evidenceDir))[0].metadata, meta);
+}));
+
+test('evidence write failure stops processing the D1 response', async () => {
+  const evidenceDir = await mkdtemp(join(tmpdir(), 'fdci-d1-evidence-'));
+  const filePath = join(evidenceDir, 'not-a-directory'); await writeFile(filePath, '');
+  let calls = 0;
+  try {
+    const adapter = createCanaryD1RestAdapter({ token, phase: 'baseline', evidenceDir: filePath, fetchImpl: async () => { calls++; return response([]); } });
+    await assert.rejects(adapter.prepare(canarySqlForPhase('baseline')[0]).first(), /could not be recorded/);
+    assert.equal(calls, 1);
+  } finally { await rm(evidenceDir, { recursive: true, force: true }); }
+});
+
+test('evidence redacts credentials even if reflected by the response', async () => withEvidence(async evidenceDir => {
+  const sql = canarySqlForPhase('baseline')[0];
+  const reflected = { success: true, errors: [], result: [{ success: true, results: [{ value: token }], meta: { ...meta, note: token } }] };
+  const adapter = createCanaryD1RestAdapter({ token, phase: 'baseline', evidenceDir, fetchImpl: async () => new Response(JSON.stringify(reflected)) });
+  await adapter.prepare(sql).first();
+  const text = await readFile(join(evidenceDir, 'cloudflare-d1-responses.jsonl'), 'utf8');
+  assert.equal(text.includes(token), false);
+  const [entry] = await readEvidence(evidenceDir);
+  assert.equal(entry.response.result[0].results[0].value, '[REDACTED]');
+}));
 
 test('runCanarySql drives only the fixed REST phase without rewriting D1 results', async () => {
   const calls = [];

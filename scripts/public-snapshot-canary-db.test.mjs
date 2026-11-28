@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { CANARY_DO_TARGET, createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
 import { canaryMigrationStatements, captureCanaryBaseline, runCanarySql, splitSql, validateCanaryTarget } from './public-snapshot-canary-db.mjs';
 
 const require=createRequire(import.meta.url);
@@ -12,6 +13,16 @@ const {build}=require('../node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild
 const {Miniflare}=require('../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare');
 const config=JSON.parse(readFileSync('wrangler.1.2-public-snapshot-canary.jsonc','utf8'));
 const identity={database_name:'docentetuc-sources-canary-1-2',database_id:'0979f2c2-0e96-4b5c-811b-adcccc2dbd6d'};
+const fakeDoEvidence=async evidenceDir=>{
+  const objectId='a'.repeat(64);
+  const identity={kind:'fdci-canary-do-identity-v1',worker:'docentetuc-web-juntas-canary-1-2',namespaceId:CANARY_DO_TARGET.namespaceId,
+    bindingName:'PUBLIC_SNAPSHOT',logicalName:'public-app-v1',objectId,runtimeName:'wrong-runtime-name',nameMatches:false,
+    derivedBy:'env.PUBLIC_SNAPSHOT.idFromName',database:{name:'docentetuc-sources-canary-1-2',id:'0979f2c2-0e96-4b5c-811b-adcccc2dbd6d',verified:true},
+    effects:{doGet:false,doFetch:false,rpc:false,d1Writes:0,doStorageWrites:0}};
+  const list={success:true,errors:[],result:[{id:objectId,hasStoredData:false}],result_info:{count:1,total_count:1,cursor:null}};
+  return createCanaryDoInspector({token:'synthetic-api',canarySecret:'synthetic-secret',evidenceDir,fetchImpl:async(url)=>
+    new Response(JSON.stringify(new URL(url).pathname===CANARY_DO_TARGET.identityPath?identity:list))}).inspect();
+};
 
 test('fixed Canary config, trigger-aware SQL splitting, actual D1 identity and fail-closed responses',async()=>{
   validateCanaryTarget(config);
@@ -96,21 +107,22 @@ test('fixed Canary config, trigger-aware SQL splitting, actual D1 identity and f
       unverifiedRestoreSql.push(sql);return statement.run();
     }}}};
     await assert.rejects(runCanarySql({config,database:unverifiedDatabase,phase:'restore',baseline,
-      closeCanary:async()=>({status:200,json:async()=>({closed:true}),storageEmpty:false})}),/storage must be confirmed empty/);
+      closeCanary:async()=>({status:200,json:async()=>({closed:true}),storageEmpty:true})}),/inspector evidence is required/);
     assert.deepEqual(unverifiedRestoreSql,[]);
 
     const close=async()=>mf.dispatchFetch('https://canary.local/__fdci_public_snapshot_canary_close',{method:'POST',headers:{'X-DT-Canary-Secret':'synthetic'}});
-    const restored=await runCanarySql({config,database:db,phase:'restore',baseline,closeCanary:async()=>{
+    const blockedRestoreSql=[];
+    const blockedRestoreDb={prepare(sql){const statement=db.prepare(sql);return {first:()=>statement.first(),all:()=>statement.all(),run:async()=>{
+      blockedRestoreSql.push(sql);return statement.run();
+    }}}};
+    await assert.rejects(runCanarySql({config,database:blockedRestoreDb,phase:'restore',baseline,closeCanary:async()=>{
       const response=await close();assert.equal(response.status,200);assert.equal((await response.clone().json()).closed,true);
       const namespace=await mf.getDurableObjectNamespace('PUBLIC_SNAPSHOT');
       const stub=namespace.get(namespace.idFromName('public-app-v1'));
       assert.equal((await stub.inspect()).size,0);
-      return {status:response.status,json:()=>response.json(),storageEmpty:true};
-    }});
-    assert.equal(restored.statements,9);
-    assert.equal((await db.prepare('SELECT count(*) AS n FROM publications').first()).n,baseline.publicationCount);
-    assert.equal((await db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger'").first()).n,3);
-    assert.equal((await db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('fdci_import_checkpoint','public_snapshot_revision')").first()).n,0);
-    assert.equal((await db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name LIKE 'historical_pub_%'").first()).n,3);
+      return {status:response.status,json:()=>response.json(),storageEvidence:await fakeDoEvidence(join(persist,'do-evidence'))};
+    }}),/public-app-v1/);
+    assert.deepEqual(blockedRestoreSql,[]);
+    assert.equal((await db.prepare("SELECT count(*) AS n FROM publications WHERE id LIKE 'fdci:canary:snapshot:20261127:%'").first()).n,152);
   }finally{await mf.dispose();rmSync(persist,{recursive:true,force:true});}
 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { verifyCanaryDoStorageEvidence } from './public-snapshot-canary-do-inspector.mjs';
 
 export const CANARY_DATABASE = Object.freeze({
   worker: 'docentetuc-web-juntas-canary-1-2',
@@ -146,7 +147,8 @@ export async function runCanarySql({ config, database, phase, baseline, closeCan
     const closed = await closeCanary();
     assert.equal(closed?.status, 200, 'Durable Object close did not return HTTP 200');
     assert.equal((await closed.json()).closed, true, 'Durable Object close was not confirmed');
-    assert.equal(closed?.storageEmpty, true, 'Durable Object storage must be confirmed empty before restoration');
+    assert.ok(closed?.storageEvidence, 'Persisted Cloudflare DO inspector evidence is required before restoration');
+    await verifyCanaryDoStorageEvidence(closed.storageEvidence);
     await effectiveIdentity(database);
     await assertFixture(database, baseline, migrations);
   }

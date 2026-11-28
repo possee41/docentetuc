@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { createFdciCanaryConfigInspector } from './fdci-canary-config-inspector.mjs';
+import { createFdciCanaryQuotaInspector, FDCI_CANARY_BUDGET } from './fdci-canary-quota-inspector.mjs';
+import { createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
+import { captureCanaryBaseline, canaryMigrationStatements, splitSql } from './public-snapshot-canary-db.mjs';
+import { createCanaryD1RestAdapter } from './public-snapshot-canary-d1-rest.mjs';
+
+const require = createRequire(import.meta.url);
+const EVIDENCE_DIR = resolve('.wrangler/fdci-preflight-evidence');
+
+async function expectedMigrationObjects() {
+  const { Miniflare } = require('../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare');
+  const mf = new Miniflare({ modules: true, script: 'export default {fetch(){return new Response("local")}}',
+    d1Databases: ['DB'], d1Persist: false });
+  try {
+    const db = await mf.getD1Database('DB');
+    const run = async sql => {
+      const result = await db.prepare(sql).run();
+      assert.equal(result.success, true, `Local migration setup failed: ${sql}`);
+    };
+    for (const sql of splitSql(await (await import('node:fs/promises')).readFile('lib/fixtures/juntas-production-schema-20261121.sql', 'utf8'))) await run(sql);
+    for (const sql of canaryMigrationStatements()) await run(sql);
+    return (await db.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name IN ('fdci_import_checkpoint','public_snapshot_revision','public_snapshot_pub_insert','public_snapshot_pub_update','public_snapshot_pub_delete','public_snapshot_sync_insert','public_snapshot_sync_update','public_snapshot_sync_delete') ORDER BY type,name").all()).results;
+  } finally { await mf.dispose(); }
+}
+
+function verdict({ phase, config, baseline, doInventory, quota }) {
+  const approved = [], rejected = [], manual = [], pending = [];
+  for (const [label, result] of [['configuración efectiva', config], ['baseline D1', baseline],
+    ...(phase === 'postdeploy' ? [['identidad e inventario DO', doInventory]] : [])]) {
+    if (result?.ok) approved.push(label); else if (result?.error) rejected.push(`${label}: ${result.error}`);
+    else pending.push(label);
+  }
+  if (quota?.ok) {
+    const required = quota.value?.requiredManual ?? [];
+    manual.push(...(required.length ? required : ['Cuotas facturables y margen del panel Cloudflare']))
+  } else if (quota?.error) manual.push(`Métricas/cuotas indeterminadas: ${quota.error}`);
+  else manual.push('Cuotas reales y margen disponible aún sin verificar');
+  if (phase === 'predeploy') pending.push('Identidad runtime y mapeo del objeto DO (solo disponible tras despliegue cerrado)');
+  const closedDeployReady = phase === 'predeploy' && approved.length === 2 && rejected.length === 0;
+  return Object.freeze({ phase, approved, rejected, manualConfirmation: [...new Set(manual)], pending,
+    closedCanaryDeployment: phase === 'postdeploy' ? 'NO_APLICA_DESPLIEGUE_YA_REALIZADO'
+      : closedDeployReady ? 'APTO_PARA_AUTORIZACION_SEPARADA' : 'NO_APTO',
+    d1WriteReadiness: 'BLOQUEADO_EJECUTOR_SOLO_LECTURA',
+    writesPerformed: false, measurementsPerformed: false,
+    note: 'Este ejecutor es de solo lectura. El despliegue cerrado, las escrituras D1, GET de medición, cierre y rollback requieren autorizaciones separadas.' });
+}
+
+export async function runFdciPreflight({ phase, token, canarySecret, fetchImpl = globalThis.fetch,
+  evidenceDir = EVIDENCE_DIR, clock = () => new Date(), clients = null }) {
+  assert.ok(['predeploy', 'postdeploy'].includes(phase), 'Phase must be predeploy or postdeploy');
+  assert.equal(typeof token, 'string'); assert.ok(token.length > 0 && !/[\r\n]/.test(token));
+  assert.equal(typeof fetchImpl, 'function');
+  if (phase === 'postdeploy') {
+    assert.equal(typeof canarySecret, 'string', 'Postdeploy phase requires the temporary Canary diagnostic secret');
+    assert.ok(canarySecret.length > 0 && !/[\r\n]/.test(canarySecret));
+  }
+  await mkdir(evidenceDir, { recursive: true });
+  const run = async (label, fn) => {
+    try { return { ok: true, value: await fn() }; }
+    catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+  };
+  const config = await run('config', () => (clients?.config ?? createFdciCanaryConfigInspector({ token, fetchImpl, evidenceDir: join(evidenceDir, 'config') })).inspect());
+  const baseline = await run('baseline', async () => {
+    const database = clients?.database ?? createCanaryD1RestAdapter({ token, phase: 'baseline', fetchImpl, evidenceDir: join(evidenceDir, 'd1') });
+    const configValue = { name: 'docentetuc-web-juntas-canary-1-2',
+      d1_databases: [{ binding: 'DB', database_name: 'docentetuc-sources-canary-1-2', database_id: '0979f2c2-0e96-4b5c-811b-adcccc2dbd6d' }],
+      vars: { JUNTAS_CANARY_DATABASE_ID: '0979f2c2-0e96-4b5c-811b-adcccc2dbd6d' } };
+    const value = await captureCanaryBaseline({ config: configValue, database,
+      expectedMigrationObjects: clients?.expectedMigrationObjects ?? await expectedMigrationObjects() });
+    const file = join(evidenceDir, `d1-baseline-${clock().toISOString().replaceAll(':','-')}-${randomUUID()}.json`);
+    await writeFile(file, JSON.stringify(value), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    return { ...value, evidenceFile: file };
+  });
+  const quota = await run('quota', () => (clients?.quota ?? createFdciCanaryQuotaInspector({ token, fetchImpl,
+    evidenceDir: join(evidenceDir, 'quota'), clock })).inspect());
+  let doInventory = null;
+  if (phase === 'postdeploy') doInventory = await run('do', () => (clients?.do ?? createCanaryDoInspector({
+    token, canarySecret, fetchImpl, evidenceDir: join(evidenceDir, 'do') })).inspect());
+  const result = verdict({ phase, config, baseline, doInventory, quota });
+  const safeResult = { timestamp: clock().toISOString(), result,
+    evidence: { config: config.ok ? 'config/' : null, d1Baseline: baseline.value?.evidenceFile ?? null,
+      d1Responses: 'd1/cloudflare-d1-responses.jsonl', quota: quota.ok ? 'quota/' : null,
+      durableObjects: doInventory?.ok ? 'do/' : null },
+    budget: FDCI_CANARY_BUDGET,
+    quotaReport: quota.ok ? quota.value : null,
+    failures: { config: config.error ?? null, baseline: baseline.error ?? null,
+      quota: quota.error ?? null, do: doInventory?.error ?? null } };
+  const report = join(evidenceDir, `preflight-${phase}-${clock().toISOString().replaceAll(':','-')}-${randomUUID()}.json`);
+  await writeFile(report, JSON.stringify(safeResult, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  return { ...safeResult, reportFile: report };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  try {
+    const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const result = await runFdciPreflight(input);
+    process.stdout.write(`${JSON.stringify({ result: result.result, reportFile: result.reportFile, failures: result.failures }, null, 2)}\n`);
+    if (result.result.rejected.length) process.exitCode = 2;
+  } catch (error) {
+    process.stderr.write(`FDCI preflight stopped safely: ${error instanceof Error ? error.message : 'invalid request'}\n`);
+    process.exitCode = 2;
+  }
+}

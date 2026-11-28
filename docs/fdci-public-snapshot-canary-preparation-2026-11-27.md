@@ -16,7 +16,11 @@ se conserva exactamente para reutilizar la clase y namespace existentes.
    sigue usando `lib/public-snapshot.ts`.
 2. Antes de cualquier despliegue, comprobar por API el nombre efectivo, binding
    D1 exacto, namespace exacto, versión previa, ausencia de Cron y rutas, y los
-   flags FDCI cerrados. Si difiere uno, detenerse. El namespace pertenece al
+   flags FDCI cerrados. `scripts/fdci-canary-config-inspector.mjs` hace esta
+   comprobación con endpoints REST fijos, sigue toda la paginación y archiva las
+   respuestas fuera de Git. Si una respuesta está incompleta o difiere, detenerse.
+   Esta comprobación todavía debe ejecutarse con autorización de lectura remota.
+   El namespace pertenece al
    Worker Canary y sus dos objetos históricos no tienen datos almacenados.
 3. Exportar **la D1 Canary** a `.wrangler/fdci-public-canary/before.sql` y guardar
    versión, lista de objetos, definiciones de los tres triggers históricos,
@@ -105,13 +109,90 @@ el vencimiento de la ventana original, incluso después de reiniciar el objeto.
 byte por byte el SQL de cada objeto nuevo con la definición generada en
 Miniflare/workerd. Un trigger alterado conservando su nombre hace abortar la
 restauración. También verifica datos históricos y esquema antes y después del
-cierre. Exige HTTP 200 con `closed:true` y confirmación externa
-`storageEmpty:true` obtenida mediante la consulta autorizada del objeto Canary
-fijo. Si identidad, baseline, DDL o cierre no coinciden, no ejecuta ningún
+cierre. Exige HTTP 200 con `closed:true` y un recibo persistido del inspector
+`scripts/public-snapshot-canary-do-inspector.mjs`; no acepta un booleano
+`storageEmpty` suministrado por quien ejecuta. El inspector consulta el endpoint
+oficial [List Objects in a Durable Object namespace](https://developers.cloudflare.com/api/resources/durable_objects/subresources/namespaces/subresources/objects/methods/list/) del namespace fijo, procesa todos los cursores, conserva las
+respuestas originales y valida el ID exacto y `hasStoredData:false`. El recibo
+queda fuera de Git en `.wrangler/fdci-do-evidence/` y el restaurador verifica su
+SHA-256, namespace, ID y páginas antes de cualquier `DELETE` o `DROP`.
+
+El endpoint de listado entrega IDs y `hasStoredData`, pero no nombres lógicos.
+El bundle Canary incorpora `POST /__fdci_public_snapshot_canary_identity`, una
+ruta privada que exige la clave temporal y la identidad efectiva de D1, incluso
+con la ventana cerrada. Deriva el ID exclusivamente mediante
+`env.PUBLIC_SNAPSHOT.idFromName('public-app-v1')`; no llama `get()`, `fetch()` ni
+RPC y no escribe D1 o almacenamiento DO. La ruta solo existe en el bundle Canary.
+El inspector obtiene primero esa evidencia del Worker y la vincula por hash con
+el inventario paginado de DO; no acepta IDs manuales ni deduce el objeto por
+posición. Todavía no se ha consultado el Canary ni se ha obtenido un ID remoto:
+esta verificación queda para el despliegue cerrado posteriormente autorizado.
+Sin ambos registros verificables no existe autorización suficiente para
+restaurar. Si identidad, baseline, DDL o cierre no coinciden, no ejecuta ningún
 `DELETE` ni `DROP`. Revalida la identidad antes de cada sentencia y exige
 `success:true`, resultados y metadatos válidos. El archivo
 `scripts/public-snapshot-canary-restore.sql` es deliberadamente no ejecutable;
 no usar `wrangler d1 execute --file` para restaurar.
+
+El inspector independiente `scripts/fdci-canary-config-inspector.mjs` consulta
+versiones activas y porcentajes, versión de rollback, bindings efectivos, flags,
+workers.dev, previews, dominios, rutas y Cron. Solo hace GET contra destinos
+fijos; guarda las respuestas fuera de Git, redacta valores sensibles y falla
+cerrado ante errores, permisos insuficientes o paginación incompleta. Sus
+pruebas usan HTTP simulado; esta tarea no realizó consultas remotas.
+
+## Métricas y presupuesto operativo
+
+`scripts/fdci-canary-quota-inspector.mjs` usa únicamente las consultas de
+GraphQL Analytics documentadas para Workers, D1 y Durable Objects, con fechas
+calculadas en UTC y cuenta fija. Guarda cada respuesta GraphQL fuera de Git,
+no guarda la cabecera `Authorization`, no reintenta y rechaza HTTP/GraphQL
+fallidos o una cuenta incompleta. El token requiere permiso de lectura analítica;
+no se creó ni probó uno en esta tarea. Su uso local posterior, cuando se autorice
+la consulta remota, es importar `createFdciCanaryQuotaInspector`, pasar
+`process.env.CLOUDFLARE_API_TOKEN` y llamar `inspect()`; la evidencia va a
+`.wrangler/fdci-quota-evidence/`.
+
+El verificador muestra solicitudes Workers, percentiles CPU crudos por bucket,
+filas y tamaño D1, solicitudes/CPU cruda DO y presupuesto. No suma percentiles
+como CPU total ni compara el valor crudo de GraphQL con el límite de 10 ms: la
+documentación consultada no especifica unidad para esos campos. La CPU nativa
+por invocación se debe leer en Workers → Observability → Invocation Logs. Los
+ejemplos públicos de GraphQL DO documentan `cpuTime`, no equivalencia con
+duración facturable en GB-s ni lecturas/escrituras SQLite; tampoco dan una
+dimensión suficiente para atribuir esas métricas al namespace Canary. Esos
+campos quedan nulos y se señalan para revisión en Durable Objects → Metrics.
+Observability de logs/trazas se revisa en Observability → Billable Usage, no se
+trata como métrica GraphQL ni se supone que falte consumo por mostrar cero.
+
+Desde el 01/12/2026 Cloudflare anuncia para Free 500.000.000 bytes de ingesta
+diaria compartida y siete días de retención. La cuota y el uso efectivos todavía
+deben comprobarse en Billable Usage. Los datasets adaptativos no aportan un
+watermark uniforme; por eso este inspector informa frescura y muestreo como no
+verificados y no puede producir `APTO` por sí solo. Aun si una cuota conocida
+resulta insuficiente, produce `NO_APTO`.
+
+Presupuesto revisado para el ejecutor de preflight (estimación operativa, no uso
+observado): las fases `Predeploy` y `Postdeploy` ejecutan cada una tres lecturas
+D1 REST (identidad, inventario y publicaciones), seis consultas GraphQL por fase
+y las consultas GET de configuración, cuya cantidad depende de la paginación de
+zonas/rutas. Se suman seis lecturas D1 y seis consultas GraphQL al recorrido
+anterior: 79 llamadas D1 estimadas, ≈3.897 filas leídas asumiendo 248
+publicaciones para cada baseline, ≈1.826 filas escritas más efectos DDL no
+medidos, y 12 consultas GraphQL. La cifra D1 no incluye el costo facturable del
+respaldo/export; se concilia con `meta.rows_read`/`meta.rows_written` en las
+evidencias locales. Antes de restaurar: 61 llamadas y ≈3.888 filas leídas bajo
+esa misma suposición; reserva independiente para restauración: al menos 18
+llamadas, nueve lecturas de identidad y 152 eliminaciones de fixture, más DDL.
+El número de filas baseline es variable y se recalcula con cada ejecución. Se
+mantienen 26 solicitudes Worker como presupuesto (21 operación y 5 de cierre),
+25 DO (20 operación y 5 reservadas) y exactamente dos GET de medición. Las
+consultas API de configuración/DO y la paginación se contabilizan aparte y no
+son solicitudes Worker/DO; su número depende del inventario. Se conserva el
+colchón interno del 20 %, sin asumir que sustituye el margen real del panel.
+Los límites/cuotas efectivas de Workers, D1, DO y Observability requieren
+verificación manual; valores ausentes o sin watermark dejan el ensayo
+`INDETERMINADO` y no autorizan consumo.
 
 Al iniciar ejecución, configurar el Worker a cerrado inmediatamente tras cada
 fallo. Ante despliegue fallido no abrir la ventana; ante fallo de GET, vencimiento,
@@ -137,8 +218,8 @@ Presupuesto del ciclo completo (estimación, no consumo real ni saldo restante):
 
 | Recurso | Presupuesto previsto | Notas |
 | --- | ---: | --- |
-| Llamadas API D1 | 72 estimadas | 20 sentencias SQL, 20 identidades previas, 26 consultas de baseline/inventario/verificación/cierre y 6 lecturas D1 frías. No incluye el export; no es un máximo contractual. |
-| Filas D1 leídas | ≈3.400 | Estimación para publicaciones y fechas del fixture, consultas de identidad y verificaciones. Conciliar con cada `meta.rows_read`. |
+| Llamadas API D1 | 79 estimadas | Incluye 6 lecturas de preflight (3 por fase); 20 sentencias, 20 identidades previas, 26 consultas de control y 6 lecturas frías. Export y DDL no cuantificados; no es máximo contractual. |
+| Filas D1 leídas | ≈3.897 | Incluye dos baselines con 248 publicaciones cada uno como supuesto; variable con el catálogo efectivo. Conciliar con cada `meta.rows_read`. |
 | Filas D1 escritas | ≈1.826 + DDL | Incluye inserción/eliminación de 152 publicaciones, disparadores e índices; DDL puede añadir consumo. Conciliar con cada `meta.rows_written`. |
 | Export D1 | 1 | El respaldo queda local y fuera de Git. Lecturas facturables del export no cuantificadas. |
 | Solicitudes Worker | Tope 25 | Incluye validaciones, exactamente dos GET de medición, los dos POST de cierre, comprobación posterior y contingencias. |
@@ -147,14 +228,68 @@ Presupuesto del ciclo completo (estimación, no consumo real ni saldo restante):
 | Observabilidad | Hasta 25 invocaciones Worker + 25 DO | Muestreo 100 % solo durante Canary; requiere CPU y trazas verificables para los dos GET. |
 | Reserva para restauración | Dentro de los topes anteriores | Separar del presupuesto de ensayo y no consumirla en reintentos. Si el margen disponible no alcanza, no comenzar. |
 
-El cálculo anterior de 74 llamadas D1 era una estimación del flujo previo. Con las
-verificaciones exactas de esquema y el cierre actual, el recorrido se estima en
-72, sin prometer que sea un máximo: cualquier control adicional aumenta el total.
-Las 20 sentencias abarcan migraciones, fixture y limpieza; las identidades y
-validaciones son llamadas API separadas. El propietario confirmó visualmente el
+El cálculo de 79 llamadas es estimativo: las 20 sentencias abarcan migraciones,
+fixture y limpieza; las identidades y validaciones son llamadas API separadas.
+Los baselines añadidos por el preflight consultan toda la tabla histórica de
+publicaciones en dos fases; el tamaño real puede cambiar la cuenta de filas. El propietario confirmó visualmente el
 plan Workers Free y zona Free el 28/11/2026, sin método de pago. Sigue pendiente
 consultar consumo y margen operativo antes del ensayo. La cuota restante no se
 deduce del plan contratado ni de los agregados de uso.
+
+## Ejecutor consolidado de preflight (solo lectura)
+
+Desde la raíz del worktree, Windows PowerShell 5.1 ejecuta el orquestador Node
+sin token en argumentos, variables de entorno ni archivos temporales:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\fdci-canary-preflight.ps1 -Phase Predeploy
+```
+
+`Read-Host -AsSecureString` oculta el token. Para la fase posterior a un
+despliegue Canary cerrado, usar `-Phase Postdeploy`; el wrapper pide además la
+clave diagnóstica temporal también oculta. El token solo se envía al proceso
+Node por stdin y no se guarda ni imprime. Evidencias y reporte consolidado se
+escriben bajo `.wrangler/fdci-preflight-evidence/`, excluido de Git. El reporte
+guarda el baseline completo de publicaciones; proteger ese directorio como dato
+privado y no adjuntarlo a Git/issues.
+
+`Predeploy` verifica configuración/bindings/versiones/rutas/Cron/flags,
+consulta baseline D1 y ausencia de objetos/fixtures de migración, inventaría
+cuotas y diferencia datos manuales pendientes. Solo si configuración y
+baseline pasan informa `APTO_PARA_AUTORIZACION_SEPARADA` para un despliegue
+cerrado. No exige la identidad DO que solo puede obtenerse del binding runtime
+después de ese despliegue. Ejecutar `Postdeploy` con la ventana cerrada y antes
+de cualquier migración: añade el diagnóstico privado y listado paginado del
+objeto DO, y vuelve a validar D1. Ninguna fase abre la ventana,
+despliega, escribe D1/DO, ni hace GET públicos. El ejecutor no habilita por sí
+mismo migraciones: aun con prechecks correctos, toda escritura requiere nueva
+autorización y el procedimiento existente `runCanarySql()`.
+
+Permisos mínimos funcionales del API token: lectura de configuración Workers
+(scripts/deployments/versions/subdomain/schedules/domains/routes), consulta
+SQL D1 en la base Canary, lectura de Durable Objects/namespace y Analytics
+Read para GraphQL; limitar cuenta y recursos Canary donde Cloudflare lo permita.
+El API D1 ejecuta SQL mediante POST aunque el adaptador acepta exclusivamente
+tres sentencias `SELECT`. El permiso exacto que Cloudflare exige a ese endpoint
+debe comprobarse en el editor de token antes de usarlo: si exige D1 Edit, ese
+alcance puede permitir escrituras fuera de este ejecutor y no cumple mínimo
+privilegio de solo lectura. En ese caso, no ejecutar el preflight D1 hasta que
+el propietario decida una alternativa aprobada. No conceder Workers Edit,
+permisos de secretos ni despliegue.
+
+Confirmaciones manuales antes de medición/escritura: verificar en el panel
+consumo restante y margen para Requests/CPU Workers, filas y almacenamiento D1,
+solicitudes/duración facturable/almacenamiento DO y Observability. Comparar
+Invocation Logs para CPU nativa por Worker, Metrics para DO/SQLite y Billable
+Usage para logs/trazas; los agregados disponibles no verifican esas métricas ni
+la frescura completa. Mantener sin consumir la reserva mínima independiente de
+restauración (18 llamadas D1, cinco Workers y cinco DO dentro de los topes
+totales), exactamente dos GET de medición, y detenerse si el margen de cualquier
+recurso no cubre operación + restauración + colchón. Los presupuestos no son
+cuotas observadas ni garantías de saldo gratuito.
+
+El preflight actual no ejecutó llamadas remotas. La evidencia del plan Free
+confirmada visualmente por el propietario tampoco acredita consumo disponible.
 
 Luego ejecutar la fase `restore` del mismo `runCanarySql()` solo tras el cierre
 confirmado y con el baseline capturado antes de las migraciones. Compara el

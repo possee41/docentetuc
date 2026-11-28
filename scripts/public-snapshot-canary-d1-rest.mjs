@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { appendFile, mkdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { canarySqlForPhase, CANARY_DATABASE } from './public-snapshot-canary-db.mjs';
 
 const ACCOUNT_ID = '6bbc3dae7e111660f0c835677ceffb69';
@@ -11,7 +13,8 @@ const READS = new Set([
   "SELECT count(*) AS count FROM publications WHERE id LIKE 'fdci:canary:snapshot:20261127:%'",
 ]);
 
-export function createCanaryD1RestAdapter({ token, phase, fetchImpl = globalThis.fetch }) {
+export function createCanaryD1RestAdapter({ token, phase, fetchImpl = globalThis.fetch,
+  evidenceDir = resolve('.wrangler/fdci-d1-evidence') }) {
   assert.equal(CANARY_DATABASE.id, DATABASE_ID);
   assert.equal(typeof token, 'string');
   assert.ok(token.length > 0 && !/[\r\n]/.test(token), 'A valid Cloudflare API token is required');
@@ -33,13 +36,33 @@ export function createCanaryD1RestAdapter({ token, phase, fetchImpl = globalThis
     } catch {
       throw new Error('Cloudflare D1 transport failed; outcome may be ambiguous. Inspect before continuing.');
     }
-    if (!response || !Number.isInteger(response.status) || response.status !== 200 || response.redirected ||
-        (response.url && response.url !== ENDPOINT)) {
-      throw new Error(`Cloudflare D1 returned an unexpected HTTP response (${response.status}).`);
-    }
+    if (!response || !Number.isInteger(response.status))
+      throw new Error('Cloudflare D1 returned no usable HTTP response; outcome may be ambiguous. Inspect before continuing.');
+    let rawBody;
+    try { rawBody = await response.text(); }
+    catch { throw new Error('Cloudflare D1 response body could not be read; outcome may be ambiguous. Inspect before continuing.'); }
     let envelope;
-    try { envelope = await response.json(); }
-    catch { throw new Error('Cloudflare D1 returned invalid JSON; outcome may be ambiguous. Inspect before continuing.'); }
+    try { envelope = JSON.parse(rawBody); } catch { /* Preserve malformed bodies before failing closed. */ }
+    const evidence = {
+      timestamp: new Date().toISOString(), phase, sql,
+      http: { status: response.status, statusText: response.statusText, url: response.url || ENDPOINT },
+      response: envelope ?? null, rawBody, metadata: envelope?.result?.[0]?.meta ?? null,
+    };
+    let evidenceLine = JSON.stringify(evidence);
+    if (token) evidenceLine = evidenceLine.replaceAll(token, '[REDACTED]');
+    const safeEvidence = JSON.parse(evidenceLine);
+    try {
+      await mkdir(evidenceDir, { recursive: true });
+      await appendFile(join(evidenceDir, 'cloudflare-d1-responses.jsonl'), `${evidenceLine}\n`, { encoding: 'utf8', mode: 0o600 });
+    } catch {
+      throw new Error('Cloudflare D1 evidence could not be recorded; stopping before processing the response.');
+    }
+    if (response.status !== 200 || response.redirected || (response.url && response.url !== ENDPOINT))
+      throw new Error(`Cloudflare D1 returned an unexpected HTTP response (${response.status}).`);
+    if (envelope === undefined) {
+      throw new Error('Cloudflare D1 returned invalid JSON; outcome may be ambiguous. Inspect evidence before continuing.');
+    }
+    envelope = safeEvidence.response;
     if (envelope?.success !== true || !Array.isArray(envelope.errors) || envelope.errors.length !== 0 ||
         !Array.isArray(envelope.result) || envelope.result.length !== 1) {
       throw new Error('Cloudflare D1 response envelope is unsuccessful or ambiguous; inspect before continuing.');

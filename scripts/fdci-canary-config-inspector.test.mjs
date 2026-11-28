@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createFdciCanaryConfigInspector, FDCI_CANARY_CONFIG as C } from './fdci-canary-config-inspector.mjs';
+
+const info=(count,total_pages=1,page=1)=>({count,total_count:count,page,per_page:100,total_pages});
+const envelope=result=>({success:true,errors:[],result});
+const bindingVars=(overrides={})=>[
+  ['FDCI_AUTOMATION_ENABLED','false'],['FDCI_CANARY_TEST_ENABLED','false'],['FDCI_EXTERNAL_ENABLED','false'],
+  ['FDCI_PERSONAL_ACTIONS_ENABLED','false'],['PUBLIC_SNAPSHOT_CANARY_ENABLED','false'],
+  ['JUNTAS_CANARY_DATABASE_ID',C.d1Id],['LEGACY_SYNC_PAUSED','true'],['PUSH_DISPATCH_MODE','disabled'],
+  ...Object.entries(overrides),
+].map(([name,text])=>({name,type:'plain_text',text}));
+function version(id=C.rollbackVersionId,overrides={}){return {id,resources:{bindings:[
+  {name:'DB',type:'d1',database_id:overrides.d1Id??C.d1Id},
+  {name:'PUBLIC_SNAPSHOT',type:'durable_object_namespace',namespace_id:overrides.namespaceId??C.doNamespaceId},
+  ...bindingVars(overrides.flags),...(overrides.extraBindings||[]),
+]}};}
+function fixture(overrides={}){
+  const activeId='active-canary-version';
+  const routes=overrides.routes||[];const domains=overrides.domains||[];
+  const records=new Map([
+    [`/accounts/${C.accountId}/workers/scripts/${C.worker}/deployments`,{result:{deployments:[{id:'deployment-1',strategy:'percentage',versions:[{version_id:activeId,percentage:100}]}]},result_info:info(1)}],
+    [`/accounts/${C.accountId}/workers/scripts/${C.worker}/versions/${activeId}`,{result:version(activeId,overrides.activeVersion)}],
+    [`/accounts/${C.accountId}/workers/scripts/${C.worker}/versions/${C.rollbackVersionId}`,{result:version(C.rollbackVersionId,overrides.rollbackVersion)}],
+    [`/accounts/${C.accountId}/workers/scripts/${C.worker}/subdomain`,{result:{enabled:overrides.workersDev??true,previews_enabled:overrides.previews??false}}],
+    [`/accounts/${C.accountId}/workers/subdomain`,{result:{subdomain:'possee41'}}],
+    [`/accounts/${C.accountId}/workers/scripts/${C.worker}/schedules`,{result:{schedules:overrides.crons||[]}}],
+    [`/accounts/${C.accountId}/workers/domains`,{result:domains,result_info:info(domains.length)}],
+    ['/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=1&per_page=100',{result:[{id:'zone-1'}],result_info:info(1)}],
+    ['/zones/zone-1/workers/routes?page=1&per_page=100',{result:routes,result_info:info(routes.length)}],
+  ]);
+  return {records,activeId};
+}
+async function withEvidence(run){const evidenceDir=await mkdtemp(join(tmpdir(),'fdci-config-inspector-'));try{await run(evidenceDir);}finally{await rm(evidenceDir,{recursive:true,force:true});}}
+function makeInspector(evidenceDir,records,{statusFor=()=>200,malformPath=null}={}){
+  const calls=[];
+  const fetchImpl=async(input,options)=>{
+    const url=new URL(input);calls.push({url,options});
+    if(options.method!=='GET')throw new Error('non-read method');
+    const pathname=url.pathname.replace(/^\/client\/v4/,'');
+    const key=pathname+url.search;
+    const selected=records.get(key)??records.get(pathname);
+    const body=key===malformPath?{success:true,errors:[],result:{}}:
+      selected && selected.success === undefined ? {success:true,errors:[],...selected} : selected;
+    return new Response(JSON.stringify(body),{status:statusFor(key,pathname)});
+  };
+  return {inspector:createFdciCanaryConfigInspector({token:'synthetic-token-never-log',fetchImpl,evidenceDir}),calls};
+}
+
+test('verifies active and rollback versions, effective bindings, domains/routes/Cron and workers.dev',async()=>withEvidence(async evidenceDir=>{
+  const f=fixture();const {inspector,calls}=makeInspector(evidenceDir,f.records);
+  const result=await inspector.inspect();
+  assert.equal(result.worker,C.worker);assert.equal(result.activeDeployment.versions[0].versionId,f.activeId);
+  assert.equal(result.activeDeployment.versions[0].percentage,100);assert.equal(result.rollbackVersion.id,C.rollbackVersionId);
+  assert.equal(result.workersDev.host,`${C.worker}.possee41.workers.dev`);assert.equal(result.workersDev.enabled,true);
+  assert.deepEqual(result.crons,[]);assert.deepEqual(result.routes,[]);assert.deepEqual(result.domains,[]);
+  assert.ok(calls.length>=9);assert.ok(calls.every(call=>call.options.method==='GET'&&call.options.redirect==='manual'));
+  assert.equal(calls.some(call=>call.options.body!==undefined),false);
+  const files=await readdir(evidenceDir);assert.equal(files.length,calls.length);
+  for(const file of files){const text=await readFile(join(evidenceDir,file),'utf8');assert.equal(text.includes('synthetic-token-never-log'),false);}
+}));
+
+test('rejects incorrect D1, Durable Object, FDCI flags, Cron, routes, domains, or preview settings',async()=>withEvidence(async evidenceDir=>{
+  const variants=[
+    fixture({activeVersion:{d1Id:'production-db'}}),
+    fixture({activeVersion:{namespaceId:'production-do'}}),
+    fixture({activeVersion:{flags:{FDCI_AUTOMATION_ENABLED:'true'}}}),
+    fixture({activeVersion:{flags:{JUNTAS_CANARY_DATABASE_ID:'production-db'}}}),
+    fixture({crons:[{cron:'* * * * *'}]}),
+    fixture({routes:[{id:'route',pattern:'example.com/*',script:C.worker}]}),
+    fixture({domains:[{id:'domain',hostname:'canary.example.com',service:C.worker}]}),
+    fixture({previews:true}),
+    fixture({workersDev:false}),
+  ];
+  for(const f of variants){const {inspector}=makeInspector(evidenceDir,f.records);await assert.rejects(inspector.inspect());}
+}));
+
+test('refuses incomplete or unauthorized responses instead of treating them as no routes or Cron',async()=>withEvidence(async evidenceDir=>{
+  const first=fixture();const deploymentsKey=`/accounts/${C.accountId}/workers/scripts/${C.worker}/deployments`;
+  for(const status of [401,403]){
+    const denied=makeInspector(evidenceDir,first.records,{statusFor:(key,pathname)=>pathname===deploymentsKey?status:200});
+    await assert.rejects(denied.inspector.inspect(),new RegExp(`HTTP ${status}`));
+  }
+  const incomplete=makeInspector(evidenceDir,first.records,{malformPath:`${deploymentsKey}?page=1&per_page=100`});
+  await assert.rejects(incomplete.inspector.inspect(),/unsuccessful|incomplete/);
+  const inconsistent=fixture();
+  const deployment=inconsistent.records.get(deploymentsKey);
+  inconsistent.records.set(deploymentsKey,{...deployment,result_info:info(1,0)});
+  await assert.rejects(makeInspector(evidenceDir,inconsistent.records).inspector.inspect(),/pagination.*incomplete/);
+}));
+
+test('processes every pagination page for deployments, domains, zones and routes',async()=>withEvidence(async evidenceDir=>{
+  const f=fixture();
+  const deploymentsPath=`/accounts/${C.accountId}/workers/scripts/${C.worker}/deployments`;
+  const first=f.records.get(deploymentsPath);
+  f.records.set(`${deploymentsPath}?page=1&per_page=100`,{...first,result_info:info(1,2,1)});
+  f.records.set(`${deploymentsPath}?page=2&per_page=100`,{result:{deployments:[{id:'older',strategy:'percentage',versions:[{version_id:'other-version',percentage:100}]}]},result_info:info(1,2,2)});
+  f.records.set(`/accounts/${C.accountId}/workers/scripts/${C.worker}/versions/other-version`,{result:version('other-version')});
+  const domainsPath=`/accounts/${C.accountId}/workers/domains`;
+  const zonePath='/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=1&per_page=100';
+  f.records.set(`${domainsPath}?page=1&per_page=100`,{result:[],result_info:info(0,2,1)});
+  f.records.set(`${domainsPath}?page=2&per_page=100`,{result:[],result_info:info(0,2,2)});
+  f.records.set(zonePath,{result:[{id:'zone-1'}],result_info:info(1,2,1)});
+  f.records.set('/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=2&per_page=100',{result:[{id:'zone-2'}],result_info:info(1,2,2)});
+  f.records.set('/zones/zone-1/workers/routes?page=1&per_page=100',{result:[],result_info:info(0,2,1)});
+  f.records.set('/zones/zone-1/workers/routes?page=2&per_page=100',{result:[],result_info:info(0,2,2)});
+  f.records.set('/zones/zone-2/workers/routes?page=1&per_page=100',{result:[],result_info:info(0,1,1)});
+  const {inspector,calls}=makeInspector(evidenceDir,f.records);await inspector.inspect();
+  assert.ok(calls.some(call=>call.url.searchParams.get('page')==='2'));
+  assert.equal(calls.filter(call=>call.url.pathname.endsWith(domainsPath)).length,2);
+  assert.equal(calls.filter(call=>call.url.pathname.endsWith('/zones')).length,2);
+  assert.equal(calls.filter(call=>call.url.pathname.endsWith('/zones/zone-1/workers/routes')).length,2);
+}));
+
+test('redacts secret binding values in saved Cloudflare responses',async()=>withEvidence(async evidenceDir=>{
+  const f=fixture({activeVersion:{extraBindings:[{name:'BETTER_AUTH_SECRET',type:'plain_text',text:'must-not-be-saved'}]}});
+  const {inspector}=makeInspector(evidenceDir,f.records);await inspector.inspect();
+  const files=await readdir(evidenceDir);
+  const contents=await Promise.all(files.map(file=>readFile(join(evidenceDir,file),'utf8')));
+  assert.equal(contents.join('').includes('must-not-be-saved'),false);
+}));
+
+test('stops if evidence cannot be written',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'fdci-config-evidence-error-'));
+  const file=join(dir,'not-a-directory');await writeFile(file,'');let calls=0;
+  try{
+    const {inspector}=makeInspector(file,fixture().records);
+    await assert.rejects(inspector.inspect(),/evidence could not be recorded/);calls=1;
+  }finally{await rm(dir,{recursive:true,force:true});}
+  assert.equal(calls,1);
+});

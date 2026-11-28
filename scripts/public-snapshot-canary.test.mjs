@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { canaryFetch, PublicSnapshot } from '../lib/public-snapshot-canary.ts';
+import { CANARY_DO_TARGET, createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
 import { canaryMigrationStatements, captureCanaryBaseline, runCanarySql } from './public-snapshot-canary-db.mjs';
 
 const databaseId = '0979f2c2-0e96-4b5c-811b-adcccc2dbd6d';
@@ -10,8 +14,9 @@ const secret = 'synthetic-canary-secret';
 const request = (path = '/api/public-app', method = 'GET', token = secret) =>
   new Request('https://canary.invalid' + path, { method, headers: { 'X-DT-Canary-Secret': token } });
 
-test('fixture, integrated cold/prepared response, isolated close and exact restoration', async () => {
+test('fixture and public snapshot work; restoration stays blocked without verified DO name mapping', async () => {
   const sqlite = new DatabaseSync(':memory:');
+  const evidenceDir=mkdtempSync(join(tmpdir(),'fdci-do-restore-evidence-'));
   try {
     sqlite.exec(readFileSync('lib/fixtures/juntas-production-schema-20261121.sql', 'utf8'));
     sqlite.prepare('INSERT INTO import_gateway_identity VALUES (1, ?, ?)').run('docentetuc-sources-canary-1-2', databaseId);
@@ -85,14 +90,23 @@ test('fixture, integrated cold/prepared response, isolated close and exact resto
     assert.equal((await canaryFetch(request('/__fdci_public_snapshot_canary_close', 'POST'), closeEnv, forwarded)).status, 200);
     assert.equal(selectedName, 'public-app-v1');
     assert.equal((await canaryFetch(request('/__fdci_public_snapshot_canary_close', 'POST'), wrongIdentity, forwarded)).status, 403);
-    const restoreResponse=await runCanarySql({config,database,phase:'restore',baseline,closeCanary:async()=>{
+    await assert.rejects(runCanarySql({config,database,phase:'restore',baseline,closeCanary:async()=>{
       const response=await object.fetch(request('/__fdci_public_snapshot_canary_close','POST'));
-      return {status:response.status,json:()=>response.json(),storageEmpty:values.size===0};
-    }});
-    assert.equal(restoreResponse.statements,9);
-    assert.equal(sqlite.prepare('SELECT count(*) n FROM publications').get().n, 248);
-    assert.equal(sqlite.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('public_snapshot_revision','fdci_import_checkpoint')").get().n, 0);
-  } finally { sqlite.close(); }
+      assert.equal(values.size,0);
+      const objectId='a'.repeat(64);
+      const identity={kind:'fdci-canary-do-identity-v1',worker:CANARY_DO_TARGET.worker,namespaceId:CANARY_DO_TARGET.namespaceId,
+         bindingName:'PUBLIC_SNAPSHOT',logicalName:CANARY_DO_TARGET.logicalName,objectId,runtimeName:'incorrect-name',
+         nameMatches:false,derivedBy:'env.PUBLIC_SNAPSHOT.idFromName',database:{name:'docentetuc-sources-canary-1-2',id:databaseId,verified:true},
+        effects:{doGet:false,doFetch:false,rpc:false,d1Writes:0,doStorageWrites:0}};
+      const doList={success:true,errors:[],result:[{id:objectId,hasStoredData:false}],result_info:{count:1,total_count:1,cursor:null}};
+      const storageEvidence=await createCanaryDoInspector({token:'synthetic-api',canarySecret:'synthetic-secret',evidenceDir,
+        fetchImpl:async url=>new Response(JSON.stringify(new URL(url).pathname===CANARY_DO_TARGET.identityPath?identity:doList))}).inspect();
+      return {status:response.status,json:()=>response.json(),storageEvidence};
+    }}),/public-app-v1/);
+    assert.equal(sqlite.prepare('SELECT count(*) n FROM publications').get().n, 400);
+    assert.equal(sqlite.prepare("SELECT count(*) n FROM publications WHERE id LIKE 'fdci:canary:snapshot:20261127:%'").get().n, 152);
+    assert.equal(sqlite.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('public_snapshot_revision','fdci_import_checkpoint')").get().n, 2);
+  } finally { sqlite.close(); rmSync(evidenceDir,{recursive:true,force:true}); }
 });
 
 test('fixture cannot insert into a database with production identity', () => {
