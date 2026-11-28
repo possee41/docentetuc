@@ -69,11 +69,11 @@ test('follows every cursor page before matching the runtime ID',async()=>withEvi
   assert.equal(record.pages.length,2);assert.equal(record.totalCount,2);assert.equal(record.identityEvidence.file,result.identityEvidence.file);
 }));
 
-test('accepts the captured Cloudflare DO response shape and follows its opaque cursor without total_count',async()=>withEvidence(async evidenceDir=>{
+test('replays anonymized captured pages including the empty terminal cursor',async()=>withEvidence(async evidenceDir=>{
   const otherId='b'.repeat(64);
   const capturedFirstPage={success:true,errors:null,messages:null,
     result:[object(otherId),object(objectId)],result_info:{count:2,cursor:objectId}};
-  const capturedFinalPage={success:true,errors:null,messages:null,result:[],result_info:{count:0}};
+  const capturedFinalPage={result:[],success:true,errors:null,messages:null,result_info:{count:0,cursor:''}};
   const {fetchImpl,requests}=makeFetch({apiResponses:[capturedFirstPage,capturedFinalPage]});
   const evidence=await inspector(evidenceDir,fetchImpl).inspect();
   assert.equal(requests.length,3);
@@ -86,11 +86,28 @@ test('accepts the captured Cloudflare DO response shape and follows its opaque c
   assert.equal(record.pages.length,2);
   assert.equal(record.pages[0].response.errors,null);
   assert.equal(record.pages[0].response.result_info.total_count,undefined);
+  assert.equal(record.pages[1].response.result_info.cursor,'');
+  record.pages[1].response.result_info.cursor=17;
+  record.pages[1].rawBody=JSON.stringify(record.pages[1].response);
+  let bytes=Buffer.from(JSON.stringify(record));
+  await writeFile(evidence.evidenceFile,bytes);
+  await assert.rejects(verifyCanaryDoStorageEvidence({...evidence,
+    sha256:createHash('sha256').update(bytes).digest('hex')}),/DO evidence page 2 rejected field result_info.cursor/);
+  record.pages[1].response.result_info.cursor='';
+  record.pages[1].rawBody=JSON.stringify(record.pages[1].response);
   record.pages=record.pages.slice(0,1);
-  const bytes=Buffer.from(JSON.stringify(record));
+  bytes=Buffer.from(JSON.stringify(record));
   await writeFile(evidence.evidenceFile,bytes);
   await assert.rejects(verifyCanaryDoStorageEvidence({...evidence,
     sha256:createHash('sha256').update(bytes).digest('hex')}),/stopped before the final page/);
+}));
+
+test('identifies the failing field and API page without exposing response content',async()=>withEvidence(async evidenceDir=>{
+  const {fetchImpl}=makeFetch({apiResponses:[
+    {success:true,errors:null,messages:null,result:[object(objectId)],result_info:{count:1,cursor:objectId}},
+    {success:true,errors:null,messages:null,result:[],result_info:{count:0,cursor:17}},
+  ]});
+  await assert.rejects(inspector(evidenceDir,fetchImpl).inspect(),/Cloudflare DO page 2 rejected field result_info\.cursor/);
 }));
 
 test('rejects incomplete API response envelopes and omitted storage state',async()=>withEvidence(async evidenceDir=>{

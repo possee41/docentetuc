@@ -17,20 +17,21 @@ const noApiErrors = body => body.errors === null || (Array.isArray(body.errors) 
 const pageCursor = info => info.cursor || null;
 
 function validateListPage(body, expectedCursor) {
-  assert.equal(body?.success, true, 'Cloudflare DO API response was not successful');
-  assert.ok(noApiErrors(body), 'Cloudflare DO API returned errors');
-  assert.ok(Array.isArray(body.result), 'Cloudflare DO result is incomplete');
+  const requireField = (condition, field) => {
+    if (!condition) throw new Error(field);
+  };
+  requireField(body?.success === true, 'success');
+  requireField(noApiErrors(body), 'errors');
+  requireField(Array.isArray(body.result), 'result');
   const info = body.result_info;
-  assert.ok(info && Number.isInteger(info.count) && info.count === body.result.length,
-    'Cloudflare DO page count is incomplete');
+  requireField(info && Number.isInteger(info.count) && info.count === body.result.length, 'result_info.count');
   if (info.total_count !== undefined && info.total_count !== null)
-    assert.ok(Number.isSafeInteger(info.total_count) && info.total_count >= 0, 'Cloudflare DO total_count is invalid');
+    requireField(Number.isSafeInteger(info.total_count) && info.total_count >= 0, 'result_info.total_count');
   if (info.total_pages !== undefined && info.total_pages !== null)
-    assert.ok(Number.isSafeInteger(info.total_pages) && info.total_pages >= 1, 'Cloudflare DO total_pages is invalid');
+    requireField(Number.isSafeInteger(info.total_pages) && info.total_pages >= 1, 'result_info.total_pages');
   if (info.cursor !== undefined && info.cursor !== null)
-    assert.ok(typeof info.cursor === 'string' && info.cursor.length > 0, 'Cloudflare DO cursor is invalid');
-  assert.equal(new URL(expectedCursor.url).searchParams.get('cursor'), expectedCursor.cursor,
-    'Cloudflare DO page was requested with the wrong cursor');
+    requireField(typeof info.cursor === 'string', 'result_info.cursor');
+  requireField(new URL(expectedCursor.url).searchParams.get('cursor') === expectedCursor.cursor, 'request.cursor');
   return info;
 }
 
@@ -84,7 +85,9 @@ export async function verifyCanaryDoStorageEvidence(evidence) {
     assert.equal(url.searchParams.get('limit'), '1000');
     assert.equal(url.searchParams.get('cursor'), expectedCursor);
     assert.equal(page.http.status, 200);
-    const info = validateListPage(page.response, { url: page.requestUrl, cursor: expectedCursor });
+    let info;
+    try { info = validateListPage(page.response, { url: page.requestUrl, cursor: expectedCursor }); }
+    catch (error) { throw new Error(`DO evidence page ${index + 1} rejected field ${error.message}.`); }
     if (info.total_count !== undefined && info.total_count !== null) {
       if (totalCount === null) totalCount = info.total_count;
       else assert.equal(info.total_count, totalCount);
@@ -178,7 +181,7 @@ export function createCanaryDoInspector({ token, canarySecret, namespaceId = CAN
           throw new Error(`Cloudflare DO API returned HTTP ${response.status}; inventory is indeterminate.`);
         let info;
         try { info = validateListPage(body, { url: url.toString(), cursor }); }
-        catch { throw new Error('Cloudflare DO API response is incomplete or unsuccessful.'); }
+        catch (error) { throw new Error(`Cloudflare DO page ${pages.length + 1} rejected field ${error.message}.`); }
         if (info.total_count !== undefined && info.total_count !== null) {
           if (totalCount === null) totalCount = info.total_count;
           else if (totalCount !== info.total_count) throw new Error('Cloudflare DO inventory changed during pagination.');
