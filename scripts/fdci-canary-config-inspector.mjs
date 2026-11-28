@@ -75,10 +75,10 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
     } catch { throw new Error('Cloudflare configuration evidence could not be recorded; stopping inspection.'); }
     if (response.status !== 200 || response.redirected || (response.url && response.url !== url.toString()))
       throw new Error(`Cloudflare configuration API returned HTTP ${response.status}; state is indeterminate.`);
-    // Cloudflare's domains endpoint was captured returning `errors: null` on a
-    // successful HTTP 200 response. Treat only null as the empty error set;
-    // malformed values and non-empty arrays still fail closed.
-    const noErrors = original?.errors === null || (Array.isArray(original?.errors) && original.errors.length === 0);
+    // This account's domains endpoint was captured returning `errors: null`
+    // on HTTP 200/success:true. Normalize that observed endpoint quirk only.
+    const domainsNoErrors = url.pathname.endsWith(`${base}/workers/domains`) && original?.errors === null;
+    const noErrors = domainsNoErrors || (Array.isArray(original?.errors) && original.errors.length === 0);
     if (!original || original.success !== true || !noErrors)
       throw new Error(`Cloudflare configuration response is incomplete or unsuccessful (${url.pathname}).`);
     return original;

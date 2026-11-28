@@ -105,6 +105,10 @@ test('refuses incomplete or unauthorized responses instead of treating them as n
   const domainError=fixture();
   domainError.records.set(missingPageDomains,{errors:[{code:1000,message:'synthetic'}],result:[],result_info:{page:1,per_page:100,count:0,total_count:0}});
   await assert.rejects(makeInspector(evidenceDir,domainError.records).inspector.inspect(),/unsuccessful/);
+  const malformedOtherEnvelope=fixture();
+  const deploymentsRecord=malformedOtherEnvelope.records.get(deploymentsKey);
+  malformedOtherEnvelope.records.set(deploymentsKey,{...deploymentsRecord,errors:null});
+  await assert.rejects(makeInspector(evidenceDir,malformedOtherEnvelope.records).inspector.inspect(),/unsuccessful/);
   const inconsistentDomains=fixture();
   inconsistentDomains.records.set(missingPageDomains,{errors:null,result:[],result_info:{page:1,per_page:100,count:0,total_count:101,total_pages:1}});
   await assert.rejects(makeInspector(evidenceDir,inconsistentDomains.records).inspector.inspect(),/pagination.*inconsistent/);
