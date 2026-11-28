@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { runFdciPreflight } from './fdci-canary-preflight.mjs';
+import { parseFdciPreflightInput, runFdciPreflight } from './fdci-canary-preflight.mjs';
 
 const D1 = '0979f2c2-0e96-4b5c-811b-adcccc2dbd6d';
 const names = ['fdci_import_checkpoint','public_snapshot_revision','public_snapshot_pub_insert','public_snapshot_pub_update',
@@ -77,4 +77,24 @@ test('postdeploy requires the temporary secret and checks runtime DO identity wi
 test('rejects unknown phases and missing API tokens before constructing any client', async () => {
   await assert.rejects(runFdciPreflight({ phase: 'restore', token: 'synthetic' }), /predeploy or postdeploy/);
   await assert.rejects(runFdciPreflight({ phase: 'predeploy', token: '' }), /token/);
+});
+
+test('stdin parser accepts JSON with or without one leading BOM and sanitizes malformed JSON errors', () => {
+  const valid = '{"phase":"predeploy","token":"synthetic-credential-that-must-not-leak"}';
+  assert.deepEqual(parseFdciPreflightInput(valid), JSON.parse(valid));
+  assert.deepEqual(parseFdciPreflightInput(`\uFEFF${valid}`), JSON.parse(valid));
+  assert.throws(() => parseFdciPreflightInput('{"token":"secret-never-echo-this",'), error => {
+    assert.equal(error.message, 'Invalid preflight input JSON.');
+    assert.equal(error.message.includes('secret-never-echo-this'), false);
+    return true;
+  });
+});
+
+test('PowerShell wrapper configures BOM-less UTF-8 and provides a no-network protocol self-test', async () => {
+  const script = await readFile(new URL('./fdci-canary-preflight.ps1', import.meta.url), 'utf8');
+  assert.match(script, /\[System\.Text\.UTF8Encoding\]::new\(\$false\)/);
+  assert.match(script, /StandardInput\.BaseStream/);
+  assert.match(script, /GetBytes\(\$json/);
+  assert.match(script, /--protocol-self-test/);
+  assert.match(script, /fdci-synthetic-protocol-token/);
 });

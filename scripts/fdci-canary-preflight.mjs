@@ -96,16 +96,47 @@ export async function runFdciPreflight({ phase, token, canarySecret, fetchImpl =
   return { ...safeResult, reportFile: report };
 }
 
+export function parseFdciPreflightInput(raw) {
+  const withoutBom = String(raw).replace(/^\uFEFF/, '');
+  try { return JSON.parse(withoutBom); }
+  catch { throw new Error('Invalid preflight input JSON.'); }
+}
+
+async function protocolSelfTest(input) {
+  if (input.phase !== 'protocol-test' || input.token !== 'fdci-synthetic-protocol-token')
+    throw new Error('Preflight protocol self-test payload mismatch.');
+  const simulatedFetch = async (url, options) => {
+    if (url !== 'https://fdci-preflight.invalid/protocol' ||
+        new Headers(options.headers).get('authorization') !== `Bearer ${input.token}`)
+      throw new Error('Preflight protocol self-test transport mismatch.');
+    return new Response('{"success":true}', { status: 200 });
+  };
+  const response = await simulatedFetch('https://fdci-preflight.invalid/protocol', {
+    method: 'GET', headers: { authorization: `Bearer ${input.token}` },
+  });
+  if (response.status !== 200 || (await response.json()).success !== true)
+    throw new Error('Preflight protocol self-test response mismatch.');
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   try {
-    const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    const result = await runFdciPreflight(input);
-    process.stdout.write(`${JSON.stringify({ result: result.result, reportFile: result.reportFile, failures: result.failures }, null, 2)}\n`);
-    if (result.result.rejected.length) process.exitCode = 2;
+    const raw = Buffer.concat(chunks.map(chunk => Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'))).toString('utf8');
+    const input = parseFdciPreflightInput(raw);
+    if (process.argv.includes('--protocol-self-test')) {
+      await protocolSelfTest(input);
+      process.stdout.write('{"protocol":"ok"}\n');
+      process.exitCode = 0;
+    } else {
+      const result = await runFdciPreflight(input);
+      process.stdout.write(`${JSON.stringify({ result: result.result, reportFile: result.reportFile, failures: result.failures }, null, 2)}\n`);
+      if (result.result.rejected.length) process.exitCode = 2;
+    }
   } catch (error) {
-    process.stderr.write(`FDCI preflight stopped safely: ${error instanceof Error ? error.message : 'invalid request'}\n`);
+    const message = error instanceof Error && error.message === 'Invalid preflight input JSON.'
+      ? error.message : 'Preflight stopped safely.';
+    process.stderr.write(`FDCI preflight stopped safely: ${message}\n`);
     process.exitCode = 2;
   }
 }
