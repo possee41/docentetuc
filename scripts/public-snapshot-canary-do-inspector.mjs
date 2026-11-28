@@ -13,6 +13,26 @@ export const CANARY_DO_TARGET = Object.freeze({
 const IDENTITY_URL = `https://${CANARY_DO_TARGET.worker}.possee41.workers.dev${CANARY_DO_TARGET.identityPath}`;
 const ENDPOINT = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/workers/durable_objects/namespaces/${CANARY_DO_TARGET.namespaceId}/objects`;
 const evidencePath = resolve('.wrangler/fdci-do-evidence');
+const noApiErrors = body => body.errors === null || (Array.isArray(body.errors) && body.errors.length === 0);
+const pageCursor = info => info.cursor || null;
+
+function validateListPage(body, expectedCursor) {
+  assert.equal(body?.success, true, 'Cloudflare DO API response was not successful');
+  assert.ok(noApiErrors(body), 'Cloudflare DO API returned errors');
+  assert.ok(Array.isArray(body.result), 'Cloudflare DO result is incomplete');
+  const info = body.result_info;
+  assert.ok(info && Number.isInteger(info.count) && info.count === body.result.length,
+    'Cloudflare DO page count is incomplete');
+  if (info.total_count !== undefined && info.total_count !== null)
+    assert.ok(Number.isSafeInteger(info.total_count) && info.total_count >= 0, 'Cloudflare DO total_count is invalid');
+  if (info.total_pages !== undefined && info.total_pages !== null)
+    assert.ok(Number.isSafeInteger(info.total_pages) && info.total_pages >= 1, 'Cloudflare DO total_pages is invalid');
+  if (info.cursor !== undefined && info.cursor !== null)
+    assert.ok(typeof info.cursor === 'string' && info.cursor.length > 0, 'Cloudflare DO cursor is invalid');
+  assert.equal(new URL(expectedCursor.url).searchParams.get('cursor'), expectedCursor.cursor,
+    'Cloudflare DO page was requested with the wrong cursor');
+  return info;
+}
 
 function validateIdentity(identity) {
   assert.equal(identity?.kind, 'fdci-canary-do-identity-v1');
@@ -57,31 +77,33 @@ export async function verifyCanaryDoStorageEvidence(evidence) {
   assert.equal(record.hasStoredData, false);
   assert.ok(Array.isArray(record.pages) && record.pages.length > 0, 'Complete API page evidence is required');
   const objects = [];
-  let expectedCursor = null, totalCount = null;
+  let expectedCursor = null, totalCount = null, totalPages = null;
   for (const [index, page] of record.pages.entries()) {
     const url = new URL(page.requestUrl);
     assert.equal(url.origin + url.pathname, ENDPOINT);
     assert.equal(url.searchParams.get('limit'), '1000');
     assert.equal(url.searchParams.get('cursor'), expectedCursor);
     assert.equal(page.http.status, 200);
-    assert.equal(page.response?.success, true);
-    assert.deepEqual(page.response.errors, []);
-    assert.ok(Array.isArray(page.response.result));
-    const info = page.response.result_info;
-    assert.equal(info?.count, page.response.result.length);
-    assert.ok(Number.isInteger(info.total_count));
-    if (totalCount === null) totalCount = info.total_count;
-    else assert.equal(info.total_count, totalCount);
+    const info = validateListPage(page.response, { url: page.requestUrl, cursor: expectedCursor });
+    if (info.total_count !== undefined && info.total_count !== null) {
+      if (totalCount === null) totalCount = info.total_count;
+      else assert.equal(info.total_count, totalCount);
+    }
+    if (info.total_pages !== undefined && info.total_pages !== null) {
+      if (totalPages === null) totalPages = info.total_pages;
+      else assert.equal(info.total_pages, totalPages);
+    }
     assert.deepEqual(JSON.parse(page.rawBody), page.response, 'Stored original response body differs from parsed response');
     objects.push(...page.response.result);
-    expectedCursor = info.cursor || null;
+    expectedCursor = pageCursor(info);
     if (index < record.pages.length - 1) assert.ok(expectedCursor, 'Pagination stopped before all cursors were followed');
   }
   assert.equal(expectedCursor, null, 'Evidence stopped before the final page');
+  if (totalCount !== null) assert.equal(totalCount, objects.length, 'API total_count does not match the complete inventory');
+  if (totalPages !== null) assert.equal(totalPages, record.pages.length, 'API total_pages does not match the complete inventory');
   const matches = objects.filter(object => object.id === evidence.objectId);
   assert.equal(matches.length, 1, 'Pinned object must appear exactly once across all API pages');
   assert.equal(matches[0].hasStoredData, false, 'Cloudflare reports stored Durable Object data');
-  assert.equal(totalCount, objects.length, 'API pagination is incomplete');
   return true;
 }
 
@@ -124,7 +146,7 @@ export function createCanaryDoInspector({ token, canarySecret, namespaceId = CAN
       const identityBytes = Buffer.from(identityLine);
       const identityEvidence = { file: identityFile, sha256: createHash('sha256').update(identityBytes).digest('hex') };
       const pages = [], cursors = new Set();
-      let cursor = null, totalCount = null;
+      let cursor = null, totalCount = null, totalPages = null;
       do {
         if (pages.length >= 1000) throw new Error('Cloudflare DO pagination exceeded the safety cap; inventory is incomplete.');
         if (cursor && cursors.has(cursor)) throw new Error('Cloudflare DO pagination cursor repeated; inventory is incomplete.');
@@ -154,25 +176,30 @@ export function createCanaryDoInspector({ token, canarySecret, namespaceId = CAN
         } catch { throw new Error('Cloudflare DO evidence could not be recorded; stopping inspection.'); }
         if (response.status !== 200 || response.redirected || (response.url && response.url !== url.toString()))
           throw new Error(`Cloudflare DO API returned HTTP ${response.status}; inventory is indeterminate.`);
-        if (!body || body.success !== true || !Array.isArray(body.errors) || body.errors.length !== 0 ||
-            !Array.isArray(body.result) || !body.result_info || body.result_info.count !== body.result.length ||
-            !Number.isInteger(body.result_info.total_count) ||
-            (body.result_info.cursor !== undefined && body.result_info.cursor !== null && typeof body.result_info.cursor !== 'string'))
-          throw new Error('Cloudflare DO API response is incomplete or unsuccessful.');
-        if (totalCount === null) totalCount = body.result_info.total_count;
-        else if (totalCount !== body.result_info.total_count) throw new Error('Cloudflare DO inventory changed during pagination.');
+        let info;
+        try { info = validateListPage(body, { url: url.toString(), cursor }); }
+        catch { throw new Error('Cloudflare DO API response is incomplete or unsuccessful.'); }
+        if (info.total_count !== undefined && info.total_count !== null) {
+          if (totalCount === null) totalCount = info.total_count;
+          else if (totalCount !== info.total_count) throw new Error('Cloudflare DO inventory changed during pagination.');
+        }
+        if (info.total_pages !== undefined && info.total_pages !== null) {
+          if (totalPages === null) totalPages = info.total_pages;
+          else if (totalPages !== info.total_pages) throw new Error('Cloudflare DO inventory changed during pagination.');
+        }
         if (body.result.some(item => !item || typeof item.id !== 'string' || typeof item.hasStoredData !== 'boolean'))
           throw new Error('Cloudflare DO API omitted object identity or storage state.');
         page.response = body;
         page.rawBody = rawBody;
         pages.push(page);
-        cursor = body.result_info.cursor || null;
-        if (pages.reduce((n, item) => n + item.response.result.length, 0) > totalCount)
+        cursor = pageCursor(info);
+        if (totalCount !== null && pages.reduce((n, item) => n + item.response.result.length, 0) > totalCount)
           throw new Error('Cloudflare DO pagination returned more objects than total_count.');
       } while (cursor);
 
       const objects = pages.flatMap(page => page.response.result);
-      if (objects.length !== totalCount) throw new Error('Cloudflare DO inventory pagination is incomplete.');
+      if (totalCount !== null && objects.length !== totalCount) throw new Error('Cloudflare DO inventory pagination is incomplete.');
+      if (totalPages !== null && pages.length !== totalPages) throw new Error('Cloudflare DO inventory pagination is incomplete.');
       if (new Set(objects.map(object => object.id)).size !== objects.length) throw new Error('Cloudflare DO inventory contains duplicate IDs.');
       const matches = objects.filter(object => object.id === objectId);
       if (matches.length !== 1) throw new Error('Pinned public-app-v1 object ID is unknown or ambiguous in this namespace.');

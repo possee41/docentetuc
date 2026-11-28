@@ -51,6 +51,23 @@ function verdict({ phase, config, baseline, doInventory, quota }) {
     note: 'Este ejecutor es de solo lectura. El despliegue cerrado, las escrituras D1, GET de medición, cierre y rollback requieren autorizaciones separadas.' });
 }
 
+function postdeployDiagnosticBudget(quota, now) {
+  const report = quota?.ok ? quota.value : null;
+  const metrics = report?.metrics;
+  const workerHeadroom = metrics?.workersRequests?.margin;
+  const d1Headroom = metrics?.d1RowsRead?.margin ?? metrics?.d1RowsRead?.marginLowerBound;
+  const timestamp = Date.parse(report?.timestamp ?? '');
+  const fresh = Number.isFinite(timestamp) && timestamp <= now.getTime() && now.getTime() - timestamp <= 5 * 60_000;
+  const ok = fresh && Number.isFinite(workerHeadroom) && workerHeadroom >= 1 &&
+    Number.isFinite(d1Headroom) && d1Headroom >= 1 &&
+    metrics.workersRequests.status !== 'NO_APTO' && metrics.d1RowsRead.status !== 'NO_APTO';
+  return Object.freeze({ ok, status: ok ? 'APTO_PARA_DIAGNOSTICO_LIMITADO' : 'NO_APTO', fresh,
+    additionalWorkerRequests: 1, workerHeadroomAfterFullPlan: workerHeadroom ?? null,
+    additionalD1RowsRead: 1, d1RowsReadHeadroomAfterFullPlan: d1Headroom ?? null,
+    durableObjectInvocations: 0,
+    reason: ok ? null : 'Fresh quota evidence does not leave one Worker request and one D1 read beyond the full plan, reserves, and safety margin.' });
+}
+
 export async function runFdciPreflight({ phase, token, canarySecret, fetchImpl = globalThis.fetch,
   evidenceDir = EVIDENCE_DIR, clock = () => new Date(), clients = null }) {
   assert.ok(['predeploy', 'postdeploy'].includes(phase), 'Phase must be predeploy or postdeploy');
@@ -88,14 +105,18 @@ export async function runFdciPreflight({ phase, token, canarySecret, fetchImpl =
   const quota = await run('quota', () => (clients?.quota ?? createFdciCanaryQuotaInspector({ token, fetchImpl,
     evidenceDir: join(evidenceDir, 'quota'), clock })).inspect());
   let doInventory = null;
-  if (phase === 'postdeploy') doInventory = await run('do', () => (clients?.do ?? createCanaryDoInspector({
-    token, canarySecret, fetchImpl, evidenceDir: join(evidenceDir, 'do') })).inspect());
+  const diagnosticBudget = phase === 'postdeploy' ? postdeployDiagnosticBudget(quota, clock()) : null;
+  if (phase === 'postdeploy') doInventory = await run('do', async () => {
+    if (!diagnosticBudget.ok) throw new Error(diagnosticBudget.reason);
+    return (clients?.do ?? createCanaryDoInspector({ token, canarySecret, fetchImpl,
+      evidenceDir: join(evidenceDir, 'do') })).inspect();
+  });
   const result = verdict({ phase, config, baseline, doInventory, quota });
   const safeResult = { timestamp: clock().toISOString(), result,
     evidence: { config: config.ok ? 'config/' : null, d1Baseline: baseline.value?.evidenceFile ?? null,
       d1Responses: 'd1/cloudflare-d1-responses.jsonl', quota: quota.ok ? 'quota/' : null,
       durableObjects: doInventory?.ok ? 'do/' : null },
-    budget: FDCI_CANARY_BUDGET,
+    budget: FDCI_CANARY_BUDGET, limitedDiagnosticBudget: diagnosticBudget,
     quotaReport: quota.ok ? quota.value : null,
     failures: { config: config.error ?? null, baseline: baseline.error ?? null,
       quota: quota.error ?? null, do: doInventory?.error ?? null } };

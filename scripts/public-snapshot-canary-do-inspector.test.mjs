@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,6 +67,30 @@ test('follows every cursor page before matching the runtime ID',async()=>withEvi
   assert.equal(requests[2].url.searchParams.get('cursor'),'cursor-2');assert.equal(result.hasStoredData,false);
   const record=JSON.parse(await readFile(result.evidenceFile,'utf8'));
   assert.equal(record.pages.length,2);assert.equal(record.totalCount,2);assert.equal(record.identityEvidence.file,result.identityEvidence.file);
+}));
+
+test('accepts the captured Cloudflare DO response shape and follows its opaque cursor without total_count',async()=>withEvidence(async evidenceDir=>{
+  const otherId='b'.repeat(64);
+  const capturedFirstPage={success:true,errors:null,messages:null,
+    result:[object(otherId),object(objectId)],result_info:{count:2,cursor:objectId}};
+  const capturedFinalPage={success:true,errors:null,messages:null,result:[],result_info:{count:0}};
+  const {fetchImpl,requests}=makeFetch({apiResponses:[capturedFirstPage,capturedFinalPage]});
+  const evidence=await inspector(evidenceDir,fetchImpl).inspect();
+  assert.equal(requests.length,3);
+  assert.equal(requests[2].url.searchParams.get('cursor'),objectId);
+  assert.equal(evidence.objectId,objectId);
+  assert.equal(evidence.hasStoredData,false);
+  assert.equal(await verifyCanaryDoStorageEvidence(evidence),true);
+  const record=JSON.parse(await readFile(evidence.evidenceFile,'utf8'));
+  assert.equal(record.totalCount,null);
+  assert.equal(record.pages.length,2);
+  assert.equal(record.pages[0].response.errors,null);
+  assert.equal(record.pages[0].response.result_info.total_count,undefined);
+  record.pages=record.pages.slice(0,1);
+  const bytes=Buffer.from(JSON.stringify(record));
+  await writeFile(evidence.evidenceFile,bytes);
+  await assert.rejects(verifyCanaryDoStorageEvidence({...evidence,
+    sha256:createHash('sha256').update(bytes).digest('hex')}),/stopped before the final page/);
 }));
 
 test('rejects incomplete API response envelopes and omitted storage state',async()=>withEvidence(async evidenceDir=>{

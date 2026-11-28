@@ -10,6 +10,7 @@ if (-not $ProtocolTest -and -not $Phase) { throw 'Specify Predeploy or Postdeplo
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $nodeScript = Join-Path $PSScriptRoot 'fdci-canary-preflight.mjs'
 $node = (Get-Command node -ErrorAction Stop).Source
+$secretPath = Join-Path $repoRoot '.wrangler/fdci-canary-diagnostic-secret.dpapi'
 
 $tokenSecure = $null
 $tokenPtr = [IntPtr]::Zero
@@ -26,9 +27,14 @@ try {
     $tokenPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($tokenSecure)
     $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPtr)
     if ($Phase -eq 'Postdeploy') {
-      $secretSecure = Read-Host 'Temporary closed-Canary diagnostic secret' -AsSecureString
+      if (-not (Test-Path -LiteralPath $secretPath -PathType Leaf)) {
+        throw 'The encrypted local Canary diagnostic secret is missing.'
+      }
+      try { $secretSecure = Get-Content -LiteralPath $secretPath -Raw | ConvertTo-SecureString }
+      catch { throw 'The encrypted local Canary diagnostic secret could not be recovered for this Windows user.' }
       $secretPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secretSecure)
       $secret = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secretPtr)
+      if ([string]::IsNullOrEmpty($secret)) { throw 'The encrypted local Canary diagnostic secret is empty.' }
     }
   }
 
@@ -52,6 +58,7 @@ try {
   $inputStream = $process.StandardInput.BaseStream
   $inputStream.Write($inputBytes, 0, $inputBytes.Length)
   $inputStream.Flush()
+  [Array]::Clear($inputBytes, 0, $inputBytes.Length)
   $inputStream.Dispose()
   $stdoutTask = $process.StandardOutput.ReadToEndAsync()
   $stderrTask = $process.StandardError.ReadToEndAsync()
@@ -74,6 +81,10 @@ finally {
   if ($secretPtr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($secretPtr) }
   $token = $null
   $secret = $null
+  $json = $null
+  if ($inputBytes) { [Array]::Clear($inputBytes, 0, $inputBytes.Length) }
+  $stdout = $null
+  $stderr = $null
   $tokenSecure = $null
   $secretSecure = $null
   if ($process) { $process.Dispose() }

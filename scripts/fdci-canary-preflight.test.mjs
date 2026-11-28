@@ -28,7 +28,9 @@ function fixtureClients({ configOk = true, identityMismatch = false, wrongActive
     }; } },
     database,
     expectedMigrationObjects: names.map((name, index) => ({ type: index < 2 ? 'table' : 'trigger', name, sql: `CREATE ${index < 2 ? 'TABLE' : 'TRIGGER'} ${name}` })),
-    quota: { inspect: async () => ({ requiredManual: quotaManual, status: 'INDETERMINADO' }) },
+    quota: { inspect: async () => ({ timestamp: new Date().toISOString(), requiredManual: quotaManual, status: 'INDETERMINADO',
+      metrics: { workersRequests: { status: 'APTO', margin: 1000 },
+        d1RowsRead: { status: 'INDETERMINADO', marginLowerBound: 1000 } } }) },
     do: { inspect: async () => { doCalls++; return { hasStoredData: false, logicalIdMappingVerified: true }; } },
   };
 }
@@ -72,13 +74,23 @@ test('a failed config or D1 baseline blocks the closed deploy and records the fa
 test('postdeploy requires the temporary secret and checks runtime DO identity without granting write permission', async () => withEvidence(async evidenceDir => {
   const clients = fixtureClients({ quotaManual: [] });
   const result = await runFdciPreflight({ phase: 'postdeploy', token: 'simulated-token', canarySecret: 'closed-secret', evidenceDir, clients });
-  assert.equal(clients.doCalls, 1);
+  assert.equal(clients.doCalls, 1, JSON.stringify({ budget: result.limitedDiagnosticBudget, failures: result.failures }));
   assert.deepEqual(result.result.approved, ['configuración efectiva', 'baseline D1', 'identidad e inventario DO']);
   assert.equal(result.result.closedCanaryDeployment, 'NO_APLICA_DESPLIEGUE_YA_REALIZADO');
   assert.equal(result.result.d1WriteReadiness, 'BLOQUEADO_EJECUTOR_SOLO_LECTURA');
   assert.equal(result.result.writesPerformed, false);
   assert.equal(result.result.measurementsPerformed, false);
   await assert.rejects(runFdciPreflight({ phase: 'postdeploy', token: 'simulated-token', evidenceDir, clients }), /temporary Canary diagnostic secret/);
+}));
+
+test('postdeploy blocks identity diagnostics unless fresh Worker and D1 headroom covers the limited check', async () => withEvidence(async evidenceDir => {
+  const clients = fixtureClients();
+  clients.quota.inspect = async () => ({ timestamp: new Date().toISOString(), status: 'INDETERMINADO',
+    metrics: { workersRequests: { status: 'APTO', margin: 0 }, d1RowsRead: { status: 'INDETERMINADO', marginLowerBound: 1000 } } });
+  const result = await runFdciPreflight({ phase: 'postdeploy', token: 'simulated-token', canarySecret: 'closed-secret', evidenceDir, clients });
+  assert.equal(clients.doCalls, 0);
+  assert.equal(result.limitedDiagnosticBudget.status, 'NO_APTO');
+  assert.ok(result.result.rejected.some(item => item.includes('Fresh quota evidence')));
 }));
 
 test('rejects unknown phases and missing API tokens before constructing any client', async () => {
@@ -104,4 +116,7 @@ test('PowerShell wrapper configures BOM-less UTF-8 and provides a no-network pro
   assert.match(script, /GetBytes\(\$json/);
   assert.match(script, /--protocol-self-test/);
   assert.match(script, /fdci-synthetic-protocol-token/);
+  assert.match(script, /fdci-canary-diagnostic-secret\.dpapi/);
+  assert.match(script, /ConvertTo-SecureString/);
+  assert.match(script, /Read-Host 'Cloudflare API token \(read only\)' -AsSecureString/);
 });
