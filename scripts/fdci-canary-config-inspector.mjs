@@ -9,6 +9,8 @@ export const FDCI_CANARY_CONFIG = Object.freeze({
   d1Id: '0979f2c2-0e96-4b5c-811b-adcccc2dbd6d',
   doNamespaceId: 'fd5a575222df418ca357f59e87ab3183',
   rollbackVersionId: '7930c830-d3ff-463c-b62d-e422ee659c65',
+  // Verified from the rollback version binding; this source predates Canary measurement instrumentation.
+  rollbackCodeSha: '932f8445053cd25b1fd07856bfd8e16a4151ccc4',
 });
 const API = 'https://api.cloudflare.com/client/v4';
 const evidenceDefault = resolve('.wrangler/fdci-config-evidence');
@@ -43,7 +45,8 @@ function redactRawBody(rawBody, response) {
   return safe;
 }
 
-export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.fetch, evidenceDir = evidenceDefault }) {
+export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.fetch, evidenceDir = evidenceDefault,
+  requireRollbackActive = false }) {
   assert.equal(typeof token, 'string');
   assert.ok(token.length > 0 && !/[\r\n]/.test(token), 'A Cloudflare API token is required');
   assert.equal(typeof fetchImpl, 'function');
@@ -106,6 +109,8 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
       assert.equal(active.strategy, 'percentage');
       assert.ok(active.versions.every(item => typeof item.version_id === 'string' && Number.isFinite(item.percentage)));
       assert.equal(active.versions.reduce((sum, item) => sum + item.percentage, 0), 100, 'Active deployment percentages are incomplete');
+      if (requireRollbackActive) assert.deepEqual(active.versions, [{ version_id: FDCI_CANARY_CONFIG.rollbackVersionId, percentage: 100 }],
+        'Predeploy requires the authorized rollback version at 100%');
 
       const getVersion = async id => {
         const body = await get(`${base}${workerPath}/versions/${encodeURIComponent(id)}`);
@@ -130,13 +135,23 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
         assert.equal(vars.get('JUNTAS_CANARY_DATABASE_ID'), FDCI_CANARY_CONFIG.d1Id,
           `Version ${version_id} must pin JUNTAS_CANARY_DATABASE_ID to the Canary D1`);
         for (const key of ['FDCI_AUTOMATION_ENABLED','FDCI_CANARY_TEST_ENABLED','FDCI_EXTERNAL_ENABLED',
-          'FDCI_PERSONAL_ACTIONS_ENABLED','PUBLIC_SNAPSHOT_CANARY_ENABLED'])
+          'FDCI_PERSONAL_ACTIONS_ENABLED'])
           assert.equal(vars.get(key), 'false', `${key} must remain disabled`);
+        const canaryFlag = vars.get('PUBLIC_SNAPSHOT_CANARY_ENABLED');
+        if (version_id === FDCI_CANARY_CONFIG.rollbackVersionId) {
+          assert.equal(vars.get('JUNTAS_CANARY_CODE_SHA'), FDCI_CANARY_CONFIG.rollbackCodeSha,
+            'The rollback version must match the verified historical code');
+          assert.ok(canaryFlag === undefined || canaryFlag === 'false',
+            'Rollback Canary flag must be absent or explicitly false');
+        } else assert.equal(canaryFlag, 'false', 'New Canary candidate must explicitly keep measurements disabled');
         assert.equal(vars.get('LEGACY_SYNC_PAUSED'), 'true', 'Legacy sync must remain paused');
         assert.equal(vars.get('PUSH_DISPATCH_MODE'), 'disabled', 'Push dispatch must remain disabled');
         return { d1: d1[0], durable: durable[0], fdciFlags: Object.fromEntries(
           ['FDCI_AUTOMATION_ENABLED','FDCI_CANARY_TEST_ENABLED','FDCI_EXTERNAL_ENABLED',
-            'FDCI_PERSONAL_ACTIONS_ENABLED','PUBLIC_SNAPSHOT_CANARY_ENABLED'].map(key => [key, vars.get(key)])),
+            'FDCI_PERSONAL_ACTIONS_ENABLED'].map(key => [key, vars.get(key)]).concat([
+              ['PUBLIC_SNAPSHOT_CANARY_ENABLED', canaryFlag === undefined && version_id === FDCI_CANARY_CONFIG.rollbackVersionId
+                ? 'absent-in-verified-historical-code' : canaryFlag],
+            ])),
           juntasCanaryDatabaseId: vars.get('JUNTAS_CANARY_DATABASE_ID'),
           legacySyncPaused: vars.get('LEGACY_SYNC_PAUSED'), pushDispatchMode: vars.get('PUSH_DISPATCH_MODE') };
       };
@@ -167,7 +182,9 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
       assert.ok(zones.every(zone => typeof zone.id === 'string'), 'Zone inventory omitted IDs; cannot infer route absence');
       const workerRoutes = [];
       for (const zone of zones) {
-        const routes = await paged(`/zones/${encodeURIComponent(zone.id)}/workers/routes`, {}, result => result);
+        const routesBody = await get(`/zones/${encodeURIComponent(zone.id)}/workers/routes`);
+        const routes = routesBody.result;
+        assert.ok(Array.isArray(routes), 'Worker routes response omitted its result array');
         assert.ok(routes.every(route => typeof route.pattern === 'string'), 'Worker route inventory omitted patterns');
         workerRoutes.push(...routes.filter(route => route.script === FDCI_CANARY_CONFIG.worker).map(route => ({ zoneId: zone.id, ...route })));
       }

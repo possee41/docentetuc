@@ -7,19 +7,20 @@ import { createFdciCanaryConfigInspector, FDCI_CANARY_CONFIG as C } from './fdci
 
 const info=(count,total_pages=1,page=1)=>({count,total_count:count,page,per_page:100,total_pages});
 const envelope=result=>({success:true,errors:[],result});
-const bindingVars=(overrides={})=>[
+const bindingVars=(overrides={}, {includeCanaryFlag=true,codeSha=null}={})=>[
   ['FDCI_AUTOMATION_ENABLED','false'],['FDCI_CANARY_TEST_ENABLED','false'],['FDCI_EXTERNAL_ENABLED','false'],
-  ['FDCI_PERSONAL_ACTIONS_ENABLED','false'],['PUBLIC_SNAPSHOT_CANARY_ENABLED','false'],
+  ['FDCI_PERSONAL_ACTIONS_ENABLED','false'],...(includeCanaryFlag?[['PUBLIC_SNAPSHOT_CANARY_ENABLED','false']]:[]),
   ['JUNTAS_CANARY_DATABASE_ID',C.d1Id],['LEGACY_SYNC_PAUSED','true'],['PUSH_DISPATCH_MODE','disabled'],
-  ...Object.entries(overrides),
+  ...(codeSha? [['JUNTAS_CANARY_CODE_SHA',codeSha]]:[]),...Object.entries(overrides),
 ].map(([name,text])=>({name,type:'plain_text',text}));
 function version(id=C.rollbackVersionId,overrides={}){return {id,resources:{bindings:[
   {name:'DB',type:'d1',database_id:overrides.d1Id??C.d1Id},
   {name:'PUBLIC_SNAPSHOT',type:'durable_object_namespace',namespace_id:overrides.namespaceId??C.doNamespaceId},
-  ...bindingVars(overrides.flags),...(overrides.extraBindings||[]),
+  ...bindingVars(overrides.flags,{includeCanaryFlag:overrides.canaryFlagPresent!==false,
+    codeSha:id===C.rollbackVersionId?overrides.codeSha??C.rollbackCodeSha:null}),...(overrides.extraBindings||[]),
 ]}};}
 function fixture(overrides={}){
-  const activeId='active-canary-version';
+  const activeId=overrides.activeId??'active-canary-version';
   const routes=overrides.routes||[];const domains=overrides.domains||[];
   const records=new Map([
     [`/accounts/${C.accountId}/workers/scripts/${C.worker}/deployments`,{result:{deployments:[{id:'deployment-1',strategy:'percentage',versions:[{version_id:activeId,percentage:100}]}]},result_info:info(1)}],
@@ -30,7 +31,7 @@ function fixture(overrides={}){
     [`/accounts/${C.accountId}/workers/scripts/${C.worker}/schedules`,{result:{schedules:overrides.crons||[]}}],
     [`/accounts/${C.accountId}/workers/domains`,{result:domains,result_info:info(domains.length)}],
     ['/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=1&per_page=100',{result:[{id:'zone-1'}],result_info:info(1)}],
-    ['/zones/zone-1/workers/routes?page=1&per_page=100',{result:routes,result_info:info(routes.length)}],
+    ['/zones/zone-1/workers/routes',{result:routes}],
   ]);
   return {records,activeId};
 }
@@ -47,7 +48,7 @@ function makeInspector(evidenceDir,records,{statusFor=()=>200,malformPath=null}=
       selected && selected.success === undefined ? {success:true,errors:[],...selected} : selected;
     return new Response(JSON.stringify(body),{status:statusFor(key,pathname)});
   };
-  return {inspector:createFdciCanaryConfigInspector({token:'synthetic-token-never-log',fetchImpl,evidenceDir}),calls};
+  return {inspector:createFdciCanaryConfigInspector({token:'synthetic-token-never-log',fetchImpl,evidenceDir}),calls,fetchImpl};
 }
 
 test('verifies active and rollback versions, effective bindings, domains/routes/Cron and workers.dev',async()=>withEvidence(async evidenceDir=>{
@@ -68,12 +69,18 @@ test('rejects incorrect D1, Durable Object, FDCI flags, Cron, routes, domains, o
     fixture({activeVersion:{d1Id:'production-db'}}),
     fixture({activeVersion:{namespaceId:'production-do'}}),
     fixture({activeVersion:{flags:{FDCI_AUTOMATION_ENABLED:'true'}}}),
+    fixture({activeVersion:{flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'true'}}}),
+    fixture({activeVersion:{flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'unexpected'}}}),
+    fixture({activeVersion:{flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:undefined}}}),
     fixture({activeVersion:{flags:{JUNTAS_CANARY_DATABASE_ID:'production-db'}}}),
     fixture({crons:[{cron:'* * * * *'}]}),
     fixture({routes:[{id:'route',pattern:'example.com/*',script:C.worker}]}),
     fixture({domains:[{id:'domain',hostname:'canary.example.com',service:C.worker}]}),
     fixture({previews:true}),
     fixture({workersDev:false}),
+    fixture({rollbackVersion:{canaryFlagPresent:false,codeSha:'different-historical-code'}}),
+    fixture({rollbackVersion:{flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'true'}}}),
+    fixture({rollbackVersion:{flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'unexpected'}}}),
   ];
   for(const f of variants){const {inspector}=makeInspector(evidenceDir,f.records);await assert.rejects(inspector.inspect());}
 }));
@@ -90,9 +97,10 @@ test('refuses incomplete or unauthorized responses instead of treating them as n
   const deployment=inconsistent.records.get(deploymentsKey);
   inconsistent.records.set(deploymentsKey,{...deployment,result_info:info(1,0)});
   await assert.rejects(makeInspector(evidenceDir,inconsistent.records).inspector.inspect(),/pagination.*incomplete/);
+  await assert.rejects(makeInspector(evidenceDir,first.records,{malformPath:'/zones/zone-1/workers/routes'}).inspector.inspect(),/routes response omitted its result array/);
 }));
 
-test('processes every pagination page for deployments, domains, zones and routes',async()=>withEvidence(async evidenceDir=>{
+test('processes paged APIs and accepts the documented unpaged Worker routes shape',async()=>withEvidence(async evidenceDir=>{
   const f=fixture();
   const deploymentsPath=`/accounts/${C.accountId}/workers/scripts/${C.worker}/deployments`;
   const first=f.records.get(deploymentsPath);
@@ -105,14 +113,35 @@ test('processes every pagination page for deployments, domains, zones and routes
   f.records.set(`${domainsPath}?page=2&per_page=100`,{result:[],result_info:info(0,2,2)});
   f.records.set(zonePath,{result:[{id:'zone-1'}],result_info:info(1,2,1)});
   f.records.set('/zones?account.id=6bbc3dae7e111660f0c835677ceffb69&page=2&per_page=100',{result:[{id:'zone-2'}],result_info:info(1,2,2)});
-  f.records.set('/zones/zone-1/workers/routes?page=1&per_page=100',{result:[],result_info:info(0,2,1)});
-  f.records.set('/zones/zone-1/workers/routes?page=2&per_page=100',{result:[],result_info:info(0,2,2)});
-  f.records.set('/zones/zone-2/workers/routes?page=1&per_page=100',{result:[],result_info:info(0,1,1)});
+  f.records.set('/zones/zone-1/workers/routes',{result:[{id:'route-a',pattern:'other.example/*',script:'other-worker'}]});
+  f.records.set('/zones/zone-2/workers/routes',{result:[]});
   const {inspector,calls}=makeInspector(evidenceDir,f.records);await inspector.inspect();
   assert.ok(calls.some(call=>call.url.searchParams.get('page')==='2'));
   assert.equal(calls.filter(call=>call.url.pathname.endsWith(domainsPath)).length,2);
   assert.equal(calls.filter(call=>call.url.pathname.endsWith('/zones')).length,2);
-  assert.equal(calls.filter(call=>call.url.pathname.endsWith('/zones/zone-1/workers/routes')).length,2);
+  const routeCalls=calls.filter(call=>call.url.pathname.endsWith('/workers/routes'));
+  assert.equal(routeCalls.length,2);
+  assert.ok(routeCalls.every(call=>call.url.search===''));
+}));
+
+test('only the pinned historical rollback may omit the measurement flag; predeploy requires it at 100%',async()=>withEvidence(async evidenceDir=>{
+  const historical=fixture({activeId:C.rollbackVersionId,rollbackVersion:{canaryFlagPresent:false}});
+  const transport=makeInspector(evidenceDir,historical.records);
+  const result=await createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:transport.fetchImpl,requireRollbackActive:true}).inspect();
+  assert.deepEqual(result.activeDeployment.versions.map(v=>[v.versionId,v.percentage]),[[C.rollbackVersionId,100]]);
+  assert.equal(result.rollbackVersion.settings.fdciFlags.PUBLIC_SNAPSHOT_CANARY_ENABLED,'absent-in-verified-historical-code');
+  const notRollback=fixture();
+  const notRollbackTransport=makeInspector(evidenceDir,notRollback.records);
+  await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:notRollbackTransport.fetchImpl,requireRollbackActive:true}).inspect(),/authorized rollback version at 100%/);
+  const split=fixture({activeId:C.rollbackVersionId});
+  split.records.set(`/accounts/${C.accountId}/workers/scripts/${C.worker}/deployments`,
+    {result:{deployments:[{id:'deployment-1',strategy:'percentage',versions:[
+      {version_id:C.rollbackVersionId,percentage:50},{version_id:'candidate-version',percentage:50}]}]},result_info:info(1)});
+  const splitTransport=makeInspector(evidenceDir,split.records);
+  await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:splitTransport.fetchImpl,requireRollbackActive:true}).inspect(),/authorized rollback version at 100%/);
 }));
 
 test('redacts secret binding values in saved Cloudflare responses',async()=>withEvidence(async evidenceDir=>{

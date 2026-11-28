@@ -3,12 +3,13 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { FDCI_CANARY_CONFIG as C } from './fdci-canary-config-inspector.mjs';
 import { parseFdciPreflightInput, runFdciPreflight } from './fdci-canary-preflight.mjs';
 
 const D1 = '0979f2c2-0e96-4b5c-811b-adcccc2dbd6d';
 const names = ['fdci_import_checkpoint','public_snapshot_revision','public_snapshot_pub_insert','public_snapshot_pub_update',
   'public_snapshot_pub_delete','public_snapshot_sync_insert','public_snapshot_sync_update','public_snapshot_sync_delete'];
-function fixtureClients({ configOk = true, identityMismatch = false,
+function fixtureClients({ configOk = true, identityMismatch = false, wrongActive = false,
   quotaManual = ['Native CPU and billable usage from Cloudflare panel'] } = {}) {
   let doCalls = 0;
   const database = { prepare(sql) {
@@ -22,7 +23,9 @@ function fixtureClients({ configOk = true, identityMismatch = false,
   } };
   return {
     get doCalls() { return doCalls; },
-    config: { inspect: async () => { if (!configOk) throw new Error('synthetic config mismatch'); return { worker: 'fixed-canary' }; } },
+    config: { inspect: async () => { if (!configOk) throw new Error('synthetic config mismatch'); return {
+      worker: 'fixed-canary', activeDeployment: { versions: [{ versionId: wrongActive ? 'other-version' : C.rollbackVersionId, percentage: 100 }] },
+    }; } },
     database,
     expectedMigrationObjects: names.map((name, index) => ({ type: index < 2 ? 'table' : 'trigger', name, sql: `CREATE ${index < 2 ? 'TABLE' : 'TRIGGER'} ${name}` })),
     quota: { inspect: async () => ({ requiredManual: quotaManual, status: 'INDETERMINADO' }) },
@@ -60,6 +63,10 @@ test('a failed config or D1 baseline blocks the closed deploy and records the fa
     clients: fixtureClients({ identityMismatch: true }) });
   assert.equal(wrongIdentity.result.closedCanaryDeployment, 'NO_APTO');
   assert.ok(wrongIdentity.result.rejected.some(item => item.startsWith('baseline D1:')));
+  const wrongActive = await runFdciPreflight({ phase: 'predeploy', token: 'simulated-token', evidenceDir,
+    clients: fixtureClients({ wrongActive: true }) });
+  assert.equal(wrongActive.result.closedCanaryDeployment, 'NO_APTO');
+  assert.ok(wrongActive.result.rejected.some(item => item.startsWith('configuración efectiva:')));
 }));
 
 test('postdeploy requires the temporary secret and checks runtime DO identity without granting write permission', async () => withEvidence(async evidenceDir => {

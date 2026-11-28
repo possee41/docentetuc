@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { createFdciCanaryConfigInspector } from './fdci-canary-config-inspector.mjs';
+import { createFdciCanaryConfigInspector, FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
 import { createFdciCanaryQuotaInspector, FDCI_CANARY_BUDGET } from './fdci-canary-quota-inspector.mjs';
 import { createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
 import { captureCanaryBaseline, canaryMigrationStatements, splitSql } from './public-snapshot-canary-db.mjs';
@@ -65,7 +65,15 @@ export async function runFdciPreflight({ phase, token, canarySecret, fetchImpl =
     try { return { ok: true, value: await fn() }; }
     catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
   };
-  const config = await run('config', () => (clients?.config ?? createFdciCanaryConfigInspector({ token, fetchImpl, evidenceDir: join(evidenceDir, 'config') })).inspect());
+  const config = await run('config', async () => {
+    const value = await (clients?.config ?? createFdciCanaryConfigInspector({ token, fetchImpl,
+      evidenceDir: join(evidenceDir, 'config'), requireRollbackActive: phase === 'predeploy' })).inspect();
+    if (phase === 'predeploy') assert.deepEqual(value.activeDeployment?.versions?.map(({ versionId, percentage }) => ({
+      version_id: versionId, percentage,
+    })), [{ version_id: FDCI_CANARY_CONFIG.rollbackVersionId, percentage: 100 }],
+    'Predeploy requires the authorized rollback version at 100%');
+    return value;
+  });
   const baseline = await run('baseline', async () => {
     const database = clients?.database ?? createCanaryD1RestAdapter({ token, phase: 'baseline', fetchImpl, evidenceDir: join(evidenceDir, 'd1') });
     const configValue = { name: 'docentetuc-web-juntas-canary-1-2',
