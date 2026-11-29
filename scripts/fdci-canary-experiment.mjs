@@ -34,7 +34,7 @@ function safeError(error) { return error instanceof Error ? error.message.replac
 function sha256(value) { return createHash('sha256').update(value).digest('hex'); }
 const digestRows = rows => sha256(JSON.stringify(rows));
 
-function verifyDump(buffer, baseline) {
+export function verifyDump(buffer, baseline) {
   const db = new DatabaseSync(':memory:');
   try {
     db.exec(buffer.toString('utf8'));
@@ -45,8 +45,32 @@ function verifyDump(buffer, baseline) {
     const objects = db.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
     assert.equal(publications.length, baseline.publicationCount, 'Export publication count differs from baseline');
     assert.equal(digestRows(publications), baseline.publicationHash, 'Export publication hash differs from baseline');
-    assert.equal(digestRows(objects), baseline.objectHash, 'Export schema hash differs from baseline');
-    return { publicationCount: publications.length, publicationHash: digestRows(publications), objectHash: digestRows(objects) };
+    assert.equal(digestRows(baseline.objects), baseline.objectHash, 'Persisted baseline schema inventory is inconsistent');
+    const reservedName = '_cf_KV';
+    const expectedReserved = baseline.objects.filter(object => object.name === reservedName);
+    assert.ok(expectedReserved.length <= 1, 'Baseline contains duplicate Cloudflare reserved objects');
+    if (expectedReserved.length) {
+      const reserved = expectedReserved[0];
+      assert.equal(reserved.type, 'table', 'Cloudflare reserved object has an unexpected type');
+      assert.equal(reserved.sql?.replace(/\s+/g, ' ').trim().toLowerCase(),
+        'create table _cf_kv ( key text primary key, value blob ) without rowid',
+        'Cloudflare reserved table definition differs from the documented D1 internal schema');
+    }
+    const actualReserved = objects.filter(object => object.name === reservedName);
+    assert.ok(actualReserved.length <= 1, 'Export contains duplicate Cloudflare reserved objects');
+    if (actualReserved.length) {
+      assert.equal(actualReserved[0].type, 'table', 'Export reserved object has an unexpected type');
+      assert.equal(actualReserved[0].sql?.replace(/\s+/g, ' ').trim().toLowerCase(),
+        'create table _cf_kv ( key text primary key, value blob ) without rowid',
+        'Export Cloudflare reserved table definition differs from the documented D1 internal schema');
+      assert.ok(expectedReserved.length, 'Export contains Cloudflare reserved object absent from the remote baseline');
+    }
+    const expectedApplicationObjects = baseline.objects.filter(object => object.name !== reservedName);
+    const actualApplicationObjects = objects.filter(object => object.name !== reservedName);
+    assert.deepEqual(actualApplicationObjects, expectedApplicationObjects,
+      'Export application schema differs from the verified baseline');
+    return { publicationCount: publications.length, publicationHash: digestRows(publications),
+      objectHash: digestRows(actualApplicationObjects), excludedCloudflareReservedObject: expectedReserved.length === 1 && actualReserved.length === 0 };
   } finally { db.close(); }
 }
 
@@ -133,7 +157,7 @@ async function verifyAuthorizedMeasurement(ops, versionId) {
 
 async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetrics,
   confirmation, statePath = EXPERIMENT_STATE, clock = () => new Date() }) {
-  assert.ok(['prepare', 'execute', 'finalize', 'recover'].includes(mode), 'Mode must be prepare, execute, finalize, or recover');
+  assert.ok(['prepare', 'validate-resume', 'execute', 'finalize', 'recover'].includes(mode), 'Mode must be prepare, validate-resume, execute, finalize, or recover');
   assert.ok(ops, 'An operation adapter is required');
   let state = await loadState(statePath);
   const checkpoint = async (phase, details = {}) => {
@@ -177,6 +201,42 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
       backup, baseline: { publicationCount: localBaseline.publicationCount, publicationHash: localBaseline.publicationHash,
         objectHash: localBaseline.objectHash }, budget: FDCI_CANARY_BUDGET, preflightTimestamp: postdeploy.timestamp,
       quotaTimestamp: checks.quota.value.timestamp, noWrites: true };
+  }
+
+  if (mode === 'validate-resume') {
+    phaseCheck(state, ['PREPARED']);
+    const report = await ops.preflight({ token, canarySecret });
+    assert.ok(report?.result?.rejected?.length === 0, 'Fresh Postdeploy rejected one or more required checks');
+    const checks = preflightChecks(report);
+    assert.ok(checks?.baseline?.ok && checks?.config?.ok && checks?.doInventory?.ok && checks?.quota?.ok,
+      'Fresh Postdeploy must approve config, D1 baseline, DO inventory and quota');
+    const active = checks.config.value?.activeDeployment;
+    assert.equal(active?.id, state.closedDeploymentId, 'Active closed deployment differs from the persisted PREPARED state');
+    assert.equal(active?.versions?.length, 1, 'Exactly one active closed version is required');
+    assert.equal(active.versions[0]?.versionId, state.closedVersionId,
+      'The exact persisted closed version must remain active');
+    assert.equal(active.versions[0]?.percentage, 100, 'The persisted closed version must remain active at 100%');
+    assert.equal(checks.baseline.value.databaseId, state.databaseId, 'Fresh preflight D1 identity differs from PREPARED state');
+    assert.equal(checks.baseline.value.databaseName, CANARY_DATABASE.name, 'Fresh preflight D1 name differs from the fixed Canary');
+    assert.equal(checks.baseline.value.publicationCount, state.baseline.publicationCount, 'Fresh preflight publication count changed');
+    assert.equal(checks.baseline.value.publicationHash, state.baseline.publicationHash, 'Fresh preflight publication data changed');
+    assert.equal(checks.baseline.value.objectHash, state.baseline.objectHash, 'Fresh preflight application schema changed');
+    const captured = await ops.captureBaseline({ token });
+    assert.equal(captured.databaseId, state.databaseId, 'Live baseline capture targeted the wrong D1');
+    assert.equal(captured.publicationCount, state.baseline.publicationCount, 'Live baseline publication count changed');
+    assert.equal(captured.publicationHash, state.baseline.publicationHash, 'Live baseline publication data changed');
+    assert.equal(captured.objectHash, state.baseline.objectHash, 'Live baseline application schema changed');
+    const quotaCrossCheck = quotaApproved(report, panelMetrics, clock());
+    const backup = await ops.verifyBackup(state.backup, state.baseline);
+    assert.equal(backup?.ok, true, 'Persisted D1 backup failed integrity verification');
+    assert.ok(backup.sha256 === undefined || backup.sha256 === state.backup.sha256,
+      'Verified D1 backup SHA-256 differs from persisted state');
+    return { status: 'AWAITING_OWNER_CONFIRMATION', phase: state.phase, noWrites: true,
+      worker: state.worker, databaseId: state.databaseId, namespaceId: state.namespaceId,
+      rollbackVersionId: state.rollbackVersionId, backup: state.backup,
+      baseline: { publicationCount: state.baseline.publicationCount, publicationHash: state.baseline.publicationHash,
+        objectHash: state.baseline.objectHash }, preflightTimestamp: report.timestamp,
+      quotaTimestamp: checks.quota.value.timestamp, quotaCrossCheck };
   }
 
   if (mode === 'recover') {

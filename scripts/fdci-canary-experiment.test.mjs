@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runFdciCanaryExperiment, EXPERIMENT_CONFIRMATION, parseExperimentInput,
-  createWranglerDatabase, createCanaryOperations } from './fdci-canary-experiment.mjs';
+  createWranglerDatabase, createCanaryOperations, verifyDump } from './fdci-canary-experiment.mjs';
 import { CANARY_DO_TARGET, createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
 import { runFdciPreflight } from './fdci-canary-preflight.mjs';
 import { FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
@@ -17,6 +18,37 @@ const {Miniflare}=require('../node_modules/.pnpm/miniflare@4.20260515.0/node_mod
 const {readFile}=await import('node:fs/promises');
 const config=JSON.parse(await readFile('wrangler.1.2-public-snapshot-canary.jsonc','utf8'));
 const databaseIdentity={database_name:'docentetuc-sources-canary-1-2',database_id:'0979f2c2-0e96-4b5c-811b-adcccc2dbd6d'};
+const digestRows=rows=>createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+
+test('D1 export accepts only omission of the exact reserved _cf_KV table and rejects application schema drift',()=>{
+  const createAppDb=({reserved=false,changed=false}={})=>{
+    const db=new DatabaseSync(':memory:');
+    db.exec(`CREATE TABLE import_gateway_identity(id INTEGER PRIMARY KEY,database_name TEXT NOT NULL,database_id TEXT NOT NULL);
+      CREATE TABLE publications(id TEXT PRIMARY KEY,source TEXT NOT NULL,title TEXT NOT NULL);
+      CREATE INDEX idx_publications_source ON publications(source);
+      CREATE TRIGGER publications_guard BEFORE UPDATE ON publications BEGIN SELECT 1; END;
+      ${changed?'CREATE TABLE unintended_application_table(id TEXT);':''}
+      INSERT INTO import_gateway_identity VALUES(1,'${databaseIdentity.database_name}','${databaseIdentity.database_id}');
+      INSERT INTO publications VALUES('history:1','Padrones','Historic');
+      ${reserved?'CREATE TABLE _cf_KV ( key TEXT PRIMARY KEY, value BLOB ) WITHOUT ROWID;':''}`);
+    return db;
+  };
+  const baselineDb=createAppDb({reserved:true});
+  const objects=baselineDb.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+  const publications=baselineDb.prepare('SELECT * FROM publications ORDER BY id').all();
+  const baseline={publicationCount:publications.length,publicationHash:digestRows(publications),objects,
+    objectHash:digestRows(objects)};
+  const dumpDb=createAppDb();
+  const dumpObjects=dumpDb.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+  const makeDump=items=>`${items.filter(object=>object.type==='table').map(object=>`${object.sql};`).join('\n')}\nINSERT INTO import_gateway_identity VALUES(1,'${databaseIdentity.database_name}','${databaseIdentity.database_id}');\nINSERT INTO publications VALUES('history:1','Padrones','Historic');\n${items.filter(object=>object.type!=='table').map(object=>`${object.sql};`).join('\n')}`;
+  const dump=makeDump(dumpObjects);
+  assert.equal(verifyDump(Buffer.from(dump),baseline).excludedCloudflareReservedObject,true);
+  const alteredDb=createAppDb({changed:true});
+  const alteredObjects=alteredDb.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+  const alteredDump=makeDump(alteredObjects);
+  assert.throws(()=>verifyDump(Buffer.from(alteredDump),baseline),/application schema differs/);
+  baselineDb.close();dumpDb.close();alteredDb.close();
+});
 
 async function setup(t, options={}) {
   const root=mkdtempSync(join(tmpdir(),'fdci-experiment-test-'));
@@ -279,6 +311,21 @@ test('prepare has no writes; explicit phrase gates migrations, fixture, exactly 
   assert.equal(final.status,'PASS');assert.equal(final.finalPhase,'METRICS_REVIEWED');
   assert.equal(s.counts.close,1);assert.equal(s.counts.restore,1);assert.equal(s.counts.rollback,1);assert.equal(s.counts.secret,1);
   assert.equal((await s.db.prepare('SELECT count(*) AS n FROM publications').first()).n,s.baseline.publicationCount);
+});
+
+test('Resume revalidates the existing PREPARED state and backup without resetting or writing state',async t=>{
+  const s=await setup(t);const statePath=join(s.root,'state-resume.json');
+  await runFdciCanaryExperiment({mode:'prepare',ops:s.ops,statePath,clock:s.now});
+  const before=readFileSync(statePath,'utf8');
+  const result=await runFdciCanaryExperiment({mode:'validate-resume',ops:s.ops,statePath,token:'synthetic',
+    canarySecret:'synthetic',panelMetrics:panel(s.now().toISOString()),clock:s.now});
+  assert.equal(result.status,'AWAITING_OWNER_CONFIRMATION');assert.equal(result.phase,'PREPARED');assert.equal(result.noWrites,true);
+  assert.equal(s.counts.verifyBackup,1);assert.equal(s.counts.migrations,0);assert.equal(s.counts.fixture,0);assert.deepEqual(s.counts.gets,[]);
+  assert.equal(readFileSync(statePath,'utf8'),before,'Resume must preserve the persisted state byte-for-byte');
+  const wrongVersionOps={...s.ops,preflight:async()=>{const r=await s.ops.preflight();r.config.value.activeDeployment.versions[0].versionId='11111111-2222-4333-8444-555555555555';return r;}};
+  await assert.rejects(runFdciCanaryExperiment({mode:'validate-resume',ops:wrongVersionOps,statePath,token:'synthetic',
+    canarySecret:'synthetic',panelMetrics:panel(s.now().toISOString()),clock:s.now}),/closed version/);
+  assert.equal(readFileSync(statePath,'utf8'),before,'Rejected Resume must preserve state and backup');
 });
 
 test('the real Postdeploy preflight contract reaches prepare and execute; quotas reconcile against GraphQL',async t=>{

@@ -1,4 +1,4 @@
-param([switch] $Recover)
+param([switch] $Recover, [switch] $Resume)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $nodeScript = Join-Path $PSScriptRoot 'fdci-canary-experiment.mjs'
@@ -8,6 +8,7 @@ $tokenPtr = [IntPtr]::Zero
 $secretPtr = [IntPtr]::Zero
 $process = $null
 try {
+  if ($Recover -and $Resume) { throw 'Use either -Recover or -Resume, not both.' }
   $tokenSecure = Read-Host 'Cloudflare API read token' -AsSecureString
   $tokenPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($tokenSecure)
   $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPtr)
@@ -48,6 +49,37 @@ try {
   if ($Recover) {
     $recovery = Invoke-Experiment @{ mode='recover'; token=$token; canarySecret=$canarySecret }
     $recovery | ConvertTo-Json -Depth 20
+    exit 0
+  }
+
+  if ($Resume) {
+    Write-Host 'Resume conserva el estado PREPARED y su respaldo existentes; no reinicia la preparación.'
+    Write-Host 'Introducir saldos actuales del panel Cloudflare con timestamp UTC. No completar datos ausentes con cero.'
+    $panelRaw = Read-Host 'Panel JSON (timestamp, workerRequestsRemaining, d1RowsReadRemaining, d1RowsWrittenRemaining, d1StorageBytesRemaining, doRequestsRemaining, doDurationGbSecondsRemaining, doSqliteRowsReadRemaining, doSqliteRowsWrittenRemaining, doStorageBytesRemaining, observabilityBytesRemaining)'
+    try { $panel = $panelRaw | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw 'Panel JSON inválido; no se realizarán escrituras.' }
+    $panel | Add-Member -NotePropertyName operatorConfirmsHeadroom -NotePropertyValue $true -Force
+    $validated = Invoke-Experiment @{ mode='validate-resume'; token=$token; canarySecret=$canarySecret; panelMetrics=$panel }
+    if ($validated.status -ne 'AWAITING_OWNER_CONFIRMATION' -or $validated.phase -ne 'PREPARED' -or $validated.noWrites -ne $true) {
+      throw 'Persisted PREPARED state did not pass resume verification; no writes were authorized.'
+    }
+    Write-Host ''
+    Write-Host 'Estado PREPARED y respaldo preservados y verificados.'
+    Write-Host "Backup: $($validated.backup.path) | SHA-256 $($validated.backup.sha256)"
+    Write-Host "Baseline: $($validated.baseline.publicationCount) publicaciones | $($validated.baseline.publicationHash)"
+    Write-Host "Versión cerrada activa: $($validated.preflightTimestamp); cuotas API $($validated.quotaTimestamp)."
+    $phrase = Read-Host 'Para permitir las escrituras Canary, escriba exactamente: AUTORIZAR ENSAYO FDCI CANARY'
+    if ($phrase -cne 'AUTORIZAR ENSAYO FDCI CANARY') { Write-Host 'Sin frase exacta: estado y respaldo conservados; no se realizaron escrituras.'; exit 3 }
+    $result = Invoke-Experiment @{ mode='execute'; token=$token; canarySecret=$canarySecret;
+      confirmation=$phrase; panelMetrics=$panel }
+    if ($result.status -ne 'AWAITING_PANEL_METRICS') { $result | ConvertTo-Json -Depth 20; exit 0 }
+    Write-Host ($result | ConvertTo-Json -Depth 20)
+    $measurementRaw = Read-Host 'Invocation Logs/trace JSON: timestamp y measurements [cold/hot con rayId, versionId, http, workerCpuMs, durableObjectCpuMs, d1Queries, tracesVerified]'
+    try { $measurements = $measurementRaw | ConvertFrom-Json -ErrorAction Stop }
+    catch { $measurements = @{ timestamp='invalid'; measurements=@() } }
+    $final = Invoke-Experiment @{ mode='finalize'; token=$token; canarySecret=$canarySecret; panelMetrics=$measurements }
+    $final | ConvertTo-Json -Depth 30
+    if ($final.status -ne 'PASS') { exit 2 }
     exit 0
   }
 
