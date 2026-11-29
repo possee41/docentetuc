@@ -220,8 +220,14 @@ test("news runner sends bounded articles[] for all registry feeds, never publish
     const xml = url.hostname.includes("blogspot") ? `<feed><entry><title>Artículo ficticio</title><link rel="alternate" href="https://${url.hostname}/2026/11/local.html"/><published>2026-11-06T12:00:00Z</published><updated>2026-11-06T12:00:00Z</updated></entry></feed>` : `<rss><channel><item><title>Artículo ficticio</title><link>https://${url.hostname}/local/</link><pubDate>${date}</pubDate></item></channel></rss>`;
     return new Response(xml, { headers: { "Content-Type": "application/xml" } });
   };
-  const config = { DAILY_SOURCES_ENABLED: "true", NEWS_DISCOVERY_ORIGIN: "https://canary.docentetuc.com.ar", NEWS_DISCOVERY_SECRET: token, GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1" };
-  const receiverFetch = async (_url, init) => { const b = JSON.parse(init.body); bodies.push(b);
+  const config = { DAILY_SOURCES_ENABLED: "true", NEWS_DISCOVERY_ORIGIN: "https://docentetuc-news-canary-1-2.possee41.workers.dev", NEWS_DISCOVERY_SECRET: token, GITHUB_RUN_ID: "1", GITHUB_RUN_ATTEMPT: "1",
+    IMPORT_GATEWAY_TARGET: "canary", IMPORT_GATEWAY_ORIGIN: "https://docentetuc-news-canary-1-2.possee41.workers.dev",
+    IMPORT_GATEWAY_DATABASE_NAME: "docentetuc-web-canary-1-2", IMPORT_GATEWAY_DATABASE_ID: "853e2f5d-89b1-46a3-9c1c-5cbd46784756" };
+  const receiverFetch = async (url, init) => { const path = new URL(url).pathname;
+    if (path.endsWith("import-identity")) return Response.json({ name: config.IMPORT_GATEWAY_DATABASE_NAME, id: config.IMPORT_GATEWAY_DATABASE_ID });
+    if (path.endsWith("import-gate")) { const gate = JSON.parse(init.body);
+      return Response.json({ ok: true, source: "news", owner: gate.owner, closed: true, expiresAt: new Date(Date.now() + 600000).toISOString() }); }
+    const b = JSON.parse(init.body); bodies.push(b);
     return Response.json({ status: "OK", autoPublish: false, notifications: false, totalReceived: 1, result: { created: 1, updated: 0, unchanged: 0, skipped: 0 } }); };
   const first = await runDailyNews(config, sha, { store, sourceFetch, receiverFetch, now });
   assert.equal(first.processed, 3); assert.equal(first.completed, true);

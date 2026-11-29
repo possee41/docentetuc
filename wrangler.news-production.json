@@ -1,0 +1,47 @@
+{
+  "name": "docentetuc-news-production-1-2",
+  "main": "workers/news-production-gateway.mjs",
+  "compatibility_date": "2026-05-15",
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "routes": [],
+  "triggers": {
+    "crons": []
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    }
+  },
+  "vars": {
+    "DAILY_SOURCES_ENABLED": "false",
+    "NEWS_PRODUCTION_ENABLED": "false",
+    "DAILY_RECEIVER_NAME": "docentetuc-news-production-1-2",
+    "IMPORT_GATE_ENABLED": "false",
+    "IMPORT_GATE_LEASE_REQUIRED": "true",
+    "IMPORT_DATABASE_NAME": "docentetuc-db",
+    "IMPORT_DATABASE_ID": "baaf5886-0123-4948-96da-aa7106424549",
+    "FDCI_EXTERNAL_ENABLED": "false",
+    "FDCI_AUTOMATION_ENABLED": "false",
+    "FDCI_DELTA_ENABLED": "false",
+    "IMPORT_GATE_ALLOWED_SOURCE": "news"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "docentetuc-db",
+      "database_id": "baaf5886-0123-4948-96da-aa7106424549"
+    }
+  ],
+  "account_id": "6bbc3dae7e111660f0c835677ceffb69",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ]
+}

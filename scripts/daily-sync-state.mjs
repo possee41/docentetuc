@@ -77,7 +77,7 @@ export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, e
     if (result.content?.sha !== proposed) throw Error("DAILY_STATE_WRITE_UNCERTAIN");
     return { revision: proposed, state };
   };
-  return { load, save, branch, path };
+  return { load, save, branch, path, environment };
 }
 
 export async function runDailyBatch({ store, source, codeSha, owner, collect, send, limit = 50, now = new Date() }) {
