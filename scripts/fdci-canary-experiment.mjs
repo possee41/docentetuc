@@ -17,6 +17,8 @@ export const EXPERIMENT_CONFIRMATION = 'AUTORIZAR ENSAYO FDCI CANARY';
 export const EXPERIMENT_STATE = resolve('.wrangler/fdci-canary-experiment/state.json');
 const CONFIG_PATH = 'wrangler.1.2-public-snapshot-canary.jsonc';
 const HOST_SUFFIX = '.workers.dev';
+const FIXTURE_PREFIX = 'fdci:canary:snapshot:20261127:';
+const FIXTURE_SOURCE = 'Capacitación Docente';
 const TRANSITIONS = Object.freeze({
   PREPARED: ['MIGRATIONS_RUNNING'], MIGRATIONS_RUNNING: ['MIGRATIONS_DONE', 'DO_CLOSED', 'CLOSE_FAILED'],
   MIGRATIONS_DONE: ['FIXTURE_RUNNING', 'DO_CLOSED', 'CLOSE_FAILED'], FIXTURE_RUNNING: ['FIXTURE_DONE', 'DO_CLOSED', 'CLOSE_FAILED'],
@@ -33,6 +35,39 @@ const require = createRequire(import.meta.url);
 function safeError(error) { return error instanceof Error ? error.message.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]') : 'Unknown experiment failure'; }
 function sha256(value) { return createHash('sha256').update(value).digest('hex'); }
 const digestRows = rows => sha256(JSON.stringify(rows));
+
+export function validateCanaryPublications(publications, baselinePublicationIds) {
+  assert.ok(Array.isArray(publications), 'Public snapshot publication list is missing');
+  assert.ok(Array.isArray(baselinePublicationIds) && baselinePublicationIds.length > 0,
+    'Verified baseline publication identities are required');
+  const baselineIds = new Set(baselinePublicationIds);
+  assert.equal(baselineIds.size, baselinePublicationIds.length, 'Verified baseline publication identities are not unique');
+  assert.ok([...baselineIds].every(id => typeof id === 'string' && !id.startsWith(FIXTURE_PREFIX)),
+    'Verified baseline contains an invalid or fixture identity');
+  const ids = publications.map(item => item?.id);
+  assert.ok(ids.every(id => typeof id === 'string'), 'Public snapshot contains a publication without an ID');
+  assert.equal(new Set(ids).size, ids.length, 'Public snapshot contains duplicate publication identities');
+
+  const fixture = publications.filter(item => item.id.startsWith(FIXTURE_PREFIX));
+  const expectedFixtureIds = new Set(Array.from({ length: 152 }, (_, index) =>
+    `${FIXTURE_PREFIX}${String(index + 1).padStart(3, '0')}`));
+  assert.equal(fixture.length, 152, 'Public snapshot does not contain exactly 152 Canary fixtures');
+  assert.deepEqual(new Set(fixture.map(item => item.id)), expectedFixtureIds,
+    'Public snapshot fixture identities differ from the 152 authorized fixtures');
+  assert.ok(fixture.every(item => item.source === FIXTURE_SOURCE),
+    'A Canary fixture has an unexpected publication source');
+  const baseline = publications.filter(item => !item.id.startsWith(FIXTURE_PREFIX));
+  assert.equal(baseline.length, baselineIds.size, 'Public snapshot does not preserve every baseline publication');
+  assert.deepEqual(new Set(baseline.map(item => item.id)), baselineIds,
+    'Public snapshot baseline identities differ from the verified D1 baseline');
+  const upcomingCount = fixture.filter(item => item.normalized_status === 'UPCOMING').length;
+  const activeCount = fixture.filter(item => item.normalized_status === 'ACTIVE').length;
+  assert.equal(upcomingCount, 76, 'Expected 76 upcoming Canary fixtures');
+  assert.equal(activeCount, 76, 'Expected 76 active Canary fixtures');
+  return { publicationCount: publications.length, baselineCount: baseline.length, fixtureCount: fixture.length,
+    upcomingCount, activeCount,
+    baselineActiveCount: baseline.filter(item => item.normalized_status === 'ACTIVE').length };
+}
 
 export function verifyDump(buffer, baseline) {
   const db = new DatabaseSync(':memory:');
@@ -170,9 +205,10 @@ async function verifyAuthorizedMeasurement(ops, versionId) {
   assert.equal(active.percentage, 100, 'Authorized measurement version must be active at 100%');
 }
 
-async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetrics,
+async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetrics, cleanupVersionId,
   confirmation, statePath = EXPERIMENT_STATE, clock = () => new Date() }) {
-  assert.ok(['prepare', 'validate-resume', 'execute', 'finalize', 'recover'].includes(mode), 'Mode must be prepare, validate-resume, execute, finalize, or recover');
+  assert.ok(['prepare', 'validate-resume', 'verify-cleanup-candidate', 'execute', 'finalize', 'recover'].includes(mode),
+    'Mode must be prepare, validate-resume, verify-cleanup-candidate, execute, finalize, or recover');
   assert.ok(ops, 'An operation adapter is required');
   let state = await loadState(statePath);
   const checkpoint = async (phase, details = {}) => {
@@ -254,6 +290,15 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
       quotaTimestamp: checks.quota.value.timestamp, quotaCrossCheck };
   }
 
+  if (mode === 'verify-cleanup-candidate') {
+    phaseCheck(state, ['SECRET_REMOVING']);
+    assert.ok(state.confirmedAt, 'Persisted owner authorization is required for recovery verification');
+    assert.match(cleanupVersionId ?? '', /^[a-f\d-]{36}$/i, 'Pinned cleanup version ID is required');
+    const check = await ops.verifyCleanupCandidate({ token, cleanupVersionId, baseline: state.baseline });
+    assert.equal(check.ok, true, 'Cleanup version or Canary baseline failed validation');
+    return { status: 'CLEANUP_VERSION_READY', phase: state.phase, noWrites: true, cleanupVersionId, check };
+  }
+
   if (mode === 'recover') {
     assert.ok(state, 'No persisted experiment exists to recover');
     assert.ok(state.confirmedAt, 'Persisted state has no owner authorization; recovery is blocked');
@@ -300,12 +345,24 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
       await checkpoint('ROLLBACK_DONE', { recovery: true, reconciled: true });
     }
     if (state.phase === 'ROLLBACK_DONE') await checkpoint('SECRET_REMOVING', { recovery: true });
+    if (state.phase === 'SECRET_REMOVING' && cleanupVersionId) {
+      assert.match(cleanupVersionId, /^[a-f\d-]{36}$/i, 'Pinned cleanup version ID is required');
+      if (state.cleanupVersionId) assert.equal(cleanupVersionId, state.cleanupVersionId,
+        'Cleanup version differs from the previously persisted candidate');
+      const integrity = await ops.verifyFinal({ token, baseline: state.baseline, cleanupVersionId });
+      assert.equal(integrity.ok, true, 'Pinned cleanup version failed active-version, secret or baseline verification');
+      state.cleanupVersionId = cleanupVersionId;
+      await checkpoint('SECRET_REMOVED', { recovery: true, cleanupVersionId, integrity });
+      await checkpoint('ROLLBACK_VERIFIED', { recovery: true, cleanupVersionId, integrity });
+      return { status: state.phase, experimentId: state.experimentId, cleanupVersionId, integrity };
+    }
     if (['SECRET_REMOVING'].includes(state.phase)) {
       await ops.removeTemporarySecret();
       await checkpoint('SECRET_REMOVED', { recovery: true });
     }
     if (state.phase === 'SECRET_REMOVED') {
-      const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
+      const integrity = await ops.verifyFinal({ token, baseline: state.baseline,
+        cleanupVersionId: state.cleanupVersionId ?? null });
       assert.equal(integrity.ok, true, 'Final recovery integrity verification failed');
       await checkpoint('ROLLBACK_VERIFIED', { recovery: true, integrity });
     }
@@ -376,11 +433,13 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     state.deployment = { id: deployment.id, versionId: deployment.versionId };
     await checkpoint('WINDOW_OPEN', { deploymentId: deployment.id, versionId: deployment.versionId });
     await verifyAuthorizedMeasurement(ops, deployment.versionId);
-    const cold = await ops.measure({ kind: 'cold', host: state.host, versionId: deployment.versionId });
+    const cold = await ops.measure({ kind: 'cold', host: state.host, versionId: deployment.versionId,
+      baselinePublicationIds: state.baseline.publicationIds });
     state.measurements = [cold]; await saveState(statePath, state);
     if (cold.ok) {
       await verifyAuthorizedMeasurement(ops, deployment.versionId);
-      const hot = await ops.measure({ kind: 'hot', host: state.host, versionId: deployment.versionId });
+      const hot = await ops.measure({ kind: 'hot', host: state.host, versionId: deployment.versionId,
+        baselinePublicationIds: state.baseline.publicationIds });
       state.measurements.push(hot); await saveState(statePath, state);
       assert.equal(hot.ok, true, 'Hot public-app measurement failed');
     }
@@ -441,7 +500,8 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     await checkpoint('SECRET_REMOVED');
   }
   if (state.phase === 'SECRET_REMOVED') {
-    const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
+    const integrity = await ops.verifyFinal({ token, baseline: state.baseline,
+      cleanupVersionId: state.cleanupVersionId ?? null });
     assert.equal(integrity.ok, true, 'Final rollback, secret and baseline verification failed');
     await checkpoint('ROLLBACK_VERIFIED', { integrity });
   }
@@ -630,22 +690,26 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
       if (!versionId) throw new Error('Canary window deployment returned no version ID.');
       return { id: versionId, versionId, closed: false };
     },
-    measure: async ({ kind, host, versionId }) => {
+    measure: async ({ kind, host, versionId, baselinePublicationIds }) => {
       assert.ok(typeof host === 'string' && host.endsWith(HOST_SUFFIX), 'Fixed Canary host is required');
       const response = await fetchImpl(`https://${host}/api/public-app`, { method: 'GET', redirect: 'manual',
         headers: { 'X-DT-Canary-Secret': canarySecret } });
       const body = await response.text();
       let json = null; try { json = JSON.parse(body); } catch { /* The experiment fails closed below. */ }
-      return { kind, ok: response.status === 200 && json?.publications?.length === 400 &&
-        json.publications.filter(item => item.source === 'Capacitación Docente').length === 152 &&
-        json.publications.filter(item => item.normalized_status === 'UPCOMING').length === 76 &&
-        json.publications.filter(item => item.normalized_status === 'ACTIVE').length === 76,
+      let validation = null, validationError = null;
+      if (response.status === 200 && json?.publications) {
+        try { validation = validateCanaryPublications(json.publications, baselinePublicationIds); }
+        catch (error) { validationError = error.message; }
+      }
+      return { kind, ok: response.status === 200 && validation !== null,
         status: response.status,
         rayId: response.headers.get('cf-ray'), versionId: versionId ?? response.headers.get('x-worker-version-id'),
-        bytes: Buffer.byteLength(body), bodyHash: sha256(body), publicationCount: json?.publications?.length ?? null,
-        fdciCount: json?.publications?.filter(item => item.source === 'Capacitación Docente').length ?? null,
-        upcomingCount: json?.publications?.filter(item => item.normalized_status === 'UPCOMING').length ?? null,
-        activeCount: json?.publications?.filter(item => item.normalized_status === 'ACTIVE').length ?? null,
+        bytes: Buffer.byteLength(body), bodyHash: sha256(body), ...validation,
+        publicationCount: json?.publications?.length ?? null,
+        fdciCount: json?.publications?.filter(item => item?.source === FIXTURE_SOURCE).length ?? null,
+        globalUpcomingCount: json?.publications?.filter(item => item?.normalized_status === 'UPCOMING').length ?? null,
+        globalActiveCount: json?.publications?.filter(item => item?.normalized_status === 'ACTIVE').length ?? null,
+        validationError,
         checkedAt: new Date().toISOString() };
     },
     verifyMeasurementDeployment: async ({ versionId }) => {
@@ -711,6 +775,25 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
       return { active: versions.length === 1 && versions[0].versionId === FDCI_CANARY_CONFIG.rollbackVersionId &&
         versions[0].percentage === 100 };
     },
+    verifyCleanupCandidate: async ({ token: apiToken, cleanupVersionId, baseline: snapshot }) => {
+      const config = await createFdciCanaryConfigInspector({ token: apiToken, fetchImpl,
+        evidenceDir: join(evidenceDir, 'config'), allowVerifiedRollbackCode: true,
+        requireRollbackActive: true, expectedCleanupVersionId: cleanupVersionId }).inspect();
+      const current = await baseline();
+      assert.equal(current.databaseId, CANARY_DATABASE.id, 'Cleanup preflight returned a different D1 identity');
+      assert.equal(current.publicationCount, snapshot.publicationCount,
+        'Cleanup preflight D1 publication count differs from the persisted baseline');
+      assert.equal(current.publicationHash, snapshot.publicationHash,
+        'Cleanup preflight D1 data differs from the persisted baseline');
+      assert.equal(current.objectHash, snapshot.objectHash,
+        'Cleanup preflight D1 schema differs from the persisted baseline');
+      assert.equal(config.activeDeployment.versions[0]?.versionId, FDCI_CANARY_CONFIG.rollbackVersionId,
+        'Authorized rollback must remain active while validating the cleanup candidate');
+      assert.equal(config.cleanupVersion?.id, cleanupVersionId);
+      assert.equal(config.cleanupVersion?.secretAbsent, true);
+      return { ok: true, cleanupVersion: config.cleanupVersion, activeRollbackVersion: config.rollbackVersion.id,
+        routes: config.routes, domains: config.domains, crons: config.crons, baseline: current };
+    },
     removeTemporarySecret: async () => {
       const listed = wranglerImpl(['secret', 'list', '--format', 'json', '--name', FDCI_CANARY_CONFIG.worker,
         '--config', CONFIG_PATH]);
@@ -721,23 +804,31 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
         'Canary secret inventory is incomplete; refusing cleanup');
       if (!secrets.some(secret => secret.name === 'PUBLIC_SNAPSHOT_CANARY_SECRET')) return { alreadyAbsent: true };
       wranglerImpl(['secret', 'delete', 'PUBLIC_SNAPSHOT_CANARY_SECRET', '--name', FDCI_CANARY_CONFIG.worker,
-        '--config', CONFIG_PATH, '--yes']);
+        '--config', CONFIG_PATH]);
       return { removed: true };
     },
-    verifyFinal: async ({ token: apiToken, baseline: snapshot }) => {
-      const report = await preflightImpl({ phase: 'predeploy', token: apiToken, fetchImpl, evidenceDir, clock,
-        clients: preflightClients });
+    verifyFinal: async ({ token: apiToken, baseline: snapshot, cleanupVersionId = null }) => {
+      const config = await createFdciCanaryConfigInspector({ token: apiToken, fetchImpl,
+        evidenceDir: join(evidenceDir, 'config'), allowVerifiedRollbackCode: cleanupVersionId !== null,
+        requireRollbackActive: cleanupVersionId === null, expectedCleanupVersionId: cleanupVersionId,
+        cleanupVersionActive: cleanupVersionId !== null }).inspect();
       const current = await baseline();
       const listed = wranglerImpl(['secret', 'list', '--format', 'json', '--name', FDCI_CANARY_CONFIG.worker, '--config', CONFIG_PATH]);
       let secrets;
       try { secrets = JSON.parse(listed); } catch { throw new Error('Final Canary secret inventory is ambiguous.'); }
       assert.ok(Array.isArray(secrets) && secrets.every(secret => typeof secret?.name === 'string'),
         'Final Canary secret inventory is incomplete');
-      const checks = preflightChecks(report);
-      return { ok: report.result.rejected.length === 0 && checks.config?.ok && checks.baseline?.ok &&
+      const active = config.activeDeployment.versions;
+      assert.equal(active.length, 1, 'Final Canary deployment must contain exactly one version');
+      assert.equal(active[0].percentage, 100, 'Final Canary version must be active at 100%');
+      assert.ok(['false', 'absent-in-verified-historical-code'].includes(
+        active[0].settings.fdciFlags.PUBLIC_SNAPSHOT_CANARY_ENABLED),
+      'Final Canary public snapshot window must remain closed');
+      const secretAbsent = !secrets.some(secret => secret.name === 'PUBLIC_SNAPSHOT_CANARY_SECRET');
+      return { ok: current.databaseId === CANARY_DATABASE.id &&
         current.publicationHash === snapshot.publicationHash && current.objectHash === snapshot.objectHash &&
-        !secrets.some(secret => secret.name === 'PUBLIC_SNAPSHOT_CANARY_SECRET'),
-      report: report.reportFile, baseline: current, secretAbsent: true, config: checks.config.value };
+        secretAbsent && (!cleanupVersionId || (config.cleanupVersion?.id === cleanupVersionId &&
+          config.cleanupVersion.secretAbsent)), baseline: current, secretAbsent, config };
     },
   };
 }

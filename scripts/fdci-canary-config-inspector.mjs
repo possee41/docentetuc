@@ -46,7 +46,8 @@ function redactRawBody(rawBody, response) {
 }
 
 export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.fetch, evidenceDir = evidenceDefault,
-  requireRollbackActive = false, allowedMeasurementVersionId = null, identifyActiveMeasurementVersion = false }) {
+  requireRollbackActive = false, allowedMeasurementVersionId = null, identifyActiveMeasurementVersion = false,
+  allowVerifiedRollbackCode = false, expectedCleanupVersionId = null, cleanupVersionActive = false }) {
   assert.equal(typeof token, 'string');
   assert.ok(token.length > 0 && !/[\r\n]/.test(token), 'A Cloudflare API token is required');
   if (allowedMeasurementVersionId !== null) {
@@ -54,6 +55,14 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
     assert.notEqual(allowedMeasurementVersionId, FDCI_CANARY_CONFIG.rollbackVersionId,
       'The historical rollback cannot be designated as a measurement version');
   }
+  if (expectedCleanupVersionId !== null) {
+    assert.match(expectedCleanupVersionId, /^[a-f\d-]{36}$/i, 'A pinned cleanup version is required');
+    assert.notEqual(expectedCleanupVersionId, FDCI_CANARY_CONFIG.rollbackVersionId,
+      'The historical rollback cannot be designated as a cleanup version');
+    assert.notEqual(expectedCleanupVersionId, allowedMeasurementVersionId,
+      'A measurement version cannot be designated as a cleanup version');
+  }
+  assert.equal(typeof cleanupVersionActive, 'boolean');
   assert.equal(typeof fetchImpl, 'function');
   let sequence = 0;
   const base = `/accounts/${FDCI_CANARY_CONFIG.accountId}`;
@@ -136,6 +145,11 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
       }
       if (requireRollbackActive) assert.deepEqual(active.versions, [{ version_id: FDCI_CANARY_CONFIG.rollbackVersionId, percentage: 100 }],
         'Predeploy requires the authorized rollback version at 100%');
+      if (expectedCleanupVersionId) assert.deepEqual(active.versions, [{
+        version_id: cleanupVersionActive ? expectedCleanupVersionId : FDCI_CANARY_CONFIG.rollbackVersionId,
+        percentage: 100,
+      }], cleanupVersionActive ? 'Only the pinned cleanup version may be active at 100%' :
+        'Cleanup candidate verification requires the historical rollback to remain active at 100%');
 
       const getVersion = async id => {
         const body = await get(`${base}${workerPath}/versions/${encodeURIComponent(id)}`);
@@ -145,7 +159,8 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
         assert.ok(Array.isArray(bindings), `Worker version ${id} omitted effective bindings`);
         return { version, bindings };
       };
-      const versionIds = [...new Set([...active.versions.map(item => item.version_id), FDCI_CANARY_CONFIG.rollbackVersionId])];
+      const versionIds = [...new Set([...active.versions.map(item => item.version_id), FDCI_CANARY_CONFIG.rollbackVersionId,
+        ...(expectedCleanupVersionId ? [expectedCleanupVersionId] : [])])];
       const versions = new Map();
       for (const id of versionIds) versions.set(id, await getVersion(id));
       const activeBindings = active.versions.map(item => ({ ...item, bindings: versions.get(item.version_id).bindings }));
@@ -163,11 +178,14 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
           'FDCI_PERSONAL_ACTIONS_ENABLED'])
           assert.equal(vars.get(key), 'false', `${key} must remain disabled`);
         const canaryFlag = vars.get('PUBLIC_SNAPSHOT_CANARY_ENABLED');
-        if (version_id === FDCI_CANARY_CONFIG.rollbackVersionId) {
+        const verifiedRollbackCode = version_id === FDCI_CANARY_CONFIG.rollbackVersionId ||
+          (allowVerifiedRollbackCode && (version_id === expectedCleanupVersionId || !expectedCleanupVersionId) &&
+            vars.get('JUNTAS_CANARY_CODE_SHA') === FDCI_CANARY_CONFIG.rollbackCodeSha);
+        if (verifiedRollbackCode) {
           assert.equal(vars.get('JUNTAS_CANARY_CODE_SHA'), FDCI_CANARY_CONFIG.rollbackCodeSha,
-            'The rollback version must match the verified historical code');
+            'A version treated as rollback code must match the verified historical code');
           assert.ok(canaryFlag === undefined || canaryFlag === 'false',
-            'Rollback Canary flag must be absent or explicitly false');
+            'Verified rollback code must have the Canary flag absent or explicitly false');
         } else if (version_id === allowedMeasurementVersionId) {
           assert.equal(canaryFlag, 'true', 'The pinned measurement version must be the only explicitly armed version');
         } else if (identifyActiveMeasurementVersion && active.versions.some(item =>
@@ -180,7 +198,7 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
         return { d1: d1[0], durable: durable[0], fdciFlags: Object.fromEntries(
           ['FDCI_AUTOMATION_ENABLED','FDCI_CANARY_TEST_ENABLED','FDCI_EXTERNAL_ENABLED',
             'FDCI_PERSONAL_ACTIONS_ENABLED'].map(key => [key, vars.get(key)]).concat([
-              ['PUBLIC_SNAPSHOT_CANARY_ENABLED', canaryFlag === undefined && version_id === FDCI_CANARY_CONFIG.rollbackVersionId
+              ['PUBLIC_SNAPSHOT_CANARY_ENABLED', canaryFlag === undefined && verifiedRollbackCode
                 ? 'absent-in-verified-historical-code' : canaryFlag],
             ])),
           juntasCanaryDatabaseId: vars.get('JUNTAS_CANARY_DATABASE_ID'),
@@ -191,6 +209,35 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
       const rollbackVersion = versions.get(FDCI_CANARY_CONFIG.rollbackVersionId).version;
       const rollbackSettings = verifyBindings({ version_id: rollbackVersion.id,
         bindings: versions.get(FDCI_CANARY_CONFIG.rollbackVersionId).bindings });
+      let cleanupVersion = null;
+      if (expectedCleanupVersionId) {
+        const cleanupBindings = versions.get(expectedCleanupVersionId).bindings;
+        const cleanupSettings = verifyBindings({ version_id: expectedCleanupVersionId, bindings: cleanupBindings });
+        const rollbackResources = rollbackVersion.resources;
+        const cleanupResources = versions.get(expectedCleanupVersionId).version.resources;
+        assert.equal(typeof rollbackResources?.script?.etag, 'string', 'Pinned rollback code etag is missing');
+        assert.equal(cleanupResources?.script?.etag, rollbackResources.script.etag,
+          'Cleanup artifact does not match the rollback script etag');
+        assert.deepEqual(cleanupResources.script.handlers, rollbackResources.script.handlers,
+          'Cleanup artifact changed Worker handlers');
+        assert.deepEqual(cleanupResources.script.named_handlers ?? [], rollbackResources.script.named_handlers ?? [],
+          'Cleanup artifact changed named handlers');
+        assert.ok(rollbackResources.script_runtime && cleanupResources.script_runtime,
+          'Rollback or cleanup runtime configuration is incomplete');
+        assert.deepEqual(cleanupResources.script_runtime, rollbackResources.script_runtime,
+          'Cleanup artifact changed runtime configuration or Durable Object migration tag');
+        assert.ok(!cleanupBindings.some(binding => binding.name === 'PUBLIC_SNAPSHOT_CANARY_SECRET'),
+          'Pinned cleanup version still contains PUBLIC_SNAPSHOT_CANARY_SECRET');
+        const normalize = bindings => bindings.filter(binding => binding.name !== 'PUBLIC_SNAPSHOT_CANARY_SECRET')
+          .map(binding => binding.type === 'secret_text' ? { name: binding.name, type: binding.type } : binding)
+          .sort((a, b) => a.name.localeCompare(b.name) || a.type.localeCompare(b.type));
+        assert.deepEqual(normalize(cleanupBindings), normalize(versions.get(FDCI_CANARY_CONFIG.rollbackVersionId).bindings),
+          'Cleanup version changed bindings other than the authorized temporary secret');
+        cleanupVersion = { id: expectedCleanupVersionId, codeSha: FDCI_CANARY_CONFIG.rollbackCodeSha,
+          scriptEtag: cleanupResources.script.etag,
+          settings: cleanupSettings, secretAbsent: true,
+          bindingNames: cleanupBindings.map(binding => binding.name).sort() };
+      }
 
       const subdomainBody = await get(`${base}${workerPath}/subdomain`);
       assert.equal(typeof subdomainBody.result?.enabled, 'boolean');
@@ -225,7 +272,7 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
 
       return Object.freeze({ worker: FDCI_CANARY_CONFIG.worker,
         activeDeployment: { id: active.id, strategy: active.strategy, versions: activeBindingsVerified },
-        rollbackVersion: { id: rollbackVersion.id, available: true, settings: rollbackSettings },
+        rollbackVersion: { id: rollbackVersion.id, available: true, settings: rollbackSettings }, cleanupVersion,
         workersDev: { ...subdomainBody.result, host }, domains: workerDomains, routes: workerRoutes, crons: schedules });
     },
   });

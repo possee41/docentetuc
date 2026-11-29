@@ -1,4 +1,4 @@
-param([switch] $Recover, [switch] $Resume)
+param([switch] $Recover, [switch] $Resume, [string] $VerifyCleanupVersionId, [string] $CleanupVersionId)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $nodeScript = Join-Path $PSScriptRoot 'fdci-canary-experiment.mjs'
@@ -8,7 +8,12 @@ $tokenPtr = [IntPtr]::Zero
 $secretPtr = [IntPtr]::Zero
 $process = $null
 try {
-  if ($Recover -and $Resume) { throw 'Use either -Recover or -Resume, not both.' }
+  $hasCleanupVerification = -not [string]::IsNullOrWhiteSpace($VerifyCleanupVersionId)
+  $hasCleanupRecovery = -not [string]::IsNullOrWhiteSpace($CleanupVersionId)
+  $selectedModes = [int]$Recover + [int]$Resume + [int]$hasCleanupVerification
+  if ($selectedModes -gt 1) { throw 'Choose only one of -Recover, -Resume or -VerifyCleanupVersionId.' }
+  if ($hasCleanupRecovery -and -not $Recover) { throw '-CleanupVersionId is valid only with -Recover.' }
+  if ($hasCleanupRecovery -and $CleanupVersionId -notmatch '^[a-fA-F0-9-]{36}$') { throw 'Cleanup version ID must be a UUID.' }
   $tokenSecure = Read-Host 'Cloudflare API read token' -AsSecureString
   $tokenPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($tokenSecure)
   $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPtr)
@@ -46,8 +51,21 @@ try {
     catch { throw 'Experiment returned invalid JSON; inspect its persisted local state before continuing.' }
   }
 
+  if (-not [string]::IsNullOrWhiteSpace($VerifyCleanupVersionId)) {
+    if ($VerifyCleanupVersionId -notmatch '^[a-fA-F0-9-]{36}$') { throw 'Cleanup version ID must be a UUID.' }
+    $candidate = Invoke-Experiment @{ mode='verify-cleanup-candidate'; token=$token; canarySecret=$canarySecret;
+      cleanupVersionId=$VerifyCleanupVersionId }
+    if ($candidate.status -ne 'CLEANUP_VERSION_READY' -or $candidate.noWrites -ne $true) {
+      throw 'Cleanup version did not pass read-only validation; no state or Cloudflare resources were changed.'
+    }
+    $candidate | ConvertTo-Json -Depth 30
+    exit 0
+  }
+
   if ($Recover) {
-    $recovery = Invoke-Experiment @{ mode='recover'; token=$token; canarySecret=$canarySecret }
+    $recoveryInput = @{ mode='recover'; token=$token; canarySecret=$canarySecret }
+    if ($hasCleanupRecovery) { $recoveryInput.cleanupVersionId = $CleanupVersionId }
+    $recovery = Invoke-Experiment $recoveryInput
     $recovery | ConvertTo-Json -Depth 20
     exit 0
   }

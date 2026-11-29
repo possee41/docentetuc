@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -7,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runFdciCanaryExperiment, EXPERIMENT_CONFIRMATION, parseExperimentInput,
-  createWranglerDatabase, createCanaryOperations, verifyDump, quotaApproved } from './fdci-canary-experiment.mjs';
+  createWranglerDatabase, createCanaryOperations, verifyDump, quotaApproved, validateCanaryPublications } from './fdci-canary-experiment.mjs';
 import { CANARY_DO_TARGET, createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
 import { runFdciPreflight } from './fdci-canary-preflight.mjs';
 import { FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
@@ -50,23 +51,52 @@ test('D1 export accepts only omission of the exact reserved _cf_KV table and rej
   baselineDb.close();dumpDb.close();alteredDb.close();
 });
 
+test('public response validates exact fixtures and baseline separately despite pre-existing ACTIVE publications',async()=>{
+  const baselineIds=Array.from({length:248},(_,i)=>`baseline:${String(i+1).padStart(3,'0')}`);
+  const baseline=baselineIds.map((id,i)=>({id,source:i<9?'SIME':'Padrones',normalized_status:i<9?'ACTIVE':'CLOSED'}));
+  const fixture=Array.from({length:152},(_,i)=>({id:`fdci:canary:snapshot:20261127:${String(i+1).padStart(3,'0')}`,
+    source:'Capacitación Docente',normalized_status:i<76?'UPCOMING':'ACTIVE'}));
+  const result=validateCanaryPublications([...baseline,...fixture],baselineIds);
+  assert.deepEqual(result,{publicationCount:400,baselineCount:248,fixtureCount:152,upcomingCount:76,activeCount:76,
+    baselineActiveCount:9});
+  assert.throws(()=>validateCanaryPublications([...baseline.slice(1),...fixture],baselineIds),/baseline/);
+  assert.throws(()=>validateCanaryPublications([...baseline,...fixture.slice(1)],baselineIds),/152 Canary fixtures/);
+  const root=mkdtempSync(join(tmpdir(),'fdci-public-validation-'));
+  try {
+    const operations=createCanaryOperations({evidenceDir:join(root,'evidence'),experimentDir:join(root,'experiment'),
+      token:'synthetic',canarySecret:'synthetic',fetchImpl:async()=>new Response(JSON.stringify({publications:[...baseline,...fixture]}),
+        {status:200,headers:{'cf-ray':'synthetic-ray'}}),wranglerImpl:()=>{throw new Error('unexpected command');},
+      expectedMigrationObjectsImpl:async()=>[]});
+    const measured=await operations.measure({kind:'cold',host:'canary.workers.dev',versionId:'7b841e34-0172-4564-9d8a-7f41614a8f52',
+      baselinePublicationIds:baselineIds});
+    assert.equal(measured.ok,true);assert.equal(measured.activeCount,76);assert.equal(measured.baselineActiveCount,9);
+    assert.equal(measured.globalActiveCount,85,'Global ACTIVE is allowed to include the nine historical SIME records');
+    assert.equal(measured.baselineCount,248);assert.equal(measured.fixtureCount,152);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
 async function setup(t, options={}) {
   const root=mkdtempSync(join(tmpdir(),'fdci-experiment-test-'));
   const mf=new Miniflare({modules:true,script:`export default {fetch(request){
     const url=new URL(request.url);
     if(request.method!=='GET'||url.pathname!=='/api/public-app'||url.search)return new Response(null,{status:404});
-    return Response.json({publications:Array.from({length:400},(_,i)=>({source:i<152?'Capacitación Docente':'Padrones',
-      normalized_status:i<76?'UPCOMING':i<152?'ACTIVE':'CLOSED'}))});
+    return Response.json({publications:Array.from({length:400},(_,i)=>i<248?({id:'historic:'+String(i+1).padStart(3,'0'),
+      source:i<9?'SIME':'Padrones',normalized_status:i<9?'ACTIVE':'CLOSED'}):({
+      id:'fdci:canary:snapshot:20261127:'+String(i-247).padStart(3,'0'),source:'Capacitación Docente',
+      normalized_status:i<324?'UPCOMING':'ACTIVE'}))});
   }}`,compatibilityDate:'2026-05-15'});
   const sqlite=new DatabaseSync(':memory:');
   const db={prepare(sql){return {first:async()=>sqlite.prepare(sql).get()??null,
     all:async()=>({success:true,results:sqlite.prepare(sql).all(),meta:{rows_read:0,rows_written:0}}),
-    run:async()=>{const result=sqlite.prepare(sql).run();return{success:true,results:[],meta:{changes:Number(result.changes),rows_written:Number(result.changes)}};}};}};
+    run:async(...args)=>{const result=sqlite.prepare(sql).run(...args);return{success:true,results:[],meta:{changes:Number(result.changes),rows_written:Number(result.changes)}};}};}};
   t.after(async()=>{await mf.dispose();sqlite.close();rmSync(root,{recursive:true,force:true});});
   for(const sql of splitSql(await readFile('lib/fixtures/juntas-production-schema-20261121.sql','utf8')))
     assert.equal((await db.prepare(sql).run()).success,true,sql);
   await db.prepare(`INSERT INTO import_gateway_identity VALUES(1,'${databaseIdentity.database_name}','${databaseIdentity.database_id}')`).run();
-  await db.prepare("INSERT INTO publications(id,source,external_id,kind,category,title,official_url,content_hash) VALUES('historic:1','Padrones','historic:1','junta','Histórico','Registro histórico','https://example.invalid/historic','historic-hash')").run();
+  for(let i=1;i<=248;i++)await db.prepare(`INSERT INTO publications(id,source,external_id,kind,category,title,official_url,content_hash,normalized_status)
+    VALUES(?,? ,?,'junta','Histórico','Registro histórico','https://example.invalid/historic',?,?)`).run(
+      'historic:'+String(i).padStart(3,'0'),i<=9?'SIME':'Padrones','historic:'+String(i).padStart(3,'0'),
+      'historic-hash:'+i,i<=9?'ACTIVE':'CLOSED');
   const migrations=canaryMigrationStatements();
   for(const sql of migrations)assert.equal((await db.prepare(sql).run()).success,true,sql);
   const expected=(await db.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name IN ('fdci_import_checkpoint','public_snapshot_revision','public_snapshot_pub_insert','public_snapshot_pub_update','public_snapshot_pub_delete','public_snapshot_sync_insert','public_snapshot_sync_update','public_snapshot_sync_delete') ORDER BY type,name").all()).results;
@@ -94,12 +124,12 @@ async function setup(t, options={}) {
     loadFixture:async()=>{counts.fixture++;const x=await runCanarySql({config,database:db,phase:'fixture',baseline});return{...x,count:152};},
     openWindow:async()=>({closed:false,id:'deployment-canary',versionId:'7b841e34-0172-4564-9d8a-7f41614a8f52'}),
     verifyMeasurementDeployment:async({versionId})=>({versionId,percentage:100}),
-    measure:async({kind,versionId})=>{counts.gets.push(kind);const response=await mf.dispatchFetch('https://fdci.test.workers.dev/api/public-app');
+    measure:async({kind,versionId,baselinePublicationIds})=>{counts.gets.push(kind);const response=await mf.dispatchFetch('https://fdci.test.workers.dev/api/public-app');
       const body=await response.json();const fdci=body.publications.filter(item=>item.source==='Capacitación Docente');
-      const ok=options.failedGet!==kind&&response.status===200&&body.publications.length===400&&fdci.length===152&&
-        fdci.filter(item=>item.normalized_status==='UPCOMING').length===76&&fdci.filter(item=>item.normalized_status==='ACTIVE').length===76;
+      let validation;try{validation=validateCanaryPublications(body.publications,baselinePublicationIds);}catch{validation=null;}
+      const ok=options.failedGet!==kind&&response.status===200&&validation!==null;
       return{kind,ok,status:options.failedGet===kind?503:response.status,rayId:`ray-${kind}`,versionId,
-        publicationCount:body.publications.length,fdciCount:fdci.length,checkedAt:now().toISOString()};},
+        ...validation,fdciCount:fdci.length,checkedAt:now().toISOString()};},
     closeCanary:async()=>{counts.close++;return{closed:true,evidence:doEvidence,summary:{status:200}};},
     restore:async({closeEvidence})=>{counts.restore++;return runCanarySql({config,database:db,phase:'restore',baseline,
       closeCanary:async()=>({status:200,json:async()=>({closed:true}),storageEvidence:closeEvidence})});},
@@ -238,7 +268,18 @@ test('real rollback and temporary-secret adapters use only the pinned Canary tar
   await ops.removeTemporarySecret();
   await ops.removeTemporarySecret();
   assert.equal(commands.filter(args=>args[0]==='secret'&&args[1]==='delete').length,1);
+  assert.deepEqual(commands.find(args=>args[0]==='secret'&&args[1]==='delete'),[
+    'secret','delete','PUBLIC_SNAPSHOT_CANARY_SECRET','--name',FDCI_CANARY_CONFIG.worker,
+    '--config','wrangler.1.2-public-snapshot-canary.jsonc',
+  ]);
   assert.ok(commands.every(args=>!args.join(' ').includes('temporary-synthetic-secret')));
+});
+
+test('installed Wrangler secret delete help has no unsupported --yes option',()=>{
+  const help=execFileSync(process.execPath,['node_modules/wrangler/wrangler-dist/cli.js','secret','delete','--help'],
+    {encoding:'utf8',windowsHide:true});
+  assert.match(help,/wrangler secret delete <key>/);
+  assert.doesNotMatch(help,/--yes/);
 });
 
 test('a persisted ambiguous rollback is reconciled read-only and never redeployed',async t=>{
@@ -251,6 +292,47 @@ test('a persisted ambiguous rollback is reconciled read-only and never redeploye
     closedDeploymentId:'closed-deployment',measurementDeploymentAttempted:true,events:[]}));
   const result=await runFdciCanaryExperiment({mode:'recover',ops,statePath,token:'synthetic',canarySecret:'synthetic',clock:s.now});
   assert.equal(result.status,'ROLLBACK_VERIFIED');assert.equal(verifyCalls,1);assert.equal(rollbackCalls,0);
+});
+
+test('cleanup candidate verification is read-only and preserves SECRET_REMOVING state',async t=>{
+  const s=await setup(t);const statePath=join(s.root,'state-cleanup-candidate.json');
+  const original={schema:1,experimentId:'test',worker:CANARY_DATABASE.worker,databaseId:CANARY_DATABASE.id,
+    namespaceId:FDCI_CANARY_CONFIG.doNamespaceId,phase:'SECRET_REMOVING',confirmedAt:s.now().toISOString(),
+    baseline:s.baseline,backup:{verified:true},events:[]};
+  writeFileSync(statePath,JSON.stringify(original));let verified=0;
+  const ops={...s.ops,verifyCleanupCandidate:async({cleanupVersionId})=>{
+    verified++;return{ok:true,cleanupVersion:{id:cleanupVersionId,secretAbsent:true},activeRollbackVersion:FDCI_CANARY_CONFIG.rollbackVersionId};
+  }};
+  const result=await runFdciCanaryExperiment({mode:'verify-cleanup-candidate',cleanupVersionId:'6c6c667e-8ebc-4596-a179-e327c3176330',
+    ops,statePath,token:'synthetic',canarySecret:'synthetic',clock:s.now});
+  assert.equal(result.status,'CLEANUP_VERSION_READY');assert.equal(result.noWrites,true);assert.equal(verified,1);
+  const stateAfter=JSON.parse(readFileSync(statePath,'utf8'));
+  assert.equal(stateAfter.phase,original.phase);assert.equal(stateAfter.confirmedAt,original.confirmedAt);
+  assert.equal(stateAfter.backup.verified,true);assert.equal(stateAfter.baseline.publicationHash,original.baseline.publicationHash);
+});
+
+test('cleanup recovery accepts only a pinned, active, secret-free candidate and verifies before checkpointing',async t=>{
+  const s=await setup(t);const statePath=join(s.root,'state-cleanup-recovery.json');
+  const cleanupVersionId='6c6c667e-8ebc-4596-a179-e327c3176330';
+  writeFileSync(statePath,JSON.stringify({schema:1,experimentId:'test',worker:CANARY_DATABASE.worker,
+    databaseId:CANARY_DATABASE.id,namespaceId:FDCI_CANARY_CONFIG.doNamespaceId,phase:'SECRET_REMOVING',
+    confirmedAt:s.now().toISOString(),baseline:s.baseline,events:[]}));
+  let removals=0;
+  const ops={...s.ops,removeTemporarySecret:async()=>{removals++;},
+    verifyFinal:async input=>({ok:input.cleanupVersionId===cleanupVersionId,cleanupVersionId:input.cleanupVersionId})};
+  const result=await runFdciCanaryExperiment({mode:'recover',cleanupVersionId,ops,statePath,token:'synthetic',
+    canarySecret:'synthetic',clock:s.now});
+  assert.equal(result.status,'ROLLBACK_VERIFIED');assert.equal(result.cleanupVersionId,cleanupVersionId);assert.equal(removals,0);
+  const state=JSON.parse(readFileSync(statePath,'utf8'));
+  assert.equal(state.cleanupVersionId,cleanupVersionId);assert.equal(state.events.at(-1).phase,'ROLLBACK_VERIFIED');
+  const failedPath=join(s.root,'state-cleanup-recovery-failed.json');
+  writeFileSync(failedPath,JSON.stringify({schema:1,experimentId:'test',worker:CANARY_DATABASE.worker,
+    databaseId:CANARY_DATABASE.id,namespaceId:FDCI_CANARY_CONFIG.doNamespaceId,phase:'SECRET_REMOVING',
+    confirmedAt:s.now().toISOString(),baseline:s.baseline,events:[]}));
+  await assert.rejects(runFdciCanaryExperiment({mode:'recover',cleanupVersionId,ops:{...ops,
+    verifyFinal:async()=>({ok:false})},statePath:failedPath,token:'synthetic',canarySecret:'synthetic',clock:s.now}),
+  /failed active-version/);
+  assert.equal(JSON.parse(readFileSync(failedPath,'utf8')).phase,'SECRET_REMOVING');
 });
 
 test('read-only recovery rejects a deployment that is not the pinned active measurement version',async t=>{

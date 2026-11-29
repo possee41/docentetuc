@@ -83,7 +83,8 @@ export async function captureCanaryBaseline({ config, database, expectedMigratio
   assert.ok(objects.every(object => !forbidden.has(object.name)), 'Canary migration objects already exist in baseline');
   assert.ok(rows.every(row => !String(row.id).startsWith(FIXTURE_PREFIX)), 'Canary fixture rows already exist in baseline');
   return { databaseName: CANARY_DATABASE.name, databaseId: CANARY_DATABASE.id, migrationObjects: expectedMigrationObjects,
-    objectHash: digest(objects), objects, publicationCount: rows.length, publicationHash: digest(rows) };
+    objectHash: digest(objects), objects, publicationCount: rows.length, publicationHash: digest(rows),
+    publicationIds: rows.map(row => row.id).sort() };
 }
 
 async function assertBaselineData(database, baseline) {

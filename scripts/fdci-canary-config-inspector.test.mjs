@@ -13,11 +13,13 @@ const bindingVars=(overrides={}, {includeCanaryFlag=true,codeSha=null}={})=>[
   ['JUNTAS_CANARY_DATABASE_ID',C.d1Id],['LEGACY_SYNC_PAUSED','true'],['PUSH_DISPATCH_MODE','disabled'],
   ...(codeSha? [['JUNTAS_CANARY_CODE_SHA',codeSha]]:[]),...Object.entries(overrides),
 ].map(([name,text])=>({name,type:'plain_text',text}));
-function version(id=C.rollbackVersionId,overrides={}){return {id,resources:{bindings:[
+function version(id=C.rollbackVersionId,overrides={}){return {id,resources:{script:{etag:overrides.etag??'a'.repeat(64),handlers:['fetch'],
+  named_handlers:[{name:'PublicSnapshot',handlers:['class']}]},script_runtime:{compatibility_date:'2026-05-15',
+  compatibility_flags:['nodejs_compat'],migration_tag:'public-snapshot-canary-v1',usage_model:'standard'},bindings:[
   {name:'DB',type:'d1',database_id:overrides.d1Id??C.d1Id},
   {name:'PUBLIC_SNAPSHOT',type:'durable_object_namespace',namespace_id:overrides.namespaceId??C.doNamespaceId},
   ...bindingVars(overrides.flags,{includeCanaryFlag:overrides.canaryFlagPresent!==false,
-    codeSha:id===C.rollbackVersionId?overrides.codeSha??C.rollbackCodeSha:null}),...(overrides.extraBindings||[]),
+    codeSha:overrides.codeSha??(id===C.rollbackVersionId?C.rollbackCodeSha:null)}),...(overrides.extraBindings||[]),
 ]}};}
 function fixture(overrides={}){
   const activeId=overrides.activeId??'active-canary-version';
@@ -159,6 +161,68 @@ test('only the pinned historical rollback may omit the measurement flag; predepl
   const splitTransport=makeInspector(evidenceDir,split.records);
   await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
     fetchImpl:splitTransport.fetchImpl,requireRollbackActive:true}).inspect(),/authorized rollback version at 100%/);
+}));
+
+test('secret-cleanup deployment may omit the flag only when it matches verified rollback code',async()=>withEvidence(async evidenceDir=>{
+  const newId='5b8e5e4a-1c66-4ae5-90a2-9173e70af090';
+  const safe=fixture({activeId:newId,activeVersion:{canaryFlagPresent:false,codeSha:C.rollbackCodeSha}});
+  const result=await createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:makeInspector(evidenceDir,safe.records).fetchImpl,allowVerifiedRollbackCode:true}).inspect();
+  assert.equal(result.activeDeployment.versions[0].settings.fdciFlags.PUBLIC_SNAPSHOT_CANARY_ENABLED,
+    'absent-in-verified-historical-code');
+  const wrong=fixture({activeId:newId,activeVersion:{canaryFlagPresent:false,codeSha:'different-code-sha'}});
+  await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:makeInspector(evidenceDir,wrong.records).fetchImpl,allowVerifiedRollbackCode:true}).inspect(),
+  /New Canary candidate must explicitly keep measurements disabled/);
+  const armed=fixture({activeId:newId,activeVersion:{canaryFlagPresent:true,flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'true'},codeSha:C.rollbackCodeSha}});
+  await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:makeInspector(evidenceDir,armed.records).fetchImpl,allowVerifiedRollbackCode:true}).inspect(),
+  /Verified rollback code must have the Canary flag absent or explicitly false/);
+}));
+
+test('pinned cleanup version is verified against rollback bindings and stays inactive during preparation',async()=>withEvidence(async evidenceDir=>{
+  const cleanupId='6c6c667e-8ebc-4596-a179-e327c3176330';
+  const active=fixture({activeId:C.rollbackVersionId,rollbackVersion:{extraBindings:[
+    {name:'EXISTING_SECRET',type:'secret_text'},{name:'PUBLIC_SNAPSHOT_CANARY_SECRET',type:'secret_text'}]}});
+  const path=`/accounts/${C.accountId}/workers/scripts/${C.worker}/versions/${cleanupId}`;
+  const rollback=active.records.get(`/accounts/${C.accountId}/workers/scripts/${C.worker}/versions/${C.rollbackVersionId}`).result;
+  active.records.set(path,{result:version(cleanupId,{codeSha:C.rollbackCodeSha,extraBindings:[
+    ...rollback.resources.bindings.filter(binding=>binding.type==='secret_text'&&binding.name!=='PUBLIC_SNAPSHOT_CANARY_SECRET'),
+  ]})});
+  const inactiveTransport=makeInspector(evidenceDir,active.records);
+  const inactive=await createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:inactiveTransport.fetchImpl,allowVerifiedRollbackCode:true,expectedCleanupVersionId:cleanupId}).inspect();
+  assert.equal(inactive.activeDeployment.versions[0].versionId,C.rollbackVersionId);
+  assert.equal(inactive.cleanupVersion.id,cleanupId);assert.equal(inactive.cleanupVersion.secretAbsent,true);
+  assert.deepEqual(inactive.cleanupVersion.bindingNames.sort(),rollback.resources.bindings
+    .filter(binding=>binding.name!=='PUBLIC_SNAPSHOT_CANARY_SECRET').map(binding=>binding.name).sort());
+
+  const activeCleanup=fixture({activeId:cleanupId,activeVersion:{codeSha:C.rollbackCodeSha}});
+  activeCleanup.records.set(path,{result:version(cleanupId,{codeSha:C.rollbackCodeSha})});
+  const deployed=await createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:makeInspector(evidenceDir,activeCleanup.records).fetchImpl,allowVerifiedRollbackCode:true,
+    expectedCleanupVersionId:cleanupId,cleanupVersionActive:true}).inspect();
+  assert.equal(deployed.activeDeployment.versions[0].versionId,cleanupId);
+  assert.equal(deployed.cleanupVersion.secretAbsent,true);
+
+  const variants=[
+    version(cleanupId,{codeSha:'different-code'}),
+    version(cleanupId,{codeSha:C.rollbackCodeSha,canaryFlagPresent:true,flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'true'}}),
+    version(cleanupId,{codeSha:C.rollbackCodeSha,extraBindings:[{name:'PUBLIC_SNAPSHOT_CANARY_SECRET',type:'secret_text'}]}),
+    version(cleanupId,{codeSha:C.rollbackCodeSha,extraBindings:[{name:'EXTRA_BINDING',type:'plain_text',text:'unexpected'}]}),
+    version(cleanupId,{codeSha:C.rollbackCodeSha,etag:'b'.repeat(64)}),
+  ];
+  for(const candidate of variants){
+    const records=new Map(active.records);records.set(path,{result:candidate});
+    await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+      fetchImpl:makeInspector(evidenceDir,records).fetchImpl,allowVerifiedRollbackCode:true,
+      expectedCleanupVersionId:cleanupId}).inspect());
+  }
+  const prematurelyActive=fixture({activeId:cleanupId,activeVersion:{codeSha:C.rollbackCodeSha}});
+  prematurelyActive.records.set(path,{result:version(cleanupId,{codeSha:C.rollbackCodeSha})});
+  await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:makeInspector(evidenceDir,prematurelyActive.records).fetchImpl,allowVerifiedRollbackCode:true,
+    expectedCleanupVersionId:cleanupId}).inspect(),/remain active at 100%/);
 }));
 
 test('rollback preflight accepts only the pinned measurement version with its single authorized flag armed',async()=>withEvidence(async evidenceDir=>{
