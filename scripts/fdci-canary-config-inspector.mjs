@@ -46,7 +46,7 @@ function redactRawBody(rawBody, response) {
 }
 
 export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.fetch, evidenceDir = evidenceDefault,
-  requireRollbackActive = false, allowedMeasurementVersionId = null }) {
+  requireRollbackActive = false, allowedMeasurementVersionId = null, identifyActiveMeasurementVersion = false }) {
   assert.equal(typeof token, 'string');
   assert.ok(token.length > 0 && !/[\r\n]/.test(token), 'A Cloudflare API token is required');
   if (allowedMeasurementVersionId !== null) {
@@ -130,6 +130,10 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
       assert.equal(active.strategy, 'percentage');
       assert.ok(active.versions.every(item => typeof item.version_id === 'string' && Number.isFinite(item.percentage)));
       assert.equal(active.versions.reduce((sum, item) => sum + item.percentage, 0), 100, 'Active deployment percentages are incomplete');
+      if (identifyActiveMeasurementVersion) {
+        assert.equal(active.versions.length, 1, 'Ambiguous measurement deployment: exactly one active version is required');
+        assert.equal(active.versions[0].percentage, 100, 'Ambiguous measurement deployment: active version must be at 100%');
+      }
       if (requireRollbackActive) assert.deepEqual(active.versions, [{ version_id: FDCI_CANARY_CONFIG.rollbackVersionId, percentage: 100 }],
         'Predeploy requires the authorized rollback version at 100%');
 
@@ -166,6 +170,10 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
             'Rollback Canary flag must be absent or explicitly false');
         } else if (version_id === allowedMeasurementVersionId) {
           assert.equal(canaryFlag, 'true', 'The pinned measurement version must be the only explicitly armed version');
+        } else if (identifyActiveMeasurementVersion && active.versions.some(item =>
+            item.version_id === version_id && item.percentage === 100)) {
+          assert.ok(canaryFlag === 'true' || canaryFlag === 'false',
+            'Active Canary version must have an explicit measurement flag');
         } else assert.equal(canaryFlag, 'false', 'New Canary candidate must explicitly keep measurements disabled');
         assert.equal(vars.get('LEGACY_SYNC_PAUSED'), 'true', 'Legacy sync must remain paused');
         assert.equal(vars.get('PUSH_DISPATCH_MODE'), 'disabled', 'Push dispatch must remain disabled');

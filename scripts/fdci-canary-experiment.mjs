@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { runFdciPreflight } from './fdci-canary-preflight.mjs';
 import { CANARY_DATABASE, canarySqlForPhase, captureCanaryBaseline, canaryMigrationStatements, runCanarySql, splitSql } from './public-snapshot-canary-db.mjs';
-import { createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
+import { createCanaryDoInspector, verifyCanaryDoStorageEvidence } from './public-snapshot-canary-do-inspector.mjs';
 import { createFdciCanaryConfigInspector, FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
 import { FDCI_CANARY_BUDGET, FDCI_QUOTA_LIMITS } from './fdci-canary-quota-inspector.mjs';
 
@@ -19,11 +19,12 @@ const CONFIG_PATH = 'wrangler.1.2-public-snapshot-canary.jsonc';
 const HOST_SUFFIX = '.workers.dev';
 const TRANSITIONS = Object.freeze({
   PREPARED: ['MIGRATIONS_RUNNING'], MIGRATIONS_RUNNING: ['MIGRATIONS_DONE', 'DO_CLOSED', 'CLOSE_FAILED'],
-  MIGRATIONS_DONE: ['FIXTURE_RUNNING', 'DO_CLOSED'], FIXTURE_RUNNING: ['FIXTURE_DONE', 'DO_CLOSED'],
-  FIXTURE_DONE: ['WINDOW_OPENING', 'DO_CLOSED'], WINDOW_OPENING: ['WINDOW_OPEN', 'CLOSING', 'DO_CLOSED', 'CLOSE_FAILED'],
+  MIGRATIONS_DONE: ['FIXTURE_RUNNING', 'DO_CLOSED', 'CLOSE_FAILED'], FIXTURE_RUNNING: ['FIXTURE_DONE', 'DO_CLOSED', 'CLOSE_FAILED'],
+  FIXTURE_DONE: ['WINDOW_OPENING', 'DO_CLOSED', 'CLOSE_FAILED'], WINDOW_OPENING: ['WINDOW_OPEN', 'CLOSING', 'DO_CLOSED', 'CLOSE_FAILED'],
   WINDOW_OPEN: ['MEASURED', 'CLOSING', 'DO_CLOSED', 'CLOSE_FAILED'], MEASURED: ['CLOSING', 'DO_CLOSED'], CLOSING: ['DO_CLOSED', 'CLOSE_FAILED'],
   CLOSE_FAILED: ['DO_CLOSED', 'CLOSE_FAILED'], DO_CLOSED: ['RESTORED', 'RESTORE_FAILED'],
-  RESTORE_FAILED: ['RESTORED', 'RESTORE_FAILED'], RESTORED: ['ROLLBACK_DONE'],
+  RESTORE_FAILED: ['RESTORED', 'RESTORE_FAILED'], RESTORED: ['ROLLBACK_DEPLOYING'],
+  ROLLBACK_DEPLOYING: ['ROLLBACK_DONE'],
   ROLLBACK_DONE: ['SECRET_REMOVING'], SECRET_REMOVING: ['SECRET_REMOVED'],
   SECRET_REMOVED: ['ROLLBACK_VERIFIED'], ROLLBACK_VERIFIED: ['METRICS_REVIEWED'], METRICS_REVIEWED: [],
 });
@@ -115,6 +116,21 @@ function phaseCheck(state, allowed) {
   assert.equal(state.databaseId, CANARY_DATABASE.id);
 }
 
+async function requireVerifiedClose(result) {
+  assert.equal(result?.closed, true, 'Durable Object close must confirm closed:true');
+  assert.ok(result.evidence, 'Durable Object close evidence is required before restoration');
+  await verifyCanaryDoStorageEvidence(result.evidence);
+  return result;
+}
+
+async function verifyAuthorizedMeasurement(ops, versionId) {
+  assert.equal(typeof ops.verifyMeasurementDeployment, 'function',
+    'Read-only verification of the active measurement version is required before each GET');
+  const active = await ops.verifyMeasurementDeployment({ versionId });
+  assert.equal(active.versionId, versionId, 'Active Worker version differs from the authorized deployment');
+  assert.equal(active.percentage, 100, 'Authorized measurement version must be active at 100%');
+}
+
 async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetrics,
   confirmation, statePath = EXPERIMENT_STATE, clock = () => new Date() }) {
   assert.ok(['prepare', 'execute', 'finalize', 'recover'].includes(mode), 'Mode must be prepare, execute, finalize, or recover');
@@ -134,6 +150,12 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     const checks = preflightChecks(postdeploy);
     assert.ok(checks?.baseline?.ok && checks?.config?.ok && checks?.doInventory?.ok && checks?.quota?.ok,
       'Postdeploy must approve effective config, D1 baseline, DO identity and API quota data');
+    const closedDeployment = checks.config.value.activeDeployment;
+    assert.equal(closedDeployment?.versions?.length, 1, 'Postdeploy must identify one closed Canary version');
+    assert.equal(closedDeployment.versions[0].percentage, 100, 'Closed Canary version must be active at 100%');
+    assert.match(closedDeployment.versions[0].versionId ?? '', /^[a-f\d-]{36}$/i,
+      'Postdeploy closed Canary version ID is required');
+    assert.equal(typeof closedDeployment.id, 'string', 'Postdeploy deployment ID is required');
     assert.equal(checks.baseline.value.databaseId, CANARY_DATABASE.id, 'Preflight baseline database identity mismatch');
     const localBaseline = await ops.captureBaseline({ token });
     assert.equal(localBaseline.databaseId, CANARY_DATABASE.id, 'Baseline capture targeted the wrong D1');
@@ -147,7 +169,8 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
       namespaceId: FDCI_CANARY_CONFIG.doNamespaceId, rollbackVersionId: FDCI_CANARY_CONFIG.rollbackVersionId,
       startedAt: clock().toISOString(), phase: 'PREPARED', backup, baseline: localBaseline,
       host: checks.config.value.workersDev.host, preflightTimestamp: postdeploy.timestamp,
-      quotaTimestamp: checks.quota.value.timestamp, events: [] };
+      closedVersionId: closedDeployment.versions[0].versionId, closedDeploymentId: closedDeployment.id,
+      measurementDeploymentAttempted: false, quotaTimestamp: checks.quota.value.timestamp, events: [] };
     await saveState(statePath, state);
     return { status: 'AWAITING_OWNER_CONFIRMATION', phase: state.phase, worker: state.worker,
       databaseId: state.databaseId, namespaceId: state.namespaceId, rollbackVersionId: state.rollbackVersionId,
@@ -160,17 +183,28 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     assert.ok(state, 'No persisted experiment exists to recover');
     assert.ok(state.confirmedAt, 'Persisted state has no owner authorization; recovery is blocked');
     if (['WINDOW_OPENING', 'WINDOW_OPEN', 'MEASURED', 'CLOSING', 'CLOSE_FAILED'].includes(state.phase)) {
-      const closed = await ops.closeCanary({ token, canarySecret, deadline: state.windowUntil, host: state.host });
-      state.closeEvidence = closed.evidence;
-      await checkpoint('DO_CLOSED', { recovery: true, close: closed.summary });
+      try {
+        const closed = await requireVerifiedClose(await ops.closeCanary({ token, canarySecret,
+          deadline: state.windowUntil, host: state.host }));
+        state.closeEvidence = closed.evidence;
+        await checkpoint('DO_CLOSED', { recovery: true, close: closed.summary });
+      } catch (error) {
+        if (state.phase !== 'CLOSE_FAILED') await checkpoint('CLOSE_FAILED', { recovery: true, error: safeError(error) });
+        throw error;
+      }
     }
     if (['MIGRATIONS_RUNNING', 'MIGRATIONS_DONE', 'FIXTURE_RUNNING', 'FIXTURE_DONE', 'DO_CLOSED', 'RESTORE_FAILED'].includes(state.phase)) {
       if (!state.closeEvidence) {
-        const closed = await ops.closeCanary({ token, canarySecret, host: state.host });
-        assert.equal(closed.closed, true, 'Closed-window verification is required before recovery restore');
-        state.closeEvidence = closed.evidence;
-        await checkpoint('DO_CLOSED', { recovery: true, close: closed.summary });
+        try {
+          const closed = await requireVerifiedClose(await ops.closeCanary({ token, canarySecret, host: state.host }));
+          state.closeEvidence = closed.evidence;
+          await checkpoint('DO_CLOSED', { recovery: true, close: closed.summary });
+        } catch (error) {
+          if (state.phase !== 'CLOSE_FAILED') await checkpoint('CLOSE_FAILED', { recovery: true, error: safeError(error) });
+          throw error;
+        }
       }
+      await verifyCanaryDoStorageEvidence(state.closeEvidence);
       assert.ok((state.restoreAttempts ?? 0) < 2, 'The single reconciled restoration resume has already been used');
       state.restoreAttempts = (state.restoreAttempts ?? 0) + 1;
       await saveState(statePath, state);
@@ -178,8 +212,17 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
       await checkpoint('RESTORED', { recovery: true, statements: receipt.statements });
     }
     if (state.phase === 'RESTORED') {
-      await ops.rollback({ measurementVersionId: state.deployment?.versionId });
+      await checkpoint('ROLLBACK_DEPLOYING', { recovery: true });
+      await ops.rollback({ measurementVersionId: state.deployment?.versionId,
+        measurementDeploymentAttempted: state.measurementDeploymentAttempted === true,
+        measurementDeploymentIntentAt: state.measurementDeploymentIntentAt,
+        closedVersionId: state.closedVersionId, closedDeploymentId: state.closedDeploymentId });
       await checkpoint('ROLLBACK_DONE', { recovery: true });
+    }
+    if (state.phase === 'ROLLBACK_DEPLOYING') {
+      assert.equal((await ops.verifyRollbackActive()).active, true,
+        'A prior ambiguous rollback deployment is not active; do not repeat it automatically');
+      await checkpoint('ROLLBACK_DONE', { recovery: true, reconciled: true });
     }
     if (state.phase === 'ROLLBACK_DONE') await checkpoint('SECRET_REMOVING', { recovery: true });
     if (['SECRET_REMOVING'].includes(state.phase)) {
@@ -248,15 +291,20 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     await checkpoint('FIXTURE_DONE', { fixtureCount: fixture.count });
     const until = new Date(clock().getTime() + 240_000).toISOString();
     state.windowUntil = until;
+    state.measurementDeploymentAttempted = true;
+    state.measurementDeploymentIntentAt = clock().toISOString();
     await saveState(statePath, state);
     await checkpoint('WINDOW_OPENING', { windowUntil: until });
     const deployment = await ops.openWindow({ until });
     assert.equal(deployment.closed, false, 'Canary window did not open as requested');
+    assert.match(deployment.versionId ?? '', /^[a-f\d-]{36}$/i, 'Measurement deployment must return its exact version ID');
     state.deployment = { id: deployment.id, versionId: deployment.versionId };
     await checkpoint('WINDOW_OPEN', { deploymentId: deployment.id, versionId: deployment.versionId });
+    await verifyAuthorizedMeasurement(ops, deployment.versionId);
     const cold = await ops.measure({ kind: 'cold', host: state.host, versionId: deployment.versionId });
     state.measurements = [cold]; await saveState(statePath, state);
     if (cold.ok) {
+      await verifyAuthorizedMeasurement(ops, deployment.versionId);
       const hot = await ops.measure({ kind: 'hot', host: state.host, versionId: deployment.versionId });
       state.measurements.push(hot); await saveState(statePath, state);
       assert.equal(hot.ok, true, 'Hot public-app measurement failed');
@@ -268,8 +316,7 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
 
   if (['MIGRATIONS_RUNNING', 'MIGRATIONS_DONE', 'FIXTURE_RUNNING', 'FIXTURE_DONE'].includes(state.phase)) {
     try {
-      const closed = await ops.closeCanary({ token, canarySecret, host: state.host });
-      assert.equal(closed.closed, true, 'Closed-window verification is required before restoration');
+      const closed = await requireVerifiedClose(await ops.closeCanary({ token, canarySecret, host: state.host }));
       state.closeEvidence = closed.evidence;
       await checkpoint('DO_CLOSED', { close: closed.summary });
     } catch (error) {
@@ -281,8 +328,7 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
   if (['WINDOW_OPENING', 'WINDOW_OPEN', 'MEASURED', 'CLOSING'].includes(state.phase)) {
     try {
       await checkpoint('CLOSING', { reason: failure ? safeError(failure) : 'measurement-complete' });
-      const close = await ops.closeCanary({ token, canarySecret, deadline: state.windowUntil, host: state.host });
-      assert.equal(close.closed, true, 'DO closure and empty-storage evidence are required');
+      const close = await requireVerifiedClose(await ops.closeCanary({ token, canarySecret, deadline: state.windowUntil, host: state.host }));
       state.closeEvidence = close.evidence; await checkpoint('DO_CLOSED', { close: close.summary });
     } catch (error) {
       await checkpoint('CLOSE_FAILED', { error: safeError(error) });
@@ -302,8 +348,17 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     }
   }
   if (state.phase === 'RESTORED') {
-    await ops.rollback({ measurementVersionId: state.deployment?.versionId });
+    await checkpoint('ROLLBACK_DEPLOYING');
+    await ops.rollback({ measurementVersionId: state.deployment?.versionId,
+      measurementDeploymentAttempted: state.measurementDeploymentAttempted === true,
+      measurementDeploymentIntentAt: state.measurementDeploymentIntentAt,
+      closedVersionId: state.closedVersionId, closedDeploymentId: state.closedDeploymentId });
     await checkpoint('ROLLBACK_DONE');
+  }
+  if (state.phase === 'ROLLBACK_DEPLOYING') {
+    assert.equal((await ops.verifyRollbackActive()).active, true,
+      'Rollback deployment is ambiguous and was not confirmed active; do not repeat it automatically');
+    await checkpoint('ROLLBACK_DONE', { reconciled: true });
   }
   if (state.phase === 'ROLLBACK_DONE') {
     await checkpoint('SECRET_REMOVING');
@@ -518,6 +573,17 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
         activeCount: json?.publications?.filter(item => item.normalized_status === 'ACTIVE').length ?? null,
         checkedAt: new Date().toISOString() };
     },
+    verifyMeasurementDeployment: async ({ versionId }) => {
+      assert.match(versionId ?? '', /^[a-f\d-]{36}$/i, 'Pinned measurement version is required before a GET');
+      const active = await createFdciCanaryConfigInspector({ token, fetchImpl,
+        evidenceDir: join(evidenceDir, 'config'), allowedMeasurementVersionId: versionId }).inspect();
+      assert.equal(active.activeDeployment.versions.length, 1, 'Measurement Worker version is not uniquely active');
+      const current = active.activeDeployment.versions[0];
+      assert.equal(current.versionId, versionId, 'Measurement GET would target a different Worker version');
+      assert.equal(current.percentage, 100, 'Measurement Worker version is not active at 100%');
+      return { versionId: current.versionId, percentage: current.percentage,
+        deploymentId: active.activeDeployment.id };
+    },
     closeCanary,
     restore: async ({ baseline: snapshot, closeEvidence }) => runCanarySql({ config: cfg,
       database: createWranglerDatabase({ phase: 'restore', evidenceDir: join(evidenceDir, 'd1-wrangler'), wranglerImpl,
@@ -526,21 +592,49 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
         assert.ok(closeEvidence, 'Previously verified DO closure evidence is required');
         return { status: 200, json: async () => ({ closed: true }), storageEvidence: closeEvidence };
       } }),
-    rollback: async ({ measurementVersionId }) => {
-      assert.match(measurementVersionId ?? '', /^[a-f\d-]{36}$/i, 'Pinned measurement version is required for rollback verification');
+    rollback: async ({ measurementVersionId, measurementDeploymentAttempted, measurementDeploymentIntentAt,
+      closedVersionId, closedDeploymentId }) => {
+      const knownVersion = measurementVersionId ?? null;
+      if (knownVersion) assert.match(knownVersion, /^[a-f\d-]{36}$/i, 'Pinned measurement version is invalid');
+      else assert.ok(typeof measurementDeploymentAttempted === 'boolean', 'Persisted deployment-attempt evidence is required');
+      if (measurementDeploymentAttempted) assert.ok(Number.isFinite(Date.parse(measurementDeploymentIntentAt ?? '')),
+        'Persisted measurement deployment intent timestamp is required for ambiguous-deploy reconciliation');
+      const discovering = !knownVersion && measurementDeploymentAttempted;
       const active = await createFdciCanaryConfigInspector({ token, fetchImpl,
-        evidenceDir: join(evidenceDir, 'config'), allowedMeasurementVersionId: measurementVersionId }).inspect();
-      if (active.activeDeployment.versions.length === 1 &&
-          active.activeDeployment.versions[0].versionId === FDCI_CANARY_CONFIG.rollbackVersionId &&
-          active.activeDeployment.versions[0].percentage === 100) return { alreadyActive: true };
-      assert.equal(active.activeDeployment.versions.length, 1, 'Only one active Canary version may be rolled back');
-      assert.equal(active.activeDeployment.versions[0].versionId, measurementVersionId,
-        'Only the pinned measurement version can be rolled back');
-      assert.equal(active.activeDeployment.versions[0].percentage, 100,
-        'The pinned measurement version must be active at 100% before rollback');
+        evidenceDir: join(evidenceDir, 'config'), allowedMeasurementVersionId: knownVersion,
+        identifyActiveMeasurementVersion: discovering }).inspect();
+      assert.equal(active.activeDeployment.versions.length, 1, 'Only one active Canary version may be reconciled');
+      const current = active.activeDeployment.versions[0];
+      if (current.versionId === FDCI_CANARY_CONFIG.rollbackVersionId && current.percentage === 100)
+        return { alreadyActive: true };
+      if (knownVersion) {
+        assert.equal(current.versionId, knownVersion, 'Only the pinned measurement version can be rolled back');
+        assert.equal(current.percentage, 100, 'Pinned measurement version must be active at 100% before rollback');
+      } else if (!measurementDeploymentAttempted || current.versionId === closedVersionId) {
+        assert.equal(current.versionId, closedVersionId, 'Pre-measurement recovery found an unknown active version');
+        assert.equal(active.activeDeployment.id, closedDeploymentId,
+          'Pre-measurement recovery deployment differs from the persisted closed candidate');
+        assert.equal(current.percentage, 100);
+        assert.equal(current.settings.fdciFlags.PUBLIC_SNAPSHOT_CANARY_ENABLED, 'false',
+          'Pre-measurement rollback requires the pinned closed candidate');
+      } else {
+        assert.notEqual(current.versionId, closedVersionId, 'Deployment intent did not create a new version');
+        assert.notEqual(active.activeDeployment.id, closedDeploymentId,
+          'Ambiguous deployment did not create a new active deployment');
+        assert.equal(current.percentage, 100);
+        assert.equal(current.settings.fdciFlags.PUBLIC_SNAPSHOT_CANARY_ENABLED, 'true',
+          'Ambiguous deployment is not the uniquely active, explicitly armed measurement version');
+      }
       wranglerImpl(['versions', 'deploy', `${FDCI_CANARY_CONFIG.rollbackVersionId}@100`, '--name', FDCI_CANARY_CONFIG.worker,
         '--config', CONFIG_PATH, '--yes', '--message', 'Restore authorized closed FDCI Canary rollback']);
       return { deployed: true };
+    },
+    verifyRollbackActive: async () => {
+      const active = await createFdciCanaryConfigInspector({ token, fetchImpl,
+        evidenceDir: join(evidenceDir, 'config') }).inspect();
+      const versions = active.activeDeployment.versions;
+      return { active: versions.length === 1 && versions[0].versionId === FDCI_CANARY_CONFIG.rollbackVersionId &&
+        versions[0].percentage === 100 };
     },
     removeTemporarySecret: async () => {
       const listed = wranglerImpl(['secret', 'list', '--format', 'json', '--name', FDCI_CANARY_CONFIG.worker,
