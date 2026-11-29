@@ -10,7 +10,21 @@ export const NEWS_FEEDS = [
 ] as const;
 
 export type Feed = typeof NEWS_FEEDS[number];
-export type DiscoveredArticle = { feed: Feed; title: string; url: string; publishedAt: string; updatedAt: string; fingerprint: string };
+
+// HTML sources are a separate registry and a separate extractor. They are never
+// parsed by the RSS/Atom parser, and the RSS feeds never go through the HTML path.
+// Listing pages are server-rendered; no browser automation is involved.
+export const NEWS_HTML_FEEDS = [
+  { key: "comtucuman", name: "Comunicación Tucumán", type: "official", topic: "Educación",
+    url: "https://www.comunicaciontucuman.gob.ar/secciones/6/educacion",
+    host: "www.comunicaciontucuman.gob.ar", format: "html", pathPrefix: "/noticia/educacion/" },
+] as const;
+
+export type HtmlFeed = typeof NEWS_HTML_FEEDS[number];
+export type NewsSource = Feed | HtmlFeed;
+export const NEWS_SOURCES: readonly NewsSource[] = [...NEWS_FEEDS, ...NEWS_HTML_FEEDS];
+
+export type DiscoveredArticle = { feed: NewsSource; title: string; url: string; publishedAt: string; updatedAt: string; fingerprint: string };
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const uuid = (text: string) => {
@@ -27,11 +41,12 @@ const decode = (text: string) => text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1
   });
 const tag = (xml: string, name: string) => new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${name}>`, "i").exec(xml)?.[1] ?? "";
 const cleanTitle = (value: string) => decode(value).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
-const canonical = (value: string, host: string) => {
+const canonical = (value: string, host: string, pathPrefix?: string) => {
   const normalized = normalizeNewsSourceUrl(decode(value).trim());
   if (!normalized) return null;
   const url = new URL(normalized);
-  return url.hostname === host && url.pathname !== "/" ? normalized : null;
+  return url.hostname === host && url.pathname !== "/" &&
+    (!pathPrefix || url.pathname.startsWith(pathPrefix)) ? normalized : null;
 };
 
 export const NEWS_DISCOVERY_MAX_ARTICLES = 20;
@@ -166,7 +181,8 @@ export async function importNewsCandidates(database: CommunityDatabase, articles
   const stamp = now.toISOString();
 
   for (const article of articles) {
-    const url = canonical(article.url, article.feed.host);
+    const pathPrefix = "pathPrefix" in article.feed ? article.feed.pathPrefix : undefined;
+    const url = canonical(article.url, article.feed.host, pathPrefix);
     if (!url || !article.title.trim() || article.title.length > 160 || !/^[0-9a-f]{64}$/.test(article.fingerprint))
       throw new Error("NEWS_ARTICLE_INVALID");
     const itemId = uuid(`news:${article.feed.key}:${url}`);

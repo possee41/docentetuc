@@ -1,5 +1,5 @@
 // Called only after the shared gateway verifies authentication, identity and lease owner.
-import { importNewsCandidates, NEWS_FEEDS } from '../lib/news-discovery.ts';
+import { importNewsCandidates, NEWS_SOURCES } from '../lib/news-discovery.ts';
 import { normalizeNewsSourceUrl } from '../lib/news-editorial.ts';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 const newsReceiver = {async fetch(request,env){
@@ -15,7 +15,7 @@ const newsReceiver = {async fetch(request,env){
  if(!body||!Array.isArray(body.articles)||body.articles.length<1||body.articles.length>5||body.maxCandidates!==1)return reply({error:'INVALID_BATCH'},400);
  const articles=[];
  for(const input of body.articles){
-  const feed=NEWS_FEEDS.find(f=>f.key===input?.feedKey),url=normalizeNewsSourceUrl(input?.url);
+  const feed=NEWS_SOURCES.find(f=>f.key===input?.feedKey),url=normalizeNewsSourceUrl(input?.url);
   if(!feed||!url||new URL(url).hostname!==feed.host||typeof input.title!=='string'||!input.title.trim()||input.title.length>160||
    typeof input.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(input.fingerprint)||
    !['publishedAt','updatedAt'].every(k=>typeof input[k]==='string'&&Number.isFinite(Date.parse(input[k]))))return reply({error:'ARTICLE_INVALID'},400);

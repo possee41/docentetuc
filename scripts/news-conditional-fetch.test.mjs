@@ -41,6 +41,15 @@ function feeds(state = {}) {
     const host = new URL(String(input)).hostname;
     const headers = (init.headers ?? {});
     requests.push({ host, key: keys[host], ifNoneMatch: headers['If-None-Match'] ?? null });
+    if (host === 'www.comunicaciontucuman.gob.ar') {
+      // Bound HTML listing fixture. By default only one archived note, so it adds no
+      // in-window candidate unless a test opts in through source.set().
+      const htmlItems = seen[host]?.html ?? [{ id: 100000, slug: 'archivo-local', title: 'Archivo local', date: '01 Ene 2020' }];
+      const html = '<html><body><h1 class="titulo-sec">Educación</h1>' + htmlItems.map(entry =>
+        `<div class="post-content"><h2 class="post-title"><a href="https://${host}/noticia/educacion/${entry.id}/${entry.slug}">${entry.title}</a></h2>` +
+        `<span class="post-date">${entry.date}</span></div>`).join('') + '</body></html>';
+      return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=UTF-8' } });
+    }
     const current = seen[host] ?? { etag: null, articles: [{ slug: 'archivo', date: 'Wed, 01 Jan 2020 00:00:00 GMT', title: 'Archivo local' }] };
     if (current.etag && headers['If-None-Match'] === current.etag) return new Response(null, { status: 304, headers: { etag: current.etag } });
     return new Response(rss(host, current.articles), { status: 200,
@@ -302,6 +311,26 @@ test('un ACK ambiguo conserva la intención y no avanza los validadores sobre un
   assert.equal(data.newsFeeds.ministry.etag, 'W/"amb"');
   await assert.rejects(runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: receiver().fetch, now }),
     /DAILY_HALTED_REVIEW_REQUIRED/);
+});
+
+test('Comunicación Tucumán entra como candidata oficial por su extractor HTML y se deduplica', async () => {
+  const store = memory();
+  const source = feeds({ 'www.comunicaciontucuman.gob.ar': { html: [
+    { id: 244512, slug: 'celebraron-dia', title: 'Celebraron el Día de la Educación', date: '27 Nov 2026' },
+    { id: 244473, slug: 'nuevos-materiales', title: 'Escuelas con nuevos materiales', date: '25 Nov 2026' },
+  ] } });
+  const sink = receiver();
+  const later = new Date('2026-11-29T12:00:00Z');
+  const first = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now: later });
+  assert.equal(first.created, 2);
+  assert.deepEqual(sink.bodies.map(body => body.articles[0].feedKey), ['comtucuman', 'comtucuman']);
+  assert.ok(sink.bodies.every(body => body.articles[0].url.startsWith('https://www.comunicaciontucuman.gob.ar/noticia/educacion/')));
+  assert.equal(store.state().data.newsFeeds.comtucuman.status, 'OK');
+  assert.equal(store.state().data.newsFeeds.comtucuman.notModified, false);
+
+  const second = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now: later });
+  assert.equal(second.created, 0);
+  assert.equal(sink.bodies.length, 2, 'la misma nota no se reenvía en la corrida siguiente');
 });
 
 test('CTERA está autorizada en el registro y el receptor acepta su feed/host exactos', async () => {

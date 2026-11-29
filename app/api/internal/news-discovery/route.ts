@@ -1,5 +1,5 @@
 import { getD1 } from "@/db";
-import { importNewsCandidates, NEWS_FEEDS, type DiscoveredArticle } from "@/lib/news-discovery";
+import { importNewsCandidates, NEWS_SOURCES, type DiscoveredArticle } from "@/lib/news-discovery";
 import type { CommunityDatabase } from "@/lib/community";
 import { env } from "cloudflare:workers";
 import { isPrivateOrLoopbackHost, normalizeNewsSourceUrl } from "@/lib/news-editorial";
@@ -26,7 +26,7 @@ type ArticleInput = {
 
 function validateArticle(input: ArticleInput): DiscoveredArticle | null {
   if (!input || typeof input !== "object") return null;
-  const feed = NEWS_FEEDS.find((f) => f.key === input.feedKey);
+  const feed = NEWS_SOURCES.find((f) => f.key === input.feedKey);
   if (!feed) return null;
   if (typeof input.title !== "string" || !input.title.trim() || input.title.length > 160) return null;
   const url = normalizeNewsSourceUrl(input.url);

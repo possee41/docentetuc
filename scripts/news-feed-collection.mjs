@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { NEWS_FEEDS, NEWS_FEED_STALE_DAYS, fetchNewsFeedConditional } from '../lib/news-discovery.ts';
+import { NEWS_FEEDS, NEWS_HTML_FEEDS, NEWS_FEED_STALE_DAYS, fetchNewsFeedConditional } from '../lib/news-discovery.ts';
 import { diagnoseNewsFeed } from './news-feed-diagnostics.mjs';
+import { extractNewsHtml } from './news-html-extractor.mjs';
 import { sealDailyState } from './daily-sync-state.mjs';
 
 // Each feed is an independent snapshot. Never infer deletions from a failed feed.
@@ -41,6 +42,34 @@ export async function collectNewsFeeds(fetcher = fetch, now = new Date(), { feed
         error: code, errorType: failureType(code), latestPublishedAt: latestBefore,
         freshness: age.freshness, ageDays: age.ageDays, stale: age.stale };
       // A failure keeps the last known validators: they belong to the last successful body.
+      validators[feed.key] = { etag: previous.etag ?? null, lastModified: previous.lastModified ?? null };
+      feedItems[feed.key] = [];
+    }
+  }
+  // HTML sources use their own extractor and never share the RSS parser. They have no
+  // ETag/Last-Modified validators: each run re-reads the bounded listing.
+  for (const feed of NEWS_HTML_FEEDS) {
+    const previous = feedState?.[feed.key] ?? {};
+    const latestBefore = typeof previous.latestPublishedAt === 'string' ? previous.latestPublishedAt : null;
+    try {
+      const outcome = await diagnoseNewsFeed(feed, () => extractNewsHtml(feed, fetcher, now));
+      const latest = [latestBefore, outcome.latestPublishedAt]
+        .filter(value => typeof value === 'string' && Number.isFinite(Date.parse(value)))
+        .reduce((max, value) => !max || Date.parse(value) > Date.parse(max) ? value : max, null);
+      const age = feedFreshness(latest, now);
+      feeds[feed.key] = { status: 'OK', notModified: false, noNews: outcome.articles.length === 0,
+        articles: outcome.articles.length, checkedAt: now.toISOString(), error: null, errorType: null,
+        latestPublishedAt: latest, freshness: age.freshness, ageDays: age.ageDays, stale: age.stale };
+      validators[feed.key] = { etag: null, lastModified: null };
+      feedItems[feed.key] = outcome.articles.map(article => ({ id: createHash('sha256').update(article.url).digest('hex'), contentHash: article.fingerprint }));
+      for (const article of outcome.articles) items.push({ id: createHash('sha256').update(article.url).digest('hex'), contentHash: article.fingerprint,
+        article: { feedKey: feed.key, title: article.title, url: article.url, publishedAt: article.publishedAt, updatedAt: article.updatedAt, fingerprint: article.fingerprint } });
+    } catch (error) {
+      const code = new RegExp(`^NEWS_${feed.key.toUpperCase()}_[A-Z_]+$`).test(error?.message ?? '') ? error.message : 'NEWS_SOURCE_FAILED';
+      const age = feedFreshness(latestBefore, now);
+      feeds[feed.key] = { status: 'ERROR', notModified: false, noNews: false, articles: 0, checkedAt: now.toISOString(),
+        error: code, errorType: failureType(code), latestPublishedAt: latestBefore,
+        freshness: age.freshness, ageDays: age.ageDays, stale: age.stale };
       validators[feed.key] = { etag: previous.etag ?? null, lastModified: previous.lastModified ?? null };
       feedItems[feed.key] = [];
     }

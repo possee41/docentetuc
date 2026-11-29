@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { initialDailyState, sealDailyState, validateDailyState, runDailyBatch, runDailyCheckpoint, createDailyGitStore } from "./daily-sync-state.mjs";
 import { collectDailySnapshot, runDailySource } from "./daily-sources.mjs";
 import { runDailyNews, newsTarget } from "./news-via-receiver.mjs";
-import { NEWS_FEEDS } from "../lib/news-discovery.ts";
+import { NEWS_SOURCES } from "../lib/news-discovery.ts";
 import gateway from "../workers/daily-source-gateway.mjs";
 
 const sha = "a".repeat(40), token = "synthetic_daily_secret_12345678901234567890";
@@ -221,6 +221,11 @@ test("news runner sends bounded articles[] for all registry feeds, never publish
   const store = memory("news"), bodies = []; const now = new Date("2026-11-08T12:00:00Z");
   const sourceFetch = async input => {
     const url = new URL(String(input));
+    if (url.hostname === "www.comunicaciontucuman.gob.ar") return new Response(
+      '<html><body><h1 class="titulo-sec">Educación</h1><div class="post-content">' +
+      '<h2 class="post-title"><a href="https://www.comunicaciontucuman.gob.ar/noticia/educacion/244512/local-html">Artículo HTML ficticio</a></h2>' +
+      '<span class="post-date">06 Nov 2026</span></div></body></html>',
+      { headers: { "Content-Type": "text/html" } });
     const date = "Fri, 06 Nov 2026 12:00:00 GMT";
     const xml = url.hostname.includes("blogspot") ? `<feed><entry><title>Artículo ficticio</title><link rel="alternate" href="https://${url.hostname}/2026/11/local.html"/><published>2026-11-06T12:00:00Z</published><updated>2026-11-06T12:00:00Z</updated></entry></feed>` : `<rss><channel><item><title>Artículo ficticio</title><link>https://${url.hostname}/local/</link><pubDate>${date}</pubDate></item></channel></rss>`;
     return new Response(xml, { headers: { "Content-Type": "application/xml" } });
@@ -235,14 +240,14 @@ test("news runner sends bounded articles[] for all registry feeds, never publish
     const b = JSON.parse(init.body); bodies.push(b);
     return Response.json({ status: "OK", autoPublish: false, notifications: false, totalReceived: 1, result: { created: 1, updated: 0, unchanged: 0, skipped: 0 } }); };
   const first = await runDailyNews(config, sha, { store, sourceFetch, receiverFetch, now });
-  assert.equal(first.processed, NEWS_FEEDS.length); assert.equal(first.completed, true);
-  assert.deepEqual(new Set(bodies.map(b => b.articles[0].feedKey)), new Set(NEWS_FEEDS.map(f => f.key)));
+  assert.equal(first.processed, NEWS_SOURCES.length); assert.equal(first.completed, true);
+  assert.deepEqual(new Set(bodies.map(b => b.articles[0].feedKey)), new Set(NEWS_SOURCES.map(f => f.key)));
   assert.ok(bodies.every(b => b.articles.length === 1 && b.maxCandidates === 1 && !Object.hasOwn(b, "feeds")));
   await runDailyNews({ ...config, GITHUB_RUN_ID: "2" }, sha, { store, sourceFetch, receiverFetch, now });
-  assert.equal(bodies.length, NEWS_FEEDS.length);
+  assert.equal(bodies.length, NEWS_SOURCES.length);
   // Per-feed diagnostics swallow the raw error; an all-feeds failure surfaces as the
   // aggregate code so a partial outage is never reported as "no news".
   await assert.rejects(runDailyNews(config, sha, { store, sourceFetch: async () => { throw Error("SOURCE_DOWN"); }, receiverFetch, now }), /NEWS_ALL_FEEDS_FAILED/);
-  assert.equal(bodies.length, NEWS_FEEDS.length); assert.ok((await store.load()).state.data.lastSuccessAt);
+  assert.equal(bodies.length, NEWS_SOURCES.length); assert.ok((await store.load()).state.data.lastSuccessAt);
   assert.throws(() => newsTarget({ ...config, NEWS_DISCOVERY_ORIGIN: "https://docentetuc.com.ar" }), /NOT_APPROVED/);
 });
