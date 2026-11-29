@@ -5,6 +5,7 @@ type DesignationProfile = {
 } | null | undefined;
 
 const hasValues = (value?: string | string[]) => Array.isArray(value) ? value.some((item) => item.trim()) : Boolean(value?.trim());
+export const isRealSyncFailure = (status?: string | null) => ["EMPTY_SUSPECT", "DNS_ERROR", "NETWORK_ERROR", "TIMEOUT", "HTTP_ERROR", "REDIRECT_ERROR", "HTML_RESPONSE", "EMPTY_RESPONSE", "PARSE_ERROR", "SCHEMA_ERROR", "FORMAT_CHANGED"].includes(status || "");
 
 export function hasDesignationProfilePreferences(profile: DesignationProfile) {
   if (!profile) return false;
@@ -21,7 +22,7 @@ export function designationEmptyState(input: {
 }) {
   return {
     profileRequired: input.filter === "para-mi" && !input.profileConfigured,
-    sourceUnavailable: input.availableCount === 0 && input.sourceStatus !== "OK",
+    sourceUnavailable: input.availableCount === 0 && isRealSyncFailure(input.sourceStatus),
     sourceVerifiedEmpty: input.availableCount === 0 && input.sourceStatus === "OK",
   };
 }

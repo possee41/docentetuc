@@ -34,7 +34,7 @@ import type { DesignationTracking } from "@/lib/types";
 import type { AppData, ManualEvent, Notice, Profile, Publication, Saved, SyncStatus, TrainingReminder } from "@/lib/types";
 import { usefulMetadata } from "@/lib/useful-information";
 import { canRecommendCurrentPublication, publicationLifecycle } from "@/lib/publication-lifecycle";
-import { designationEmptyState, hasDesignationProfilePreferences } from "@/lib/designation-state";
+import { designationEmptyState, hasDesignationProfilePreferences, isRealSyncFailure } from "@/lib/designation-state";
 import { AppHeader, BottomNavigation, Card, CompatibilityBadge, EmptyState, FilterChip, StatusBadge } from "@/components/docentetuc-ui";
 import { HomeBannerContext } from "@/components/home-banner-context";
 import { PublicProfileSection } from "@/components/public-profile-section";
@@ -50,6 +50,8 @@ import { groupPadrones, padronDocuments, padronSelection, padronTitleFacts, padr
 import { eventDate as officialEventDate, hasOfficialTopic, officialDateLabel, officialDestination, officialLifecycle, officialMetadata, readMetadata } from "@/lib/official-publication";
 import { officialSavedLookup, resolveOfficialAlias } from "@/lib/official-reconciliation";
 import { OfficialPublicationDetails, OfficialPublicationSummary } from "@/components/official-publication-details";
+import { useSimeCatalog } from "@/components/use-sime-catalog";
+import { bestSimeMatch, isEligibleSimeMatch } from "@/lib/sime-matching";
 
 type Theme = "light" | "dark";
 type InstallationSecurity = "protected" | "linked" | "recovery_required" | "unavailable";
@@ -140,6 +142,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   const [juntaFilter, setJuntaFilter] = useState<(typeof OFFICIAL_JUNTAS)[number]["id"] | "todas">("todas");
   const [designationCircuit, setDesignationCircuit] = useState("todos");
   const [character, setCharacter] = useState("todos");
+  const simeCatalog = useSimeCatalog({ query: designationQuery, junta: juntaFilter, character, view: filter === "finalizadas" ? "finalizadas" : "todas" }, view === "vacantes");
   const [trainingDate, setTrainingDate] = useState("");
   const [trainingCircuit, setTrainingCircuit] = useState("todos");
   const [trainingSource, setTrainingSource] = useState("todas");
@@ -364,12 +367,19 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     if (!sourceCircuitRaw && trainingMetadata) sourceCircuitRaw = [trainingMetadata.recipients, trainingMetadata.content].filter(Boolean).join(" ");
     return { kind: publication.kind, title: publication.title, summary: publication.summary, level: publication.level, area: publication.area, role: publication.kind === "vacante" ? designationFacts(publication).role : undefined, junta: publication.junta, location: publication.location, shift: publication.shift, character: publication.character, circuit: publication.circuit, sourceCircuitRaw, circuitInferenceSource: publication.circuit_inference_source, recipients: trainingMetadata?.recipients };
   };
-  const matchResult = (publication: Publication) => isGeneralNotice(publication) ? { status: "unconfigured", outcome: "UNKNOWN", score: 0, compatibility: 0, compatibilityScore: 0, confidence: 0, matchConfidence: 0, matched: 0, total: 0, reasons: ["Información general"], criteria: [{ key: "general", label: "Información general", expected: "", matched: false, available: false, outcome: "UNKNOWN", required: false }] } as MatchResult : matchProfile ? profileMatch(publicationForMatch(publication), matchProfile) : { status: "unconfigured", outcome: "UNKNOWN", score: 0, compatibility: 0, compatibilityScore: 0, confidence: 0, matchConfidence: 0, matched: 0, total: 0, reasons: [], criteria: [] } as MatchResult;
+  const matchResult = (publication: Publication) => {
+    if (isGeneralNotice(publication)) return { status: "unconfigured", outcome: "UNKNOWN", score: 0, compatibility: 0, compatibilityScore: 0, confidence: 0, matchConfidence: 0, matched: 0, total: 0, reasons: ["Información general"], criteria: [{ key: "general", label: "Información general", expected: "", matched: false, available: false, outcome: "UNKNOWN", required: false }] } as MatchResult;
+    if (!matchProfile) return { status: "unconfigured", outcome: "UNKNOWN", score: 0, compatibility: 0, compatibilityScore: 0, confidence: 0, matchConfidence: 0, matched: 0, total: 0, reasons: [], criteria: [] } as MatchResult;
+    const base = publicationForMatch(publication);
+    if (publication.source !== "SIME" || publication.kind !== "vacante") return profileMatch(base, matchProfile);
+    return bestSimeMatch(publication, base, matchProfile);
+  };
   const matches = (publication: Publication) => Boolean(matchProfile && !isGeneralNotice(publication) && isEligibleForPersonalizedHome(publicationForMatch(publication), matchProfile));
   const relevantTraining = (publication: Publication) => publication.kind === "capacitacion" && matchProfile ? isEligibleForPersonalizedHome(publicationForMatch(publication), matchProfile) : false;
 
   function filteredPublications(search = query) {
-    let items = (data?.publications || []).filter(item => !officialMetadata(item)?.canonicalId || resolveOfficialAlias(item, data?.publications || []).id === item.id);
+    const sourceItems = view === "vacantes" ? simeCatalog.items : data?.publications || [];
+    let items = sourceItems.filter(item => !officialMetadata(item)?.canonicalId || resolveOfficialAlias(item, data?.publications || []).id === item.id);
     if (view === "vacantes") items = items.filter((item) => hasOfficialTopic(item, "INSCRIPCION_SIME") || item.source === "SIME" && hasOfficialTopic(item, "CLASIFICACION_PENDIENTE"));
     if (view === "capacitaciones") items = items.filter((item) => item.kind === "capacitacion");
     if (view === "junta") items = items.filter((item) => item.kind === "junta");
@@ -390,10 +400,13 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     if (view === "vacantes") {
       const historical = (item: Publication) => ["CLOSED", "EXPIRED", "REMOVED_FROM_SOURCE"].includes(publicationLifecycleForUI(item));
       items = filter === "finalizadas" ? items.filter(historical) : items.filter((item) => !historical(item));
-      if (filter === "para-mi") items = items.filter((item) => publicationLifecycleForUI(item) === "ACTIVE" && matches(item));
+      if (filter === "para-mi") items = items.filter((item) => {
+        if (!matchProfile || ["CLOSED", "EXPIRED", "REMOVED_FROM_SOURCE"].includes(publicationLifecycleForUI(item))) return false;
+        const base = publicationForMatch(item);
+        return isEligibleSimeMatch(item, base, matchProfile);
+      });
     }
     if (view === "vacantes" && juntaFilter !== "todas") items = items.filter((item) => matchesJunta(item, juntaFilter));
-    if (view === "vacantes" && designationCircuit !== "todos") items = items.filter((item) => publicationCircuitMatch(item, designationCircuit));
     if (view === "vacantes" && character !== "todos") items = items.filter((item) => matchesCharacter(item.character, character as (typeof OFFICIAL_CHARACTERS)[number]));
     if (view === "capacitaciones" && character !== "todos") {
       const modality = normalizeSearchText(character);
@@ -410,7 +423,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     });
     if (view === "capacitaciones" && trainingSource === "platform:fdci" && trainingCircuit !== "todos") items = items.filter((item) => publicationCircuitMatch(item, trainingCircuit));
     const activeSearch = view === "vacantes" ? designationQuery : search;
-    if (activeSearch.trim()) { const term = normalizeSearchText(activeSearch); items = items.filter((item) => normalizeSearchText(publicationSearchText(item)).includes(term)); }
+    if (activeSearch.trim()) { const terms = normalizeSearchText(activeSearch).split(" ").filter(Boolean); items = items.filter((item) => { const searchable = normalizeSearchText(publicationSearchText(item)); return terms.every(term => searchable.includes(term)); }); }
     if (view === "capacitaciones") items = [...items].sort((a, b) => {
       const opening = (item: Publication) => Date.parse(parseTrainingMetadata(item.metadata)?.registrationOpensAt || "") || Number.MAX_SAFE_INTEGER;
       const rank = (item: Publication) => ({ ABRE_HOY: 0, PROXIMAMENTE: 1, ABIERTA: 2, SIN_FECHA_CONFIRMADA: 3, CERRADA: 4 })[enrollmentForUI(item)];
@@ -518,12 +531,17 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
         : view === "junta" ? <OfficialConsultations onView={navigateToView} />
         : view === "padrones" ? <PadronSection query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} />
         : ["comunicados", "actos", "llamados"].includes(view) ? <OfficialBoardSection view={view as BoardView} publications={data?.publications || []} query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} /> : <>
-            <PageHeader view={view} count={items.length} filter={filter} query={query} syncing={syncing} onSync={() => void syncSources()} onAskAI={() => openAI({ type: view, title: viewTitles[view][0] })} />
+            <PageHeader view={view} count={items.length} filter={filter} query={query} hideCount={view === "vacantes"} syncing={syncing} onSync={() => void syncSources()} onAskAI={() => openAI({ type: view, title: viewTitles[view][0] })} />
             <Filters filter={filter} setFilter={setFilter} junta={juntaFilter} setJunta={setJuntaFilter} character={character} setCharacter={setCharacter} query={designationQuery} setQuery={setDesignationQuery} kind={view} date={trainingDate} setDate={setTrainingDate} source={trainingSource} setSource={setTrainingSource} compatibility={trainingCompatibility} setCompatibility={setTrainingCompatibility} sort={trainingSort} setSort={setTrainingSort} hasTrainingTerritoryData={hasTrainingTerritoryData} circuit={view === "vacantes" ? designationCircuit : trainingCircuit} setCircuit={view === "vacantes" ? setDesignationCircuit : setTrainingCircuit} />
-            {view === "vacantes" && items.some(item => hasOfficialTopic(item, "CLASIFICACION_PENDIENTE")) && <p role="note" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Los registros con «Procedimiento pendiente de verificar» no están confirmados como inscripciones online. Consultá el detalle oficial antes de actuar.</p>}
+            {view === "vacantes" && items.some(item => hasOfficialTopic(item, "CLASIFICACION_PENDIENTE")) && <p role="note" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Algunas publicaciones no aclaran el procedimiento de inscripción. Verificá el detalle oficial.</p>}
+            {view === "vacantes" && data?.sync.find(source => source.source === "SIME")?.sync_status === "PARTIAL" && <p role="status" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">La última actualización fue parcial; se guardaron los datos recuperados y algunas verificaciones quedaron pendientes.</p>}
+            {view === "vacantes" && items.length > 0 && isRealSyncFailure(data?.sync.find(source => source.source === "SIME")?.sync_status) && <p role="alert" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">La última actualización de SIME tuvo un problema; la información podría no incluir cambios recientes.</p>}
+            {view === "vacantes" && simeCatalog.error && <p role="status" className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">No pudimos consultar más publicaciones oficiales de SIME. <button className="font-bold underline" onClick={simeCatalog.retry}>Reintentar</button></p>}
+            {view === "vacantes" && filter === "para-mi" && <div className="mb-3 flex flex-wrap gap-2">{simeCatalog.nextCursor && <Button type="button" variant="outline" disabled={simeCatalog.loading} onClick={() => void simeCatalog.loadMore()} className="min-h-10 rounded-xl">Buscar más coincidencias</Button>}<Button type="button" variant="ghost" onClick={() => { setFilter("todas"); setDesignationQuery(""); setJuntaFilter("todas"); setCharacter("todos"); }} className="min-h-10 rounded-xl">Ver catálogo completo</Button></div>}
+            {view === "vacantes" && filter !== "para-mi" && simeCatalog.nextCursor && <div className="mb-3"><Button type="button" variant="outline" disabled={simeCatalog.loading} onClick={() => void simeCatalog.loadMore()} className="min-h-10 rounded-xl">Cargar más inscripciones</Button></div>}
              {view === "vacantes" && !loading && items.length === 0 && (designationAvailability.profileRequired || designationAvailability.sourceUnavailable || designationAvailability.sourceVerifiedEmpty)
                ? <DesignationEmptyState {...designationAvailability} onCompleteProfile={() => setView("perfil")} />
-               : <PublicationList items={items} loading={loading} savedMap={savedMap} reminderMap={reminderMap} matchResult={matchResult} onOpen={openPublication} onRemind={setReminderPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} emptyContext={view === "capacitaciones" ? trainingSource === "platform:fdci" ? "FDCI" : trainingSource === "platform:infod" ? "INFoD" : trainingSource === "platform:cenet" ? "CeNET / INET" : "las plataformas seleccionadas" : "esta búsqueda"} onClearFilters={() => { setTrainingSource("todas"); setTrainingDate(""); setTrainingCircuit("todos"); setDesignationCircuit("todos"); setTrainingCompatibility("todas"); setJuntaFilter("todas"); setCharacter("todos"); setFilter("todas"); setDesignationQuery(""); setQuery(""); }} />}
+               : <PublicationList items={items} loading={loading || view === "vacantes" && simeCatalog.loading} savedMap={savedMap} reminderMap={reminderMap} matchResult={matchResult} onOpen={openPublication} onRemind={setReminderPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} emptyContext={view === "capacitaciones" ? trainingSource === "platform:fdci" ? "FDCI" : trainingSource === "platform:infod" ? "INFoD" : trainingSource === "platform:cenet" ? "CeNET / INET" : "las plataformas seleccionadas" : "esta búsqueda"} onClearFilters={() => { setTrainingSource("todas"); setTrainingDate(""); setTrainingCircuit("todos"); setDesignationCircuit("todos"); setTrainingCompatibility("todas"); setJuntaFilter("todas"); setCharacter("todos"); setFilter("todas"); setDesignationQuery(""); setQuery(""); }} />}
           </>}
         </div>
 
@@ -836,7 +854,7 @@ function VisualSectionBanner({ kind, title, description, action }: { kind: "vaca
   </header>;
 }
 
-function PageHeader({ view, count, filter = "todas", query = "", syncing = false, onSync, onAskAI }: { view: View; count: number; filter?: string; query?: string; syncing?: boolean; onSync?: () => void; onAskAI?: () => void }) {
+function PageHeader({ view, count, hideCount = false, filter = "todas", query = "", syncing = false, onSync, onAskAI }: { view: View; count: number; hideCount?: boolean; filter?: string; query?: string; syncing?: boolean; onSync?: () => void; onAskAI?: () => void }) {
   const [defaultTitle, subtitle] = viewTitles[view];
   const isNovedades = filter === "nuevas" || (filter !== "comunicados" && /novedad/.test(normalize(query)));
   const isComunicados = filter === "comunicados" || (filter !== "nuevas" && /comunicad/.test(normalize(query)));
@@ -844,7 +862,7 @@ function PageHeader({ view, count, filter = "todas", query = "", syncing = false
   const title = isNewsTab ? (isNovedades ? "Novedades" : "Últimas novedades de Comunicados") : defaultTitle;
   const action = view === "vacantes" || view === "capacitaciones" ? undefined : <div className="flex flex-wrap gap-2">{onAskAI && <Button onClick={onAskAI} className="rounded-xl bg-[#0878be] text-[var(--text-on-accent)]"><Sparkles className="size-4" />Preguntar a IA</Button>}{onSync && <Button onClick={onSync} disabled={syncing} variant="outline" className="dt-refresh-button rounded-xl"><RefreshCw className={`size-4 ${syncing ? "animate-spin" : ""}`} />Actualizar</Button>}</div>;
   const kind = view === "vacantes" || view === "capacitaciones" ? view : view === "junta" ? (isNewsTab ? "novedades" : "padrones") : "informacion";
-  return <VisualSectionBanner kind={kind} title={title} description={view === "perfil" ? subtitle : `${subtitle} · ${count} resultados`} action={action} />;
+  return <VisualSectionBanner kind={kind} title={title} description={view === "perfil" || hideCount ? subtitle : `${subtitle} · ${count} resultados`} action={action} />;
 }
 
 function Filters({ filter, setFilter: onFilterChange, junta, setJunta, character, setCharacter, query, setQuery, kind, date, setDate, source, setSource: onSourceChange, compatibility, setCompatibility, sort, setSort, hasTrainingTerritoryData, circuit, setCircuit }: { filter: string; setFilter: (value: string) => void; junta: (typeof OFFICIAL_JUNTAS)[number]["id"] | "todas"; setJunta: (value: (typeof OFFICIAL_JUNTAS)[number]["id"] | "todas") => void; character: string; setCharacter: (value: string) => void; query: string; setQuery: (value: string) => void; kind: View; date: string; setDate: (value: string) => void; source: string; setSource: (value: string) => void; compatibility: string; setCompatibility: (value: string) => void; sort: string; setSort: (value: string) => void; hasTrainingTerritoryData: boolean; circuit: string; setCircuit: (value: string) => void }) {
@@ -857,7 +875,7 @@ function Filters({ filter, setFilter: onFilterChange, junta, setJunta, character
   return <section className="mb-6 rounded-2xl border border-[#c8e1f1] bg-white p-3 shadow-sm">
     {kind === "capacitaciones" && <><p className="mb-1 text-xs font-black uppercase tracking-wide text-[#52708c]">Plataformas</p><div className="flex flex-wrap gap-2 pb-1">{[["platform:fdci", "FDCI"], ["platform:infod", "INFoD"], ["platform:cenet", "CeNET"], ["todas", "Ver todas"]].map(([id, label]) => <FilterChip key={id} onClick={() => setSource(id)} selected={source === id} className="min-h-10 px-4 text-sm font-bold">{label}</FilterChip>)}</div>{source !== "todas" && <p className="mt-1 text-xs font-semibold text-[#315d7a]">{source === "platform:fdci" ? "FDCI" : source === "platform:infod" ? "INFoD / AulaS-TIC" : "CeNET / INET"} <button onClick={() => setSource("todas")} className="ml-1 underline">× Quitar filtro</button></p>}</>}
     <div className="mt-2 flex gap-2 overflow-x-auto border-t border-[#e3eff7] pt-2">{tabs.map(([id, label]) => <FilterChip key={id} onClick={() => setFilter(id)} selected={filter === id} className="min-h-9 shrink-0 px-3 text-xs font-bold">{label}</FilterChip>)}</div>
-    {kind === "vacantes" && <div className="mt-2 grid grid-cols-1 gap-2 border-t border-[#e3eff7] pt-2 min-[460px]:grid-cols-2"><Select value={junta} onValueChange={(value) => setJunta((value || "todas") as typeof junta)}><SelectTrigger className="h-10 min-w-0 rounded-xl border-[#c8e1f1]"><SelectValue placeholder="Junta" /></SelectTrigger><SelectContent><SelectItem value="todas">Todas las juntas</SelectItem>{OFFICIAL_JUNTAS.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select><Select value={character} onValueChange={(value) => setCharacter(value || "todos")}><SelectTrigger className="h-10 min-w-0 rounded-xl border-[#c8e1f1]"><SelectValue placeholder="Carácter" /></SelectTrigger><SelectContent><SelectItem value="todos">Todos los caracteres</SelectItem>{OFFICIAL_CHARACTERS.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select><Select value={circuit} onValueChange={(value) => setCircuit(value || "todos")}><SelectTrigger className="h-10 min-w-0 rounded-xl border-[#c8e1f1] min-[460px]:col-span-2"><SelectValue placeholder="Circuito territorial" /></SelectTrigger><SelectContent><SelectItem value="todos">Todos los circuitos</SelectItem>{TUCUMAN_CIRCUITS.map((item) => <SelectItem key={item.id} value={item.id}>Circuito {item.id}</SelectItem>)}</SelectContent></Select><div className="relative min-w-0 min-[460px]:col-span-2"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#52708c]" /><Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Buscar cargo, materia o establecimiento" placeholder="Buscar cargo, materia o establecimiento..." className="h-10 rounded-xl border-[#c8e1f1] bg-white pl-10" />{query && <button aria-label="Limpiar búsqueda de designaciones" onClick={() => setQuery("")} className="absolute right-2 top-1/2 -translate-y-1/2 p-2"><X className="size-4" /></button>}</div>{activeFilterCount > 0 && <Button type="button" variant="outline" onClick={clearDesignationFilters} className="min-h-9 rounded-xl min-[460px]:col-span-2">Quitar filtros</Button>}</div>}
+    {kind === "vacantes" && <div className="mt-2 grid grid-cols-1 gap-2 border-t border-[#e3eff7] pt-2 min-[460px]:grid-cols-2"><Select value={junta} onValueChange={(value) => setJunta((value || "todas") as typeof junta)}><SelectTrigger className="h-10 min-w-0 rounded-xl border-[#c8e1f1]"><SelectValue placeholder="Junta" /></SelectTrigger><SelectContent><SelectItem value="todas">Todas las juntas</SelectItem>{OFFICIAL_JUNTAS.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select><Select value={character} onValueChange={(value) => setCharacter(value || "todos")}><SelectTrigger className="h-10 min-w-0 rounded-xl border-[#c8e1f1]"><SelectValue placeholder="Carácter" /></SelectTrigger><SelectContent><SelectItem value="todos">Todos los caracteres</SelectItem>{OFFICIAL_CHARACTERS.map((item) => <SelectItem key={item} value={item}>{item}</SelectItem>)}</SelectContent></Select><div className="relative min-w-0 min-[460px]:col-span-2"><Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#52708c]" /><Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label="Buscar cargo, materia o establecimiento" placeholder="Buscar cargo, materia o establecimiento..." className="h-10 rounded-xl border-[#c8e1f1] bg-white pl-10" />{query && <button aria-label="Limpiar búsqueda de designaciones" onClick={() => setQuery("")} className="absolute right-2 top-1/2 -translate-y-1/2 p-2"><X className="size-4" /></button>}</div>{activeFilterCount > 0 && <Button type="button" variant="outline" onClick={clearDesignationFilters} className="min-h-9 rounded-xl min-[460px]:col-span-2">Quitar filtros</Button>}</div>}
     {kind === "junta" && <details className="mt-2 border-t border-[#e3eff7] pt-2"><summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 font-bold text-[#17466b]"><SlidersHorizontal className="size-4 text-[#0878be]" />Filtrar por Junta<span className="ml-auto text-xs font-medium text-[#52708c]">{junta === "todas" ? "Opcional" : "1 activo"}</span></summary><Select value={junta} onValueChange={(value) => setJunta((value || "todas") as typeof junta)}><SelectTrigger className="mt-2 h-10 rounded-xl border-[#c8e1f1]"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="todas">Todas las juntas</SelectItem>{OFFICIAL_JUNTAS.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></details>}
     {kind === "capacitaciones" && <details className="mt-2 border-t border-[#e3eff7] pt-2"><summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 font-bold text-[#17466b]"><SlidersHorizontal className="size-4 text-[#0878be]" />Filtros<span className="ml-auto text-xs font-medium text-[#52708c]">{activeFilterCount ? `${activeFilterCount} activos` : "Opcional"}</span></summary><div className="flex flex-wrap gap-2 pt-2">{activeFilterCount > 0 && <Button type="button" variant="outline" onClick={clearTrainingFilters} className="min-h-9 rounded-xl">Quitar filtros</Button>}
 

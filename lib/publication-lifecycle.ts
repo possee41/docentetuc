@@ -18,6 +18,7 @@ export class SourceSyncError extends Error {
 export type SourceHealthSnapshot = {
   sync_status?: string | null;
   last_successful_sync_at?: string | null;
+  last_official_query_success_at?: string | null;
   synced_at?: string | null;
 };
 
@@ -99,7 +100,7 @@ export function publicationLifecycle(input: {
 
 export function sourceFreshness(health: SourceHealthSnapshot | undefined, now = new Date(), maxAgeMs = 24 * 60 * 60_000) {
   if (!health) return { fresh: false, verifiedAt: null as string | null };
-  const value = health.last_successful_sync_at || (!health.sync_status ? health.synced_at : null) || null;
+  const value = health.last_official_query_success_at || health.last_successful_sync_at || (!health.sync_status ? health.synced_at : null) || null;
   if (!value) return { fresh: false, verifiedAt: null as string | null };
   const timestamp = timestampValue(value);
   return { fresh: Number.isFinite(timestamp) && now.getTime() - timestamp <= maxAgeMs && timestamp <= now.getTime(), verifiedAt: value };

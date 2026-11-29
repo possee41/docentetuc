@@ -522,9 +522,11 @@ async function runSync() {
       item_count=CASE WHEN ? IN ('OK','PARTIAL') THEN ? ELSE item_count END,
       error=CASE WHEN ?='OK' THEN NULL ELSE ? END,
       last_successful_sync_at=CASE WHEN ?='OK' THEN ? ELSE last_successful_sync_at END,
+      last_official_query_success_at=CASE WHEN source='SIME' AND ? IN ('OK','PARTIAL') THEN ? ELSE last_official_query_success_at END,
+      last_partial_sync_at=CASE WHEN source='SIME' AND ?='PARTIAL' THEN ? ELSE last_partial_sync_at END,
       last_content_change_at=CASE WHEN ?='OK' AND ?>0 THEN ? ELSE last_content_change_at END,
       records_created=?, records_updated=?, records_removed=?, records_expired=?, sync_status=?, error_code=?, error_message=?, parser_version='2'
-      WHERE source=?`).bind(item.status, syncStartedAt, item.status, itemCount, item.status, metrics.errorMessage, item.status, syncStartedAt, item.status, changedCount, syncStartedAt, metrics.created, metrics.updated, metrics.removed, metrics.expired, item.status, metrics.errorCode, metrics.errorMessage, source);
+      WHERE source=?`).bind(item.status, syncStartedAt, item.status, itemCount, item.status, metrics.errorMessage, item.status, syncStartedAt, item.status, syncStartedAt, item.status, syncStartedAt, item.status, changedCount, syncStartedAt, metrics.created, metrics.updated, metrics.removed, metrics.expired, item.status, metrics.errorCode, metrics.errorMessage, source);
   })));
 
   const profiles = await db.prepare("SELECT * FROM profiles").all<Record<string, unknown>>();

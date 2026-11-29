@@ -30,7 +30,7 @@ export const publications = sqliteTable("publications", {
   updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`), lastSeenAt: text("last_seen_at").notNull().default(""), lastChangedAt: text("last_changed_at").notNull().default(""),
   sourcePublishedAt: text("source_published_at"), registrationOpenAt: text("registration_open_at"), registrationCloseAt: text("registration_close_at"), expiresAt: text("expires_at"),
   sourceStatus: text("source_status").notNull().default("UNKNOWN"), normalizedStatus: text("normalized_status").notNull().default("UNKNOWN"), removedAt: text("removed_at"), circuitConfidence: integer("circuit_confidence").notNull().default(0),
-}, (table) => [index("idx_publications_kind_ends").on(table.kind, table.endsAt), index("idx_publications_source_external").on(table.source, table.externalId), index("idx_publications_lifecycle").on(table.normalizedStatus, table.kind, table.source)]);
+}, (table) => [index("idx_publications_kind_ends").on(table.kind, table.endsAt), index("idx_publications_source_external").on(table.source, table.externalId), index("idx_publications_source_kind_id").on(table.source, table.kind, table.id), index("idx_publications_lifecycle").on(table.normalizedStatus, table.kind, table.source)]);
 
 export const savedPublications = sqliteTable("saved_publications", {
   userId: text("user_id").notNull(), publicationId: text("publication_id").notNull().references(() => publications.id, { onDelete: "cascade" }),
@@ -48,7 +48,7 @@ export const notifications = sqliteTable("notifications", {
 
 export const syncState = sqliteTable("sync_state", {
   source: text("source").primaryKey(), syncedAt: text("synced_at").notNull(), itemCount: integer("item_count").notNull().default(0), error: text("error"),
-  lastAttemptAt: text("last_attempt_at"), lastSuccessfulSyncAt: text("last_successful_sync_at"), lastContentChangeAt: text("last_content_change_at"),
+  lastAttemptAt: text("last_attempt_at"), lastSuccessfulSyncAt: text("last_successful_sync_at"), lastOfficialQuerySuccessAt: text("last_official_query_success_at"), lastPartialSyncAt: text("last_partial_sync_at"), lastContentChangeAt: text("last_content_change_at"),
   recordsCreated: integer("records_created").notNull().default(0), recordsUpdated: integer("records_updated").notNull().default(0), recordsRemoved: integer("records_removed").notNull().default(0), recordsExpired: integer("records_expired").notNull().default(0),
   syncStatus: text("sync_status").notNull().default("UNKNOWN"), errorCode: text("error_code"), errorMessage: text("error_message"), parserVersion: text("parser_version").notNull().default("1"),
 }, (table) => [index("idx_sync_state_status").on(table.syncStatus, table.lastSuccessfulSyncAt)]);

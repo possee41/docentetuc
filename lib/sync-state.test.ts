@@ -19,7 +19,7 @@ test("el SQL real de sincronización conserva el último éxito ante fallo/parci
   try {
     const schema = readFileSync(new URL("../drizzle/0000_docentetuc.sql", import.meta.url), "utf8");
     db.exec(schema.match(/CREATE TABLE `sync_state` \([\s\S]*?\);/)![0]);
-    for (const file of ["0009_reliability_lifecycle.sql", "0010_data_freshness.sql"]) {
+    for (const file of ["0009_reliability_lifecycle.sql", "0010_data_freshness.sql", "0011_sime_sync_timestamps.sql"]) {
       const migration = readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8");
       for (const statement of migration.match(/ALTER TABLE sync_state[^;]+;/g) || []) db.exec(statement);
     }
@@ -28,20 +28,25 @@ test("el SQL real de sincronización conserva el último éxito ante fallo/parci
     const attempt = db.prepare(route.match(/`(INSERT INTO sync_state[\s\S]*?)`/)![1]);
     const finish = db.prepare(route.match(/`(UPDATE sync_state SET[\s\S]*?WHERE source=\?)`/)![1]);
     const run = (status: string, at: string, count: number) => {
-      attempt.run("synthetic-only", at);
-      finish.run(status, at, status, count, status, "safe-test", status, at, status, 0, at, 0, 0, 0, 0, status, status === "OK" ? null : status, status === "OK" ? null : "safe-test", "synthetic-only");
-      return db.prepare("SELECT * FROM sync_state WHERE source='synthetic-only'").get()!;
+      attempt.run("SIME", at);
+      finish.run(status, at, status, count, status, "safe-test", status, at, status, at, status, at, status, 0, at, 0, 0, 0, 0, status, status === "OK" ? null : status, status === "OK" ? null : "safe-test", "SIME");
+      return db.prepare("SELECT * FROM sync_state WHERE source='SIME'").get()!;
     };
     const first = run("NETWORK_ERROR", "2026-10-01T01:00:00Z", 0);
     assert.equal(first.last_successful_sync_at, null);
     const success = run("OK", "2026-10-01T02:00:00Z", 250);
     assert.equal(success.last_successful_sync_at, success.last_attempt_at);
+    assert.equal(success.last_official_query_success_at, success.last_attempt_at);
+    assert.equal(success.last_partial_sync_at, null);
     const failure = run("TIMEOUT", "2026-10-01T03:00:00Z", 0);
     assert.equal(failure.last_attempt_at, "2026-10-01T03:00:00Z");
     assert.equal(failure.last_successful_sync_at, success.last_successful_sync_at);
     assert.equal(failure.synced_at, success.synced_at);
     assert.equal(failure.item_count, 250);
-    assert.equal(run("PARTIAL", "2026-10-01T04:00:00Z", 12).last_successful_sync_at, success.last_successful_sync_at);
+    const partial = run("PARTIAL", "2026-10-01T04:00:00Z", 12);
+    assert.equal(partial.last_successful_sync_at, success.last_successful_sync_at);
+    assert.equal(partial.last_official_query_success_at, partial.last_attempt_at);
+    assert.equal(partial.last_partial_sync_at, partial.last_attempt_at);
     const recovered = run("OK", "2026-10-01T05:00:00Z", 251);
     assert.equal(recovered.last_successful_sync_at, recovered.last_attempt_at);
     assert.equal(recovered.item_count, 251);

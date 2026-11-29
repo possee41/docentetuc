@@ -64,6 +64,7 @@ test("home recommendation requires a current lifecycle and a recently successful
   assert.equal(canRecommendCurrentPublication({ lifecycle: "ACTIVE", health: recent, now }), true);
   assert.equal(canRecommendCurrentPublication({ lifecycle: "REMOVED_FROM_SOURCE", health: recent, now }), false);
   assert.equal(canRecommendCurrentPublication({ lifecycle: "ACTIVE", health: { ...recent, last_successful_sync_at: "2026-09-25 11:00:00" }, now }), false);
+  assert.equal(canRecommendCurrentPublication({ lifecycle: "ACTIVE", health: { ...recent, last_successful_sync_at: "2026-09-25 11:00:00", last_official_query_success_at: "2026-09-28 11:00:00" }, now }), true);
   assert.equal(sourceFreshness(undefined, now).fresh, false);
 });
 

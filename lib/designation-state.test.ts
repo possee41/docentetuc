@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { APP_PUBLICATIONS_QUERY } from "./app-publications-query.ts";
-import { designationEmptyState, hasDesignationProfilePreferences } from "./designation-state.ts";
+import { designationEmptyState, hasDesignationProfilePreferences, isRealSyncFailure } from "./designation-state.ts";
 
 test("Todas queda disponible sin Perfil docente ni sesión Google", () => {
   const state = designationEmptyState({ filter: "todas", profileConfigured: false, availableCount: 2, sourceStatus: "OK" });
@@ -24,7 +24,10 @@ test("distingue una fuente que verificó cero designaciones de una sincronizaci�
   assert.deepEqual(designationEmptyState({ filter: "todas", profileConfigured: false, availableCount: 0, sourceStatus: "DNS_ERROR" }), {
     profileRequired: false, sourceUnavailable: true, sourceVerifiedEmpty: false,
   });
-  assert.equal(designationEmptyState({ filter: "todas", profileConfigured: false, availableCount: 0 }).sourceUnavailable, true);
+  assert.equal(designationEmptyState({ filter: "todas", profileConfigured: false, availableCount: 0 }).sourceUnavailable, false);
   assert.equal(designationEmptyState({ filter: "para-mi", profileConfigured: false, availableCount: 0, sourceStatus: "DNS_ERROR" }).profileRequired, true);
   assert.equal(designationEmptyState({ filter: "para-mi", profileConfigured: false, availableCount: 0, sourceStatus: "DNS_ERROR" }).sourceUnavailable, true);
+  assert.equal(designationEmptyState({ filter: "todas", profileConfigured: false, availableCount: 0, sourceStatus: "PARTIAL" }).sourceUnavailable, false);
+  assert.equal(isRealSyncFailure("PARTIAL"), false);
+  assert.equal(isRealSyncFailure("HTTP_ERROR"), true);
 });
