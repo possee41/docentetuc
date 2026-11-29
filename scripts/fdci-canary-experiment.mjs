@@ -1,0 +1,502 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { runFdciPreflight } from './fdci-canary-preflight.mjs';
+import { CANARY_DATABASE, captureCanaryBaseline, canaryMigrationStatements, runCanarySql, splitSql } from './public-snapshot-canary-db.mjs';
+import { createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
+import { createFdciCanaryConfigInspector, FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
+import { FDCI_CANARY_BUDGET } from './fdci-canary-quota-inspector.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const EXPERIMENT_CONFIRMATION = 'AUTORIZAR ENSAYO FDCI CANARY';
+export const EXPERIMENT_STATE = resolve('.wrangler/fdci-canary-experiment/state.json');
+const CONFIG_PATH = 'wrangler.1.2-public-snapshot-canary.jsonc';
+const HOST_SUFFIX = '.workers.dev';
+const TRANSITIONS = Object.freeze({
+  PREPARED: ['MIGRATIONS_RUNNING'], MIGRATIONS_RUNNING: ['MIGRATIONS_DONE', 'DO_CLOSED', 'CLOSE_FAILED'],
+  MIGRATIONS_DONE: ['FIXTURE_RUNNING', 'DO_CLOSED'], FIXTURE_RUNNING: ['FIXTURE_DONE', 'DO_CLOSED'],
+  FIXTURE_DONE: ['WINDOW_OPENING', 'DO_CLOSED'], WINDOW_OPENING: ['WINDOW_OPEN', 'CLOSING', 'DO_CLOSED', 'CLOSE_FAILED'],
+  WINDOW_OPEN: ['MEASURED', 'CLOSING', 'DO_CLOSED', 'CLOSE_FAILED'], MEASURED: ['CLOSING', 'DO_CLOSED'], CLOSING: ['DO_CLOSED', 'CLOSE_FAILED'],
+  CLOSE_FAILED: ['DO_CLOSED', 'CLOSE_FAILED'], DO_CLOSED: ['RESTORED', 'RESTORE_FAILED'],
+  RESTORE_FAILED: ['RESTORED', 'RESTORE_FAILED'], RESTORED: ['ROLLBACK_DONE'],
+  ROLLBACK_DONE: ['ROLLBACK_VERIFIED'], ROLLBACK_VERIFIED: ['SECRET_REMOVED'], SECRET_REMOVED: [],
+});
+const require = createRequire(import.meta.url);
+
+function safeError(error) { return error instanceof Error ? error.message.replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]') : 'Unknown experiment failure'; }
+function sha256(value) { return createHash('sha256').update(value).digest('hex'); }
+const digestRows = rows => sha256(JSON.stringify(rows));
+
+function verifyDump(buffer, baseline) {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(buffer.toString('utf8'));
+    const identity = db.prepare('SELECT database_name,database_id FROM import_gateway_identity WHERE id=1').get();
+    assert.equal(identity?.database_name, CANARY_DATABASE.name, 'Export contains the wrong D1 name');
+    assert.equal(identity?.database_id, CANARY_DATABASE.id, 'Export contains the wrong D1 identity');
+    const publications = db.prepare('SELECT * FROM publications ORDER BY id').all();
+    const objects = db.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+    assert.equal(publications.length, baseline.publicationCount, 'Export publication count differs from baseline');
+    assert.equal(digestRows(publications), baseline.publicationHash, 'Export publication hash differs from baseline');
+    assert.equal(digestRows(objects), baseline.objectHash, 'Export schema hash differs from baseline');
+    return { publicationCount: publications.length, publicationHash: digestRows(publications), objectHash: digestRows(objects) };
+  } finally { db.close(); }
+}
+
+async function saveState(path, state) {
+  await mkdir(dirname(path), { recursive: true });
+  const temp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(temp, JSON.stringify(state, null, 2), { flag: 'wx', mode: 0o600 });
+  await rename(temp, path);
+}
+
+async function loadState(path) {
+  try { return JSON.parse(await readFile(path, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw new Error('Experiment state is unreadable; refusing to start.'); }
+}
+
+function quotaApproved(report, panel) {
+  const rejected = report?.result?.rejected ?? [];
+  assert.equal(rejected.length, 0, `Fresh Preflight rejected: ${rejected.join('; ')}`);
+  assert.ok(report?.baseline?.ok && report?.config?.ok && report?.doInventory?.ok,
+    'Fresh Postdeploy must approve config, D1 baseline and DO identity/inventory');
+  assert.ok(report?.quota?.ok, 'Fresh quota inspection is required');
+  assert.ok(panel && Number.isFinite(Date.parse(panel.timestamp)) && Date.now() - Date.parse(panel.timestamp) <= 5 * 60_000 &&
+    Date.parse(panel.timestamp) <= Date.now(), 'Timestamped current Cloudflare panel metrics are required (maximum age 5 minutes)');
+  for (const field of ['workerRequestsRemaining', 'd1RowsReadRemaining', 'd1RowsWrittenRemaining',
+    'd1StorageBytesRemaining', 'doRequestsRemaining', 'doDurationGbSecondsRemaining', 'doSqliteRowsReadRemaining',
+    'doSqliteRowsWrittenRemaining', 'doStorageBytesRemaining', 'observabilityBytesRemaining'])
+    assert.ok(Number.isFinite(panel[field]) && panel[field] >= 0, `Panel metric ${field} must be a nonnegative number`);
+  assert.equal(panel.operatorConfirmsHeadroom, true, 'Owner must confirm that panel headroom covers the displayed plan and independent restore reserve');
+  const b = FDCI_CANARY_BUDGET;
+  assert.ok(panel.workerRequestsRemaining >= b.estimatedTotal.workerRequests + 20_000, 'Insufficient Worker request headroom including the 20% reserve');
+  assert.ok(panel.d1RowsReadRemaining >= b.estimatedTotal.d1RowsRead + 1_000_000, 'Insufficient D1 read headroom including the 20% reserve');
+  assert.ok(panel.d1RowsWrittenRemaining >= b.estimatedTotal.d1RowsWritten + 20_000, 'Insufficient D1 write headroom including the 20% reserve');
+  assert.ok(panel.doRequestsRemaining >= b.estimatedTotal.doRequests + 20_000, 'Insufficient DO request headroom including the 20% reserve');
+  assert.ok(panel.d1StorageBytesRemaining >= 5 * 1024 * 1024 && panel.doDurationGbSecondsRemaining >= 2_600 &&
+    panel.doSqliteRowsReadRemaining >= 1_005_000 && panel.doSqliteRowsWrittenRemaining >= 21_218 &&
+    panel.doStorageBytesRemaining >= 5 * 1024 * 1024 &&
+    panel.observabilityBytesRemaining > 0, 'DO or observability quota has no verified headroom');
+}
+
+function phaseCheck(state, allowed) {
+  assert.ok(state && allowed.includes(state.phase), `Cannot continue experiment from state ${state?.phase ?? 'EMPTY'}`);
+  assert.equal(state.worker, FDCI_CANARY_CONFIG.worker);
+  assert.equal(state.databaseId, CANARY_DATABASE.id);
+}
+
+async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetrics,
+  confirmation, statePath = EXPERIMENT_STATE, clock = () => new Date() }) {
+  assert.ok(['prepare', 'execute', 'finalize', 'recover'].includes(mode), 'Mode must be prepare, execute, finalize, or recover');
+  assert.ok(ops, 'An operation adapter is required');
+  let state = await loadState(statePath);
+  const checkpoint = async (phase, details = {}) => {
+    assert.ok(TRANSITIONS[state.phase]?.includes(phase), `Invalid experiment state transition ${state.phase} -> ${phase}`);
+    state = { ...state, phase, updatedAt: clock().toISOString(), events: [...(state.events ?? []),
+      { phase, at: clock().toISOString(), ...details }] };
+    await saveState(statePath, state);
+  };
+
+  if (mode === 'prepare') {
+    assert.equal(state, null, 'A previous experiment state exists; use recover instead of starting over');
+    const postdeploy = await ops.preflight({ token, canarySecret });
+    assert.ok(postdeploy?.result?.rejected?.length === 0, 'Postdeploy did not approve all required checks');
+    assert.ok(postdeploy?.baseline?.ok && postdeploy?.config?.ok && postdeploy?.doInventory?.ok && postdeploy?.quota?.ok,
+      'Postdeploy must approve effective config, D1 baseline, DO identity and API quota data');
+    assert.equal(postdeploy.baseline.value.databaseId, CANARY_DATABASE.id, 'Preflight baseline database identity mismatch');
+    const localBaseline = await ops.captureBaseline({ token });
+    assert.equal(localBaseline.databaseId, CANARY_DATABASE.id, 'Baseline capture targeted the wrong D1');
+    assert.equal(localBaseline.publicationCount, postdeploy.baseline.value.publicationCount,
+      'Export/preflight publication count changed within preparation');
+    assert.equal(localBaseline.publicationHash, postdeploy.baseline.value.publicationHash,
+      'Publication data changed between preflight and baseline capture');
+    const backup = await ops.backup({ baseline: localBaseline });
+    assert.ok(backup?.verified === true && backup.path && /^[a-f0-9]{64}$/i.test(backup.sha256), 'Verified D1 Canary backup is required');
+    state = { schema: 1, experimentId: randomUUID(), worker: CANARY_DATABASE.worker, databaseId: CANARY_DATABASE.id,
+      namespaceId: FDCI_CANARY_CONFIG.doNamespaceId, rollbackVersionId: FDCI_CANARY_CONFIG.rollbackVersionId,
+      startedAt: clock().toISOString(), phase: 'PREPARED', backup, baseline: localBaseline,
+      host: postdeploy.config.value.workersDev.host, preflightTimestamp: postdeploy.timestamp,
+      quotaTimestamp: postdeploy.quota.value.timestamp, events: [] };
+    await saveState(statePath, state);
+    return { status: 'AWAITING_OWNER_CONFIRMATION', phase: state.phase, worker: state.worker,
+      databaseId: state.databaseId, namespaceId: state.namespaceId, rollbackVersionId: state.rollbackVersionId,
+      backup, baseline: { publicationCount: localBaseline.publicationCount, publicationHash: localBaseline.publicationHash,
+        objectHash: localBaseline.objectHash }, budget: FDCI_CANARY_BUDGET, preflightTimestamp: postdeploy.timestamp,
+      quotaTimestamp: postdeploy.quota.value.timestamp, noWrites: true };
+  }
+
+  if (mode === 'recover') {
+    assert.ok(state, 'No persisted experiment exists to recover');
+    assert.ok(state.confirmedAt, 'Persisted state has no owner authorization; recovery is blocked');
+    if (['WINDOW_OPENING', 'WINDOW_OPEN', 'MEASURED', 'CLOSING', 'CLOSE_FAILED'].includes(state.phase)) {
+      const closed = await ops.closeCanary({ token, canarySecret, deadline: state.windowUntil, host: state.host });
+      state.closeEvidence = closed.evidence;
+      await checkpoint('DO_CLOSED', { recovery: true, close: closed.summary });
+    }
+    if (['MIGRATIONS_RUNNING', 'MIGRATIONS_DONE', 'FIXTURE_RUNNING', 'FIXTURE_DONE', 'DO_CLOSED', 'RESTORE_FAILED'].includes(state.phase)) {
+      if (!state.closeEvidence) {
+        const closed = await ops.closeCanary({ token, canarySecret, host: state.host });
+        assert.equal(closed.closed, true, 'Closed-window verification is required before recovery restore');
+        state.closeEvidence = closed.evidence;
+        await checkpoint('DO_CLOSED', { recovery: true, close: closed.summary });
+      }
+      assert.ok((state.restoreAttempts ?? 0) < 2, 'The single reconciled restoration resume has already been used');
+      state.restoreAttempts = (state.restoreAttempts ?? 0) + 1;
+      await saveState(statePath, state);
+      const receipt = await ops.restore({ token, baseline: state.baseline, closeEvidence: state.closeEvidence });
+      await checkpoint('RESTORED', { recovery: true, statements: receipt.statements });
+    }
+    if (state.phase === 'RESTORED') {
+      await ops.rollback();
+      await checkpoint('ROLLBACK_DONE', { recovery: true });
+    }
+    if (state.phase === 'ROLLBACK_DONE') {
+      const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
+      assert.equal(integrity.ok, true, 'Final recovery integrity verification failed');
+      await checkpoint('ROLLBACK_VERIFIED', { recovery: true, integrity });
+    }
+    if (state.phase === 'ROLLBACK_VERIFIED') {
+      await ops.removeTemporarySecret();
+      await checkpoint('SECRET_REMOVED', { recovery: true });
+    }
+    return { status: state.phase, experimentId: state.experimentId };
+  }
+
+  if (mode === 'finalize') {
+    phaseCheck(state, ['MEASURED']);
+    const native = panelMetrics?.measurements;
+    const panelTime = Date.parse(panelMetrics?.timestamp ?? '');
+    const measurementStart = Date.parse(state.measurements?.[0]?.checkedAt ?? '');
+    const timeMatches = Number.isFinite(panelTime) && Number.isFinite(measurementStart) &&
+      panelTime <= clock().getTime() && panelTime >= measurementStart - 60_000;
+    const valid = timeMatches && Array.isArray(native) && native.length === 2 && native.every((m, i) =>
+      m.kind === (i ? 'hot' : 'cold') && m.http === 200 && Number.isFinite(m.workerCpuMs) &&
+      m.rayId === state.measurements?.[i]?.rayId && m.versionId === state.deployment?.versionId &&
+      Number.isFinite(m.durableObjectCpuMs) && Number.isInteger(m.d1Queries) && typeof m.tracesVerified === 'boolean');
+    let result = { approved: valid, reasons: [] };
+    if (!valid) result.reasons.push('Missing timestamped per-invocation Worker/DO CPU or D1 trace evidence.');
+    else {
+      const [cold, hot] = native;
+      if (cold.workerCpuMs > 8 || hot.workerCpuMs > 5) result.reasons.push('Worker CPU exceeded the internal cold/hot objective.');
+      if (cold.durableObjectCpuMs > 100 || hot.durableObjectCpuMs > 10) result.reasons.push('Durable Object CPU exceeded the internal cold/hot objective.');
+      if (cold.d1Queries !== 6 || hot.d1Queries !== 0 || native.some(m => !m.tracesVerified))
+        result.reasons.push('D1 spans or trace completeness did not match the expected cold/hot path.');
+    }
+    if (!timeMatches) result.reasons.push('Timestamped invocation evidence does not correspond to this two-GET measurement run.');
+    try {
+      const closed = await ops.closeCanary({ token, canarySecret, deadline: state.windowUntil, host: state.host });
+      assert.equal(closed.closed, true, 'DO close and empty-storage evidence are required');
+      state.closeEvidence = closed.evidence;
+      await checkpoint('DO_CLOSED', { close: closed.summary });
+      const restored = await ops.restore({ token, baseline: state.baseline, closeEvidence: state.closeEvidence });
+      await checkpoint('RESTORED', { restoreStatements: restored.statements });
+      await ops.rollback();
+      await checkpoint('ROLLBACK_DONE');
+      const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
+      assert.equal(integrity.ok, true, 'Final rollback and baseline verification failed');
+      await checkpoint('ROLLBACK_VERIFIED', { integrity });
+      await ops.removeTemporarySecret();
+      await checkpoint('SECRET_REMOVED');
+    } catch (error) {
+      if (['DO_CLOSED', 'RESTORE_FAILED'].includes(state.phase))
+        await checkpoint('RESTORE_FAILED', { error: safeError(error) });
+      throw new Error(`Finalization stopped safely; retain the Canary and secret for recovery. ${safeError(error)}`);
+    }
+    return { status: result.approved && result.reasons.length === 0 ? 'PASS' : 'FAIL_CLOSED_AND_RESTORED',
+      experimentId: state.experimentId, measurements: native ?? null, result, finalPhase: state.phase };
+  }
+
+  phaseCheck(state, ['PREPARED']);
+  assert.equal(confirmation, EXPERIMENT_CONFIRMATION, 'Owner confirmation phrase does not match');
+  const current = await ops.preflight({ token, canarySecret });
+  quotaApproved(current, panelMetrics);
+  assert.equal(current.baseline.value.publicationHash, state.baseline.publicationHash,
+    'D1 publications changed after the owner reviewed the baseline');
+  assert.equal(current.baseline.value.objectHash, state.baseline.objectHash,
+    'D1 schema changed after the owner reviewed the baseline');
+  assert.ok(Date.parse(state.preflightTimestamp) <= Date.parse(clock().toISOString()), 'Persisted preflight time is invalid');
+  assert.equal((await ops.verifyBackup(state.backup, state.baseline)).ok, true, 'D1 backup changed after owner review');
+  state.confirmedAt = clock().toISOString();
+  await saveState(statePath, state);
+
+  let failure = null;
+  try {
+    await checkpoint('MIGRATIONS_RUNNING');
+    const migration = await ops.migrate({ token, baseline: state.baseline });
+    await checkpoint('MIGRATIONS_DONE', { statements: migration.statements });
+    await checkpoint('FIXTURE_RUNNING');
+    const fixture = await ops.loadFixture({ token, baseline: state.baseline });
+    assert.equal(fixture.count, 152, 'The synthetic fixture must contain exactly 152 records');
+    await checkpoint('FIXTURE_DONE', { fixtureCount: fixture.count });
+    const until = new Date(clock().getTime() + 240_000).toISOString();
+    state.windowUntil = until;
+    await saveState(statePath, state);
+    await checkpoint('WINDOW_OPENING', { windowUntil: until });
+    const deployment = await ops.openWindow({ until });
+    assert.equal(deployment.closed, false, 'Canary window did not open as requested');
+    state.deployment = { id: deployment.id, versionId: deployment.versionId };
+    await checkpoint('WINDOW_OPEN', { deploymentId: deployment.id, versionId: deployment.versionId });
+    const cold = await ops.measure({ kind: 'cold', host: state.host, versionId: deployment.versionId });
+    state.measurements = [cold]; await saveState(statePath, state);
+    if (cold.ok) {
+      const hot = await ops.measure({ kind: 'hot', host: state.host, versionId: deployment.versionId });
+      state.measurements.push(hot); await saveState(statePath, state);
+      assert.equal(hot.ok, true, 'Hot public-app measurement failed');
+    }
+    if (!cold.ok) throw new Error('Cold public-app measurement failed');
+    assert.equal(state.measurements.length, 2, 'Successful run must issue exactly two measurement GETs');
+    await checkpoint('MEASURED', { rayIds: state.measurements.map(item => item.rayId) });
+    return { status: 'AWAITING_PANEL_METRICS', experimentId: state.experimentId,
+      measurements: state.measurements, windowUntil: state.windowUntil };
+  } catch (error) { failure = error; }
+
+  if (['MIGRATIONS_RUNNING', 'MIGRATIONS_DONE', 'FIXTURE_RUNNING', 'FIXTURE_DONE'].includes(state.phase)) {
+    try {
+      const closed = await ops.closeCanary({ token, canarySecret, host: state.host });
+      assert.equal(closed.closed, true, 'Closed-window verification is required before restoration');
+      state.closeEvidence = closed.evidence;
+      await checkpoint('DO_CLOSED', { close: closed.summary });
+    } catch (error) {
+      await checkpoint('CLOSE_FAILED', { error: safeError(error) });
+      throw new Error(`Could not verify the closed DO before restore; keep the Canary and secret. ${safeError(error)}`);
+    }
+  }
+
+  if (['WINDOW_OPENING', 'WINDOW_OPEN', 'MEASURED', 'CLOSING'].includes(state.phase)) {
+    try {
+      await checkpoint('CLOSING', { reason: failure ? safeError(failure) : 'measurement-complete' });
+      const close = await ops.closeCanary({ token, canarySecret, deadline: state.windowUntil, host: state.host });
+      assert.equal(close.closed, true, 'DO closure and empty-storage evidence are required');
+      state.closeEvidence = close.evidence; await checkpoint('DO_CLOSED', { close: close.summary });
+    } catch (error) {
+      await checkpoint('CLOSE_FAILED', { error: safeError(error) });
+      throw new Error(`Canary closure failed; keep the secret and candidate available for recovery. ${safeError(error)}`);
+    }
+  }
+  if (['MIGRATIONS_RUNNING', 'MIGRATIONS_DONE', 'FIXTURE_RUNNING', 'FIXTURE_DONE', 'DO_CLOSED', 'RESTORE_FAILED'].includes(state.phase)) {
+    try {
+      assert.ok((state.restoreAttempts ?? 0) < 2, 'The single reconciled restoration resume has already been used');
+      state.restoreAttempts = (state.restoreAttempts ?? 0) + 1;
+      await saveState(statePath, state);
+      const restore = await ops.restore({ token, baseline: state.baseline, closeEvidence: state.closeEvidence });
+      await checkpoint('RESTORED', { restoreStatements: restore.statements });
+    } catch (error) {
+      await checkpoint('RESTORE_FAILED', { error: safeError(error) });
+      throw new Error(`D1 restoration failed; do not rollback or delete the temporary secret. Run recover after read-only reconciliation. ${safeError(error)}`);
+    }
+  }
+  if (state.phase === 'RESTORED') {
+    await ops.rollback();
+      await checkpoint('ROLLBACK_DONE');
+      const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
+    assert.equal(integrity.ok, true, 'Final rollback and baseline verification failed');
+      await checkpoint('ROLLBACK_VERIFIED', { integrity });
+    await ops.removeTemporarySecret();
+      await checkpoint('SECRET_REMOVED');
+  }
+  if (failure) throw new Error(`Experiment ended safely after restoration and rollback: ${safeError(failure)}`);
+  return { status: state.phase, experimentId: state.experimentId, measurements: state.measurements,
+    restore: state.events.findLast(event => event.phase === 'RESTORED') };
+}
+
+export async function runFdciCanaryExperiment(options) {
+  const lockPath = `${options.statePath ?? EXPERIMENT_STATE}.lock`;
+  await mkdir(dirname(lockPath), { recursive: true });
+  let lock;
+  try { lock = await open(lockPath, 'wx', 0o600); }
+  catch { throw new Error('Another experiment process may be active, or a prior lock needs manual inspection.'); }
+  try {
+    await lock.writeFile(JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+    return await runExperimentLocked(options);
+  } finally {
+    await lock.close();
+    await unlink(lockPath).catch(() => {});
+  }
+}
+
+async function expectedMigrationObjects() {
+  const { Miniflare } = require('../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare');
+  const mf = new Miniflare({ modules: true, script: 'export default {fetch(){return new Response("local")}}',
+    d1Databases: ['DB'], d1Persist: false });
+  try {
+    const db = await mf.getD1Database('DB');
+    const schema = splitSql(await readFile('lib/fixtures/juntas-production-schema-20261121.sql', 'utf8'));
+    for (const statement of [...schema, ...canaryMigrationStatements()]) {
+      const result = await db.prepare(statement).run(); assert.equal(result.success, true);
+    }
+    return (await db.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name IN ('fdci_import_checkpoint','public_snapshot_revision','public_snapshot_pub_insert','public_snapshot_pub_update','public_snapshot_pub_delete','public_snapshot_sync_insert','public_snapshot_sync_update','public_snapshot_sync_delete') ORDER BY type,name").all()).results;
+  } finally { await mf.dispose(); }
+}
+
+function wrangler(args, input = undefined) {
+  const cli = join(ROOT, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+  try { return execFileSync(process.execPath, [cli, ...args], { cwd: ROOT, input, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 }); }
+  catch { throw new Error(`Wrangler operation failed safely: ${args[0]} ${args[1] ?? ''}`); }
+}
+
+function createWranglerDatabase() {
+  const execute = sql => {
+    const output = wrangler(['d1', 'execute', CANARY_DATABASE.name, '--remote', '--json', '--config', CONFIG_PATH, '--command', sql]);
+    let body;
+    try { body = JSON.parse(output); } catch { throw new Error('Wrangler D1 JSON response is ambiguous; inspect logs before continuing.'); }
+    const item = Array.isArray(body) ? body.at(-1) : body;
+    if (item?.success !== true || !Array.isArray(item.results) || !item.meta)
+      throw new Error('Wrangler D1 did not confirm statement success; inspect D1 before continuing.');
+    return item;
+  };
+  return Object.freeze({ prepare(sql) { return Object.freeze({ first: async () => execute(sql).results[0] ?? null,
+    all: async () => execute(sql), run: async () => execute(sql) }); } });
+}
+
+export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-preflight-evidence'),
+  experimentDir = resolve('.wrangler/fdci-canary-experiment'), token, canarySecret, fetchImpl = globalThis.fetch,
+  panelMetrics }) {
+  const cfg = JSON.parse(require('node:fs').readFileSync(join(ROOT, CONFIG_PATH), 'utf8'));
+  const baseline = async () => {
+    const db = createWranglerDatabase();
+    return captureCanaryBaseline({ config: cfg, database: db, expectedMigrationObjects: await expectedMigrationObjects() });
+  };
+  const postdeploy = async () => runFdciPreflight({ phase: 'postdeploy', token, canarySecret, fetchImpl, evidenceDir });
+  const doInspector = () => createCanaryDoInspector({ token, canarySecret, evidenceDir: join(experimentDir, 'do'), fetchImpl });
+  const closeCanary = async ({ deadline, host }) => {
+    if (!deadline) {
+      const report = await createFdciCanaryConfigInspector({ token, fetchImpl,
+        evidenceDir: join(evidenceDir, 'config') }).inspect();
+      const active = report.activeDeployment.versions;
+      assert.ok(active.every(item => item.settings.fdciFlags.PUBLIC_SNAPSHOT_CANARY_ENABLED === 'false' ||
+        item.settings.fdciFlags.PUBLIC_SNAPSHOT_CANARY_ENABLED === 'absent-in-verified-historical-code'),
+      'Closed-window evidence is required before a pre-window restore');
+      const evidence = await doInspector().inspect();
+      return { closed: true, evidence, summary: { status: 'PREVIOUSLY_CLOSED', inspector: evidence.file ?? null } };
+    }
+    assert.ok(typeof host === 'string' && host.endsWith(HOST_SUFFIX), 'Fixed Canary host evidence is required');
+    const closeUrl = `https://${host}/__fdci_public_snapshot_canary_close`;
+    const post = () => fetchImpl(closeUrl, { method: 'POST', redirect: 'manual', headers: { 'X-DT-Canary-Secret': canarySecret } });
+    const first = await post();
+    if (first.status === 202) {
+      const until = Date.parse(deadline);
+      if (!Number.isFinite(until)) throw new Error('Persisted Canary expiry is invalid; do not assume closed.');
+      const wait = Math.max(0, until - Date.now() + 250);
+      await new Promise(resolveWait => setTimeout(resolveWait, wait));
+    } else if (first.status !== 200) throw new Error(`Canary close returned unexpected HTTP ${first.status}`);
+    let response = first;
+    if (first.status === 202) response = await post();
+    if (response.status !== 200 || (await response.json()).closed !== true) throw new Error('Canary close did not confirm successful cleanup.');
+    const evidence = await doInspector().inspect();
+    return { closed: true, evidence, summary: { status: response.status, inspector: evidence.file ?? null } };
+  };
+  return {
+    preflight: postdeploy,
+    backup: async ({ baseline: snapshot }) => {
+      const path = join(experimentDir, `before-${new Date().toISOString().replaceAll(':','-')}.sql`);
+      await mkdir(experimentDir, { recursive: true });
+      wrangler(['d1', 'export', CANARY_DATABASE.name, '--remote', '--config', CONFIG_PATH, '--output', path]);
+      const content = await readFile(path);
+      const verified = verifyDump(content, snapshot);
+      return { path, bytes: content.length, sha256: sha256(content), verified: true, baseline: verified };
+    },
+    verifyBackup: async (backup, snapshot) => {
+      const content = await readFile(backup.path);
+      if (sha256(content) !== backup.sha256) return { ok: false };
+      try { return { ok: true, ...verifyDump(content, snapshot) }; } catch { return { ok: false }; }
+    },
+    captureBaseline: baseline,
+    migrate: async ({ baseline: snapshot }) => runCanarySql({ config: cfg, database: createWranglerDatabase(), phase: 'migrations', baseline: snapshot }),
+    loadFixture: async ({ baseline: snapshot }) => {
+      const result = await runCanarySql({ config: cfg, database: createWranglerDatabase(), phase: 'fixture', baseline: snapshot });
+      return { ...result, count: 152 };
+    },
+    openWindow: async ({ until }) => {
+      const vars = ['PUBLIC_SNAPSHOT_ENABLED:true', 'PUBLIC_SNAPSHOT_CANARY_ENABLED:true',
+        `PUBLIC_SNAPSHOT_CANARY_UNTIL:${until}`, 'PUBLIC_SNAPSHOT_CANARY_MAX_GETS:2',
+        `JUNTAS_CANARY_DATABASE_ID:${CANARY_DATABASE.id}`, 'FDCI_AUTOMATION_ENABLED:false',
+        'FDCI_EXTERNAL_ENABLED:false', 'LEGACY_SYNC_PAUSED:true', 'PUSH_DISPATCH_MODE:disabled'];
+      const args = ['deploy', '--config', CONFIG_PATH, '--keep-vars'];
+      for (const value of vars) args.push('--var', value);
+      args.push('--message', 'Supervised isolated FDCI Canary experiment');
+      const output = wrangler(args);
+      const versionId = output.match(/Version ID:\s*([a-f0-9-]+)/i)?.[1];
+      if (!versionId) throw new Error('Canary window deployment returned no version ID.');
+      return { id: versionId, versionId, closed: false };
+    },
+    measure: async ({ kind, host, versionId }) => {
+      assert.ok(typeof host === 'string' && host.endsWith(HOST_SUFFIX), 'Fixed Canary host is required');
+      const response = await fetchImpl(`https://${host}/api/public-app`, { method: 'GET', redirect: 'manual',
+        headers: { 'X-DT-Canary-Secret': canarySecret } });
+      const body = await response.text();
+      let json = null; try { json = JSON.parse(body); } catch { /* The experiment fails closed below. */ }
+      return { kind, ok: response.status === 200 && json?.publications?.length === 400 &&
+        json.publications.filter(item => item.source === 'Capacitación Docente').length === 152 &&
+        json.publications.filter(item => item.normalized_status === 'UPCOMING').length === 76 &&
+        json.publications.filter(item => item.normalized_status === 'ACTIVE').length === 76,
+        status: response.status,
+        rayId: response.headers.get('cf-ray'), versionId: versionId ?? response.headers.get('x-worker-version-id'),
+        bytes: Buffer.byteLength(body), bodyHash: sha256(body), publicationCount: json?.publications?.length ?? null,
+        fdciCount: json?.publications?.filter(item => item.source === 'Capacitación Docente').length ?? null,
+        upcomingCount: json?.publications?.filter(item => item.normalized_status === 'UPCOMING').length ?? null,
+        activeCount: json?.publications?.filter(item => item.normalized_status === 'ACTIVE').length ?? null,
+        checkedAt: new Date().toISOString() };
+    },
+    closeCanary,
+    restore: async ({ baseline: snapshot, closeEvidence }) => runCanarySql({ config: cfg, database: createWranglerDatabase(), phase: 'restore', baseline: snapshot,
+      closeCanary: async () => {
+        assert.ok(closeEvidence, 'Previously verified DO closure evidence is required');
+        return { status: 200, json: async () => ({ closed: true }), storageEvidence: closeEvidence };
+      } }),
+    rollback: async () => {
+      const active = await createFdciCanaryConfigInspector({ token, fetchImpl,
+        evidenceDir: join(evidenceDir, 'config') }).inspect();
+      if (active.activeDeployment.versions.length === 1 &&
+          active.activeDeployment.versions[0].versionId === FDCI_CANARY_CONFIG.rollbackVersionId &&
+          active.activeDeployment.versions[0].percentage === 100) return { alreadyActive: true };
+      wrangler(['versions', 'deploy', `${FDCI_CANARY_CONFIG.rollbackVersionId}@100`, '--name', FDCI_CANARY_CONFIG.worker,
+        '--config', CONFIG_PATH, '--yes', '--message', 'Restore authorized closed FDCI Canary rollback']);
+      return { deployed: true };
+    },
+    removeTemporarySecret: async () => {
+      const listed = wrangler(['secret', 'list', '--format', 'json', '--name', FDCI_CANARY_CONFIG.worker,
+        '--config', CONFIG_PATH]);
+      let secrets;
+      try { secrets = JSON.parse(listed); }
+      catch { throw new Error('Canary secret inventory is ambiguous; refusing to repeat or assume deletion.'); }
+      assert.ok(Array.isArray(secrets) && secrets.every(secret => typeof secret?.name === 'string'),
+        'Canary secret inventory is incomplete; refusing cleanup');
+      if (!secrets.some(secret => secret.name === 'PUBLIC_SNAPSHOT_CANARY_SECRET')) return { alreadyAbsent: true };
+      wrangler(['secret', 'delete', 'PUBLIC_SNAPSHOT_CANARY_SECRET', '--name', FDCI_CANARY_CONFIG.worker,
+        '--config', CONFIG_PATH, '--yes']);
+      return { removed: true };
+    },
+    verifyFinal: async ({ token: apiToken, baseline: snapshot }) => {
+      const report = await runFdciPreflight({ phase: 'predeploy', token: apiToken, fetchImpl, evidenceDir });
+      const current = await baseline();
+      return { ok: report.result.rejected.length === 0 && current.publicationHash === snapshot.publicationHash &&
+        current.objectHash === snapshot.objectHash, report: report.reportFile };
+    },
+  };
+}
+
+export function parseExperimentInput(raw) {
+  try { return JSON.parse(String(raw).replace(/^\uFEFF/, '')); }
+  catch { throw new Error('Invalid experiment input.'); }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  try {
+    const input = parseExperimentInput(await new Promise((resolveInput, reject) => {
+      const chunks = []; process.stdin.on('data', chunk => chunks.push(chunk));
+      process.stdin.on('end', () => resolveInput(Buffer.concat(chunks).toString('utf8')));
+      process.stdin.on('error', reject);
+    }));
+    const ops = createCanaryOperations({ token: input.token, canarySecret: input.canarySecret, panelMetrics: input.panelMetrics });
+    const result = await runFdciCanaryExperiment({ ...input, ops });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  } catch (error) {
+    process.stderr.write(`FDCI Canary experiment stopped safely: ${safeError(error)}\n`);
+    process.exitCode = 2;
+  }
+}

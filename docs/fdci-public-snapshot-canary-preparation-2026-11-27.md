@@ -218,23 +218,92 @@ Presupuesto del ciclo completo (estimación, no consumo real ni saldo restante):
 
 | Recurso | Presupuesto previsto | Notas |
 | --- | ---: | --- |
-| Llamadas API D1 | 79 estimadas | Incluye 6 lecturas de preflight (3 por fase); 20 sentencias, 20 identidades previas, 26 consultas de control y 6 lecturas frías. Export y DDL no cuantificados; no es máximo contractual. |
-| Filas D1 leídas | ≈3.897 | Incluye dos baselines con 248 publicaciones cada uno como supuesto; variable con el catálogo efectivo. Conciliar con cada `meta.rows_read`. |
-| Filas D1 escritas | ≈1.826 + DDL | Incluye inserción/eliminación de 152 publicaciones, disparadores e índices; DDL puede añadir consumo. Conciliar con cada `meta.rows_written`. |
+| Llamadas API D1 | 127 estimadas | 61 antes de restaurar + reserva independiente de 66: un pase completo de 33 consultas y una reanudación reconciliada de hasta otras 33. |
+| Filas D1 leídas | ≈8.888 previstas | 3.888 antes de restaurar + 5.000 de reserva (2.500 por pase de restauración). El ensayo local devolvió 1.130 filas por pase; no equivale a `meta.rows_read`. |
+| Filas D1 escritas | ≈2.892 lógicas + DDL | 1.674 antes de restaurar + reserva conservadora de 1.218: 152 borrados, 152 incrementos de revisión por trigger, hasta 912 cambios de índices del fixture local y dos filas de tablas eliminadas. Conciliar con `meta.rows_written`. |
+| DDL | Hasta 18 sentencias en el ciclo | Diez sentencias de migración (incluyen ocho objetos nuevos) y hasta ocho `DROP` en restauración. Sus efectos internos se cuentan aparte; no se convierten a filas sin metadata D1 real. |
 | Export D1 | 1 | El respaldo queda local y fuera de Git. Lecturas facturables del export no cuantificadas. |
-| Solicitudes Worker | Tope 25 | Incluye validaciones, exactamente dos GET de medición, los dos POST de cierre, comprobación posterior y contingencias. |
-| Solicitudes DO | Tope 25 | Incluye las dos lecturas, las fases de cierre y contingencias. |
-| Almacenamiento DO | Contado aparte | Cada GET hace transacción de contador: dos lecturas y una escritura; el camino frío carga manifiesto/chunk y guarda manifiesto/chunk. El cierre bloquea, elimina alarma y ejecuta `deleteAll()`. Confirmar el consumo SQLite DO con métricas. |
+| Solicitudes Worker | Tope 26 | 21 de operación y hasta cinco reservadas para cierre/contingencias; incluye exactamente dos GET de medición y dos POST de cierre. |
+| Solicitudes DO | Tope 25 | Hasta 20 de operación y cinco reservadas para cierre/contingencias; el recorrido previsto usa dos GET y dos POST de cierre. |
+| Almacenamiento DO | Contado aparte | Con 1.158.929 bytes de snapshot local: 18 chunks, manifiesto y contador; hasta 21 claves retiradas por `deleteAll()`. El modelo cuenta 5 lecturas, 23 puts, cinco transacciones, un `deleteAlarm()` y un `deleteAll()`; no son filas facturables medidas por Cloudflare. |
 | Observabilidad | Hasta 25 invocaciones Worker + 25 DO | Muestreo 100 % solo durante Canary; requiere CPU y trazas verificables para los dos GET. |
-| Reserva para restauración | Dentro de los topes anteriores | Separar del presupuesto de ensayo y no consumirla en reintentos. Si el margen disponible no alcanza, no comenzar. |
+| Reserva para restauración | Separada, no se consume en medición | 66 consultas API D1, 5.000 filas leídas, 1.218 filas lógicas escritas + 8 DDL, cinco solicitudes Worker y cinco DO. Cubre un fallo y una reanudación tras reconciliar el estado; no habilita reintentos automáticos. |
 
-El cálculo de 79 llamadas es estimativo: las 20 sentencias abarcan migraciones,
-fixture y limpieza; las identidades y validaciones son llamadas API separadas.
-Los baselines añadidos por el preflight consultan toda la tabla histórica de
-publicaciones en dos fases; el tamaño real puede cambiar la cuenta de filas. El propietario confirmó visualmente el
-plan Workers Free y zona Free el 28/11/2026, sin método de pago. Sigue pendiente
-consultar consumo y margen operativo antes del ensayo. La cuota restante no se
-deduce del plan contratado ni de los agregados de uso.
+El recorrido local anterior midió 33 llamadas API D1 y 1.130 filas devueltas
+para una restauración completa, con un `DELETE` confirmado y ocho `DROP`; la
+implementación actual cierra el DO primero y permite reanudar solo tras validar
+el estado parcial. Se conserva el límite presupuestario de 33 consultas por
+pase, aunque el camino normal actualizado puede usar menos. La reserva de 2.500 filas
+por pase cubre margen sobre esos resultados y lecturas internas no visibles en
+SQLite local. La reserva de 1.218 escrituras considera los seis índices del
+fixture local y el trigger; el baseline remoto aprobado tiene un esquema distinto,
+por eso cada `meta.rows_read`/`rows_written` real prevalece y una cifra mayor
+detiene la secuencia para recalcular. D1 contabiliza filas leídas por escaneo y
+filas adicionales por índices; el ejecutor debe guardar la metadata por sentencia.
+
+La prueba local comprobó recuperación tras confirmar el `DELETE` y un `DROP`,
+fallar el siguiente, reconciliar el estado y reanudar sin borrar historia ni
+repetir operaciones ya verificadas. Una respuesta ambigua requiere inspección
+de las evidencias SQL y lecturas actuales antes de volver a invocar restore.
+
+## Dictamen y secuencia al recibir autorización
+
+El Postdeploy aprobado `2026-11-29T02:42:07.714Z` verificó configuración,
+baseline de 248 publicaciones e identidad/inventario DO, sin rechazos. El ID de
+`public-app-v1` corresponde al namespace Canary y el objeto informó
+`hasStoredData:false`. La evidencia de cuota es de `02:42:03.593Z`; a las
+`03:26Z` tiene unos 44 minutos, por lo que ya no habilita comenzar. El
+propietario confirmó manualmente 1 ms CPU/129 ms wall del diagnóstico, 0 B en
+el DO Canary, 2,26 MB de almacenamiento DO total, cero solicitudes/GB-s/filas
+SQLite y 0,00/0,50 GB de observabilidad con siete días de retención. El dato de
+1 ms es solo la ruta diagnóstica, no la respuesta pública.
+
+El reporte de cuota de las 02:42 observó 229 solicitudes Worker, 703 filas D1
+leídas y cero escritas. Tras el presupuesto actualizado y el colchón de 20 %,
+el margen calculado en esa instantánea es 79.745 solicitudes Worker, al menos
+3.990.409 filas D1 leídas y 77.108 filas D1 escritas; para DO, la confirmación
+manual de cero solicitudes y el plan 20+5 dejan 79.975 solicitudes tras el
+colchón de 20 %. No se extrapola ese saldo a la hora actual. La observabilidad
+actual tendrá que volver a comprobarse inmediatamente antes de ejecutar.
+
+Secuencia única autorizada para un futuro ensayo:
+
+1. Repetir el preflight de solo lectura; exigir candidato Canary activo al 100 %,
+   rollback disponible, flags/ventana cerrados, destino D1/DO fijos, sin
+   actividad concurrente y margen fresco suficiente para el presupuesto completo.
+2. Verificar una copia/exportación D1 Canary fuera de Git, checksum, baseline
+   exacto de publicaciones/esquema y ausencia de fixtures/migraciones. El reporte
+   local existente no incluye un `before.sql`; producirlo antes de la primera
+   escritura si no aparece un respaldo íntegro vigente.
+3. Ejecutar `0032` y `0101` exclusivamente mediante `runCanarySql()` y guardar
+   cada respuesta/meta. Confirmar 10 sentencias, ocho objetos nuevos y baseline
+   intacto. Cualquier estado parcial detiene la medición.
+4. Insertar el único fixture de 152 filas; confirmar 76 próximas/76 abiertas,
+   400 publicaciones totales, revisión 152 e historia intacta.
+5. Mantener todos los demás flags apagados; abrir solo la ventana Canary por
+   hasta 300 s. Enviar exactamente dos GET sin parámetros: frío y caliente antes
+   del TTL. No reintentar. Capturar HTTP, Ray ID, versión, CPU nativa de Worker
+   y DO, spans D1 y trazas.
+6. Ante error, cuota/métrica faltante o umbral fallido, no emitir el segundo GET
+   si aún no ocurrió; iniciar el cierre. Primer POST antes del vencimiento debe
+   bloquear con 202; conservar la ventana original hasta vencimiento; después
+   segundo POST debe dar 200/`closed:true`. Verificar ID DO y storage vacío con
+   evidencia paginada.
+7. Restaurar con `runCanarySql({phase:'restore'})`. En fallo, detenerse, cotejar
+   las respuestas SQL y el estado real contra baseline, fixtures y definiciones
+   exactas; luego permitir una única reanudación que salta únicamente sentencias
+   cuya finalización se verifica. No hacer retry automático.
+8. Confirmar cero fixture, 248 publicaciones/hashes históricos coincidentes,
+   esquema/triggers idénticos al baseline, cero objetos Canary y DO vacío.
+9. Hacer rollback del Worker al SHA autorizado, retirar el secreto temporal y
+   verificar versión/configuración efectiva cerrada, sin Cron ni ventana.
+
+**Dictamen actual: NO APTO para iniciar ahora.** Los márgenes de las 02:42 eran
+suficientes para este volumen, pero exceden la ventana de frescura operativa de
+cinco minutos. Además, no existe en el worktree el respaldo `before.sql`; deberá
+capturarse y verificarse fuera de Git tras autorización, antes de la primera
+escritura. Repetir preflight/validación manual fresca bajo una autorización
+específica del ensayo. No se hizo ninguna escritura remota.
 
 ## Ejecutor consolidado de preflight (solo lectura)
 
@@ -283,7 +352,7 @@ solicitudes/duración facturable/almacenamiento DO y Observability. Comparar
 Invocation Logs para CPU nativa por Worker, Metrics para DO/SQLite y Billable
 Usage para logs/trazas; los agregados disponibles no verifican esas métricas ni
 la frescura completa. Mantener sin consumir la reserva mínima independiente de
-restauración (18 llamadas D1, cinco Workers y cinco DO dentro de los topes
+restauración (66 llamadas D1, cinco Workers y cinco DO dentro de los topes
 totales), exactamente dos GET de medición, y detenerse si el margen de cualquier
 recurso no cubre operación + restauración + colchón. Los presupuestos no son
 cuotas observadas ni garantías de saldo gratuito.

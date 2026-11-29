@@ -13,10 +13,11 @@ const {build}=require('../node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild
 const {Miniflare}=require('../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare');
 const config=JSON.parse(readFileSync('wrangler.1.2-public-snapshot-canary.jsonc','utf8'));
 const identity={database_name:'docentetuc-sources-canary-1-2',database_id:'0979f2c2-0e96-4b5c-811b-adcccc2dbd6d'};
-const fakeDoEvidence=async evidenceDir=>{
+const fakeDoEvidence=async (evidenceDir,{validIdentity=false}={})=>{
   const objectId='a'.repeat(64);
   const identity={kind:'fdci-canary-do-identity-v1',worker:'docentetuc-web-juntas-canary-1-2',namespaceId:CANARY_DO_TARGET.namespaceId,
-    bindingName:'PUBLIC_SNAPSHOT',logicalName:'public-app-v1',objectId,runtimeName:'wrong-runtime-name',nameMatches:false,
+    bindingName:'PUBLIC_SNAPSHOT',logicalName:'public-app-v1',objectId,
+    runtimeName:validIdentity?'public-app-v1':'wrong-runtime-name',nameMatches:validIdentity,
     derivedBy:'env.PUBLIC_SNAPSHOT.idFromName',database:{name:'docentetuc-sources-canary-1-2',id:'0979f2c2-0e96-4b5c-811b-adcccc2dbd6d',verified:true},
     effects:{doGet:false,doFetch:false,rpc:false,d1Writes:0,doStorageWrites:0}};
   const list={success:true,errors:[],result:[{id:objectId,hasStoredData:false}],result_info:{count:1,total_count:1,cursor:null}};
@@ -97,9 +98,12 @@ test('fixed Canary config, trigger-aware SQL splitting, actual D1 identity and f
       restoreAttempts.push(sql);return statement.run();
     }}}};
     let closeCalls=0;
-    await assert.rejects(runCanarySql({config,database:trackedDatabase,phase:'restore',baseline,closeCanary:async()=>{closeCalls++;}}),/SQL differs from local Miniflare/);
+    await assert.rejects(runCanarySql({config,database:trackedDatabase,phase:'restore',baseline,closeCanary:async()=>{
+      closeCalls++;
+      return {status:200,json:async()=>({closed:true}),storageEvidence:await fakeDoEvidence(join(persist,'schema-mismatch-evidence'),{validIdentity:true})};
+    }}),/SQL differs from local Miniflare/);
     assert.deepEqual(restoreAttempts,[]);
-    assert.equal(closeCalls,0);
+    assert.equal(closeCalls,1);
     await run(`DROP TRIGGER ${expectedTrigger.name}`);
     await run(expectedTrigger.sql);
     const unverifiedRestoreSql=[];
@@ -124,5 +128,41 @@ test('fixed Canary config, trigger-aware SQL splitting, actual D1 identity and f
     }}),/public-app-v1/);
     assert.deepEqual(blockedRestoreSql,[]);
     assert.equal((await db.prepare("SELECT count(*) AS n FROM publications WHERE id LIKE 'fdci:canary:snapshot:20261127:%'").first()).n,152);
+
+    const restoreObjectId='b'.repeat(64);
+    const restoreIdentity={kind:'fdci-canary-do-identity-v1',worker:'docentetuc-web-juntas-canary-1-2',namespaceId:CANARY_DO_TARGET.namespaceId,
+      bindingName:'PUBLIC_SNAPSHOT',logicalName:'public-app-v1',objectId:restoreObjectId,runtimeName:'public-app-v1',nameMatches:true,
+      derivedBy:'env.PUBLIC_SNAPSHOT.idFromName',database:{name:'docentetuc-sources-canary-1-2',id:identity.database_id,verified:true},
+      effects:{doGet:false,doFetch:false,rpc:false,d1Writes:0,doStorageWrites:0}};
+    const restoreEvidence=await createCanaryDoInspector({token:'synthetic-api',canarySecret:'synthetic-secret',evidenceDir:join(persist,'restore-resume-evidence'),
+      fetchImpl:async url=>new Response(JSON.stringify(new URL(url).pathname===CANARY_DO_TARGET.identityPath?restoreIdentity:
+        {success:true,errors:null,result:[{id:restoreObjectId,hasStoredData:false}],result_info:{count:1,cursor:''}}))}).inspect();
+    const partialFixture=(await db.prepare("SELECT * FROM publications WHERE id LIKE 'fdci:canary:snapshot:20261127:%' LIMIT 1").all()).results[0];
+    await db.prepare('DELETE FROM publications WHERE id=?').bind(partialFixture.id).run();
+    let partialCloseCalls=0,partialRestoreRuns=0;
+    const partialRestoreDb={prepare(sql){const statement=db.prepare(sql);return {first:()=>statement.first(),all:()=>statement.all(),run:async()=>{
+      partialRestoreRuns++;return statement.run();
+    }}}};
+    await assert.rejects(runCanarySql({config,database:partialRestoreDb,phase:'restore',baseline,
+      closeCanary:async()=>{partialCloseCalls++;return{status:200,json:async()=>({closed:true}),storageEvidence:restoreEvidence};}}),/partially present/);
+    assert.equal(partialCloseCalls,1);assert.equal(partialRestoreRuns,0);
+    const partialColumns=Object.keys(partialFixture);
+    await db.prepare(`INSERT INTO publications (${partialColumns.map(name=>`\"${name}\"`).join(',')}) VALUES (${partialColumns.map(()=>'?').join(',')})`)
+      .bind(...Object.values(partialFixture)).run();
+    let failOnce=true;
+    const interruptedRestoreDb={prepare(sql){const statement=db.prepare(sql);return {first:()=>statement.first(),all:()=>statement.all(),run:async()=>{
+      if(failOnce&&sql==='DROP TRIGGER public_snapshot_pub_update'){failOnce=false;return{success:false,error:'synthetic one-time restore failure'};}
+      return statement.run();
+    }}}};
+    await assert.rejects(runCanarySql({config,database:interruptedRestoreDb,phase:'restore',baseline,
+      closeCanary:async()=>({status:200,json:async()=>({closed:true}),storageEvidence:restoreEvidence})}),
+      error=>error.completed.length===2&&/ambiguous/.test(error.message));
+    assert.equal((await db.prepare("SELECT count(*) AS n FROM publications WHERE id LIKE 'fdci:canary:snapshot:20261127:%'").first()).n,0);
+    assert.equal((await db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name='public_snapshot_pub_insert'").first()).n,0);
+    const resumed=await runCanarySql({config,database:db,phase:'restore',baseline,
+      closeCanary:async()=>({status:200,json:async()=>({closed:true}),storageEvidence:restoreEvidence})});
+    assert.equal(resumed.statements,7);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM publications').first()).n,baseline.publicationCount);
+    assert.equal((await db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name IN ('fdci_import_checkpoint','public_snapshot_revision','public_snapshot_pub_insert','public_snapshot_pub_update','public_snapshot_pub_delete','public_snapshot_sync_insert','public_snapshot_sync_update','public_snapshot_sync_delete')").first()).n,0);
   }finally{await mf.dispose();rmSync(persist,{recursive:true,force:true});}
 });

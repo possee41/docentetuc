@@ -100,6 +100,11 @@ test('distinguishes sufficient quota margin, inadequate headroom and restoration
   const reserveShort=evaluateFdciQuota({observed:{...observed,restorationD1RowsRead:4_100_000},freshness:'verified',now:instant});
   assert.equal(reserveShort.metrics.d1RowsRead.status,'NO_APTO');
   assert.equal(L.workers.cpuMsPerInvocation,10);assert.equal(B.estimatedTotal.publicMeasurementGets,2);
+  assert.equal(B.estimatedTotal.d1ApiCalls,B.workBeforeRestoration.d1ApiCallsEstimated+B.restorationReserve.d1ApiCallsMinimum);
+  assert.equal(B.estimatedTotal.d1RowsRead,B.workBeforeRestoration.d1RowsReadEstimated+B.restorationReserve.d1RowsRead);
+  assert.equal(B.estimatedTotal.d1RowsWritten,B.workBeforeRestoration.d1RowsWrittenEstimated+B.restorationReserve.d1RowsWritten);
+  assert.equal(B.restorationReserve.d1ApiCallsMinimum,66);
+  assert.equal(B.restorationReserve.d1DdlOperations,8);
 });
 
 test('fails closed if evidence cannot be written',async()=>{

@@ -117,6 +117,36 @@ async function assertFixture(database, baseline, statements) {
   await assertMigrationInventory(database, baseline, statements);
 }
 
+async function inspectRestoreState(database, baseline) {
+  const rows = await assertBaselineData(database, baseline);
+  const fixture = rows.filter(row => String(row.id).startsWith(FIXTURE_PREFIX));
+  const expectedIds = new Set(Array.from({ length: 152 }, (_, index) => `${FIXTURE_PREFIX}${String(index + 1).padStart(3, '0')}`));
+  assert.ok(fixture.length === 0 || fixture.length === expectedIds.size,
+    'Canary fixture is partially present; restoration requires manual reconciliation');
+  assert.ok(fixture.every(row => expectedIds.has(row.id) && row.source === 'Capacitación Docente' &&
+    row.content_hash === FIXTURE_HASH), 'Unexpected row under Canary fixture prefix');
+
+  const objects = await inventory(database);
+  const baselineNames = new Set(baseline.objects.map(object => object.name));
+  assert.deepEqual(objects.filter(object => baselineNames.has(object.name)), baseline.objects,
+    'Baseline schema changed');
+  const expected = baseline.migrationObjects.filter(object => !baselineNames.has(object.name));
+  const expectedByName = new Map(expected.map(object => [object.name, object]));
+  const added = objects.filter(object => !baselineNames.has(object.name));
+  assert.ok(added.every(object => expectedByName.has(object.name)),
+    'Unexpected schema object appeared during restoration');
+  for (const object of added)
+    assert.deepEqual(object, expectedByName.get(object.name),
+      `Canary schema object SQL differs from local Miniflare definition: ${object.name}`);
+  const addedNames = new Set(added.map(object => object.name));
+  if ([...addedNames].some(name => name.startsWith('public_snapshot_') && name !== 'public_snapshot_revision'))
+    assert.ok(addedNames.has('public_snapshot_revision'),
+      'Snapshot trigger remains without its revision table');
+  if (!addedNames.has('fdci_import_checkpoint'))
+    assert.equal(added.length, 0, 'Checkpoint table is absent while Canary schema objects remain');
+  return { fixtureCount: fixture.length, added };
+}
+
 function assertSuccessful(result, statement) {
   assert.equal(result?.success, true, `D1 did not confirm SQL success: ${statement}`);
 }
@@ -129,7 +159,7 @@ export async function runCanarySql({ config, database, phase, baseline, closeCan
   assert.equal(baseline?.databaseName, CANARY_DATABASE.name, 'A verified baseline is required');
   assert.equal(baseline?.databaseId, CANARY_DATABASE.id, 'Baseline database identity mismatch');
   const migrations = await migrationStatements();
-  const statements = phase === 'migrations' ? migrations : phase === 'fixture'
+  let statements = phase === 'migrations' ? migrations : phase === 'fixture'
     ? splitSql(readFileSync('scripts/public-snapshot-canary-fixture.sql', 'utf8')) : RESTORE;
 
   if (phase === 'migrations') {
@@ -143,14 +173,19 @@ export async function runCanarySql({ config, database, phase, baseline, closeCan
       'Fixture rows already exist; refusing to duplicate');
   } else {
     assert.equal(typeof closeCanary, 'function', 'Verified Durable Object closure is required before restoration');
-    await assertFixture(database, baseline, migrations);
     const closed = await closeCanary();
     assert.equal(closed?.status, 200, 'Durable Object close did not return HTTP 200');
     assert.equal((await closed.json()).closed, true, 'Durable Object close was not confirmed');
     assert.ok(closed?.storageEvidence, 'Persisted Cloudflare DO inspector evidence is required before restoration');
     await verifyCanaryDoStorageEvidence(closed.storageEvidence);
     await effectiveIdentity(database);
-    await assertFixture(database, baseline, migrations);
+    const state = await inspectRestoreState(database, baseline);
+    const addedNames = new Set(state.added.map(object => object.name));
+    statements = RESTORE.filter(statement => {
+      if (statement.startsWith('DELETE FROM publications')) return state.fixtureCount > 0;
+      const match = statement.match(/^DROP (?:TRIGGER|TABLE) ([\w]+)/);
+      return match && addedNames.has(match[1]);
+    });
   }
 
   const completed = [], manifest = [];
