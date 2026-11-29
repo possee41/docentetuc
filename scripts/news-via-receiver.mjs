@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { createDailyGitStore, runDailyBatch, validateDailyState, sealDailyState } from "./daily-sync-state.mjs";
+import { createDailyGitStore, DAILY_TRIAL_LEDGERS, runDailyBatch, validateDailyState, sealDailyState } from "./daily-sync-state.mjs";
 import { collectNewsFeeds, newsFeedStateStore, newsCollectionResult } from './news-feed-collection.mjs';
 import { resolveGatewayConfig, verifyGatewayIdentity } from './import-via-gateway.mjs';
 import { callGate } from './import-gate.mjs';
@@ -39,6 +39,14 @@ export function newsTarget(config) {
   return { environment, endpoint: expectedGateway + "/api/internal/news-discovery", secret: config.NEWS_DISCOVERY_SECRET };
 }
 
+// The trial ledger is opt-in, canary-only and source-scoped. Production ignores the
+// flag entirely and keeps daily-state-production-news.
+export function newsLedgerBranch(config, environment) {
+  if (config.NEWS_TRIAL_LEDGER !== "true") return null;
+  if (environment !== NEWS_CANARY_ENVIRONMENT) throw Error("NEWS_TARGET_NOT_APPROVED");
+  return DAILY_TRIAL_LEDGERS.news;
+}
+
 export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch, receiverFetch = fetch, now = new Date() } = {}) {
   if (config.DAILY_SOURCES_ENABLED !== "true") throw Error("DAILY_SOURCE_DISABLED");
   if (!/^[a-f0-9]{40}$/.test(codeSha ?? "")) throw Error("NEWS_TARGET_NOT_APPROVED");
@@ -51,6 +59,8 @@ export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch
   if (config.NEWS_DRY_RUN === "true") return { source: "news", environment, dryRun: true, sourceRequests: 0, writes: 0 };
   if (!store) throw Error("DAILY_STATE_REQUIRED");
   if (store.environment && store.environment !== environment) throw Error("DAILY_STATE_ENVIRONMENT_MISMATCH");
+  const ledgerBranch = newsLedgerBranch(config, environment);
+  if ((store.ledgerBranch ?? null) !== ledgerBranch) throw Error("DAILY_STATE_LEDGER_MISMATCH");
   // All registry feeds, parsed in Node. No remote HTML/XML processing in the Worker.
   let snapshot;
   const collect = async () => {
@@ -64,7 +74,7 @@ export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch
   const gate = { ...config, SYNC_SOURCE: 'news', NEWS_IMPORT_SECRET: target.secret, IMPORT_GATE_RUN_ID: owner, IMPORT_GATE_TTL_SECONDS: '600' };
   // Refuse to open a concession for a suspended or uncertain ledger.
   const previous = await store.load();
-  validateDailyState(previous.state, 'news', codeSha);
+  validateDailyState(previous.state, 'news', codeSha, ledgerBranch);
   if (previous.state.data.halted || previous.state.data.inFlight) throw Error('DAILY_HALTED_REVIEW_REQUIRED');
   await verifyGatewayIdentity(resolveGatewayConfig(gate, codeSha), receiverFetch);
   const operation = async () => newsCollectionResult(await runDailyBatch({ source: "news", codeSha, store: newsFeedStateStore(store, () => snapshot), now, limit: 5,
@@ -89,12 +99,15 @@ export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const c = process.env, sha = c.DAILY_APPROVED_SHA, environment = newsEnvironment(c);
+    const ledgerBranch = newsLedgerBranch(c, environment);
+    const expectedRef = ledgerBranch ? 'refs/heads/release/news-canary-trial-20261129'
+      : environment === NEWS_CANARY_ENVIRONMENT ? 'refs/heads/release/news-canary' : `refs/heads/${c.DAILY_DEFAULT_BRANCH}`;
     if (c.GITHUB_REPOSITORY !== "possee41/docentetuc" || c.GITHUB_RUN_ATTEMPT !== "1" ||
-        c.GITHUB_REF !== (environment === NEWS_CANARY_ENVIRONMENT ? 'refs/heads/release/news-canary' : `refs/heads/${c.DAILY_DEFAULT_BRANCH}`) ||
+        c.GITHUB_REF !== expectedRef ||
         environment === NEWS_CANARY_ENVIRONMENT && c.GITHUB_SHA !== sha || !/^\d+$/.test(c.GITHUB_RUN_ID ?? "") ||
         !/^[a-f0-9]{40}$/.test(sha ?? "") || execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim() !== sha)
       throw Error("DAILY_EXECUTION_NOT_APPROVED");
-    const store = c.NEWS_DRY_RUN === "true" ? null : createDailyGitStore({ source: "news", codeSha: sha, token: c.GH_TOKEN, environment });
+    const store = c.NEWS_DRY_RUN === "true" ? null : createDailyGitStore({ source: "news", codeSha: sha, token: c.GH_TOKEN, environment, ledgerBranch });
     console.log(JSON.stringify(await runDailyNews(c, sha, { store })));
   } catch (error) {
     console.error(/^[A-Z0-9_]+$/.test(error?.message ?? "") ? error.message : "NEWS_DAILY_FAILED"); process.exitCode = 1;

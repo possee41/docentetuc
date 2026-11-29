@@ -80,7 +80,7 @@ export async function collectNewsFeeds(fetcher = fetch, now = new Date(), { feed
 
 // News-only health overlay: other daily sources and their state format stay untouched.
 export function newsFeedStateStore(store, collection) {
-  return { load: () => store.load(), save: (previous, next) => {
+  return { load: () => store.load(), environment: store.environment, ledgerBranch: store.ledgerBranch ?? null, save: (previous, next) => {
     const snapshot = collection();
     if (!snapshot) return store.save(previous, next);
     const stored = previous.state.data.newsFeeds ?? {};

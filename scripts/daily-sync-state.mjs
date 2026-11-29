@@ -4,21 +4,32 @@ import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 export const DAILY_REPOSITORY = "possee41/docentetuc";
 export const DAILY_SOURCES = ["sime", "infd", "cenet", "juntas", "news"];
+// Trial ledgers are explicit, source-scoped and canary-only. They never replace the
+// operational branches and production cannot select them.
+export const DAILY_TRIAL_LEDGERS = Object.freeze({ news: "daily-state-news-trial-20261129" });
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const blob = bytes => createHash("sha1").update(`blob ${Buffer.byteLength(bytes)}\0`).update(bytes).digest("hex");
 const hex = /^[a-f0-9]{40}$/;
+const trialLedger = (source, environment, ledgerBranch) =>
+  ledgerBranch === null || ledgerBranch === undefined ? null
+    : environment === "canary" && DAILY_TRIAL_LEDGERS[source] === ledgerBranch ? ledgerBranch
+    : (() => { throw Error("DAILY_STATE_IDENTITY_INVALID"); })();
 export const sealDailyState = data => ({ data, sha256: hash(JSON.stringify(data)) });
-export function initialDailyState(source, codeSha, environment = 'canary') {
+export function initialDailyState(source, codeSha, environment = 'canary', ledgerBranch = null) {
+  const trial = trialLedger(source, environment, ledgerBranch);
   if (!DAILY_SOURCES.includes(source) || !hex.test(codeSha) || !['canary','production'].includes(environment)) throw Error("DAILY_STATE_IDENTITY_INVALID");
   return sealDailyState({ format: 1, repository: DAILY_REPOSITORY, source, codeSha, generation: 0,
     ...(environment === 'production' ? { environment } : {}),
+    ...(trial ? { ledgerBranch: trial } : {}),
     confirmed: {}, queue: {}, cursor: "", owner: null, expiresAt: null, inFlight: null, halted: false,
     lastAttemptAt: null, lastSuccessAt: null, pending: 0 });
 }
-export function validateDailyState(state, source, codeSha) {
+export function validateDailyState(state, source, codeSha, ledgerBranch = null) {
+  const trial = trialLedger(source, state?.data?.environment ?? 'canary', ledgerBranch);
   const d = state?.data;
   if (!d || Buffer.byteLength(JSON.stringify(state)) > 8_000_000 || state.sha256 !== hash(JSON.stringify(d)) || d.format !== 1 || d.repository !== DAILY_REPOSITORY ||
       d.source !== source || !DAILY_SOURCES.includes(source) || d.codeSha !== codeSha || !hex.test(codeSha) ||
+      (d.ledgerBranch ?? null) !== trial ||
       !Number.isSafeInteger(d.generation) || d.generation < 0 || typeof d.halted !== "boolean" ||
       !d.confirmed || Array.isArray(d.confirmed) || typeof d.confirmed !== "object" ||
       Object.entries(d.confirmed).some(([id, h]) => !id || id.length > 260 || !/^[a-f0-9]{64}$/.test(h)) ||
@@ -35,11 +46,12 @@ export function validateDailyState(state, source, codeSha) {
 
 // Same Contents API CAS approach as the proven FDCI store, on a separate fixed branch.
 // contents:write is repository-wide; branch restrictions here are code controls, not token scope.
-export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, environment = 'canary' }) {
-  initialDailyState(source, codeSha, environment);
+export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, environment = 'canary', ledgerBranch = null }) {
+  const trial = trialLedger(source, environment, ledgerBranch);
+  initialDailyState(source, codeSha, environment, trial);
   if (!token) throw Error("DAILY_GITHUB_TOKEN_REQUIRED");
-  const branch = `daily-state-${environment === 'production' ? 'production-' : ''}${source}`, path = `${source}.json`;
-  const scoped = state => { validateDailyState(state, source, codeSha); if ((state.data.environment ?? 'canary') !== environment) throw Error('DAILY_STATE_ENVIRONMENT_MISMATCH'); return state; };
+  const branch = trial ?? `daily-state-${environment === 'production' ? 'production-' : ''}${source}`, path = `${source}.json`;
+  const scoped = state => { validateDailyState(state, source, codeSha, trial); if ((state.data.environment ?? 'canary') !== environment) throw Error('DAILY_STATE_ENVIRONMENT_MISMATCH'); return state; };
   const base = `https://api.github.com/repos/${DAILY_REPOSITORY}`;
   const request = (route, method = "GET", body) => fetcher(base + route, { method, redirect: "error",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.object+json", "Content-Type": "application/json" },
@@ -77,13 +89,13 @@ export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, e
     if (result.content?.sha !== proposed) throw Error("DAILY_STATE_WRITE_UNCERTAIN");
     return { revision: proposed, state };
   };
-  return { load, save, branch, path, environment };
+  return { load, save, branch, path, environment, ledgerBranch: trial };
 }
 
 export async function runDailyBatch({ store, source, codeSha, owner, collect, send, limit = 50, now = new Date() }) {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(owner) || !Number.isInteger(limit) || limit < 1 || limit > 50) throw Error("DAILY_OPTIONS_INVALID");
   let previous = await store.load();
-  validateDailyState(previous.state, source, codeSha);
+  validateDailyState(previous.state, source, codeSha, store.ledgerBranch ?? null);
   let d = structuredClone(previous.state.data);
   if (d.halted || d.inFlight) throw Error("DAILY_HALTED_REVIEW_REQUIRED");
   if (d.owner && Date.parse(d.expiresAt) > now.getTime()) throw Error("DAILY_BUSY");
@@ -149,7 +161,7 @@ export async function runDailyBatch({ store, source, codeSha, owner, collect, se
 
 // Juntas retains its own D1 checkpoints; Git provides the same durable suspension gate.
 export async function runDailyCheckpoint({ store, codeSha, owner, operation, now = new Date() }) {
-  const previous = await store.load(); validateDailyState(previous.state, "juntas", codeSha);
+  const previous = await store.load(); validateDailyState(previous.state, "juntas", codeSha, store.ledgerBranch ?? null);
   const d = previous.state.data;
   if (d.halted || d.inFlight) throw Error("DAILY_HALTED_REVIEW_REQUIRED");
   if (d.owner && Date.parse(d.expiresAt) > now.getTime()) throw Error("DAILY_BUSY");
@@ -170,7 +182,7 @@ export async function runDailyCheckpoint({ store, codeSha, owner, operation, now
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv[2] !== "seed-local") throw Error("DAILY_STATE_OPERATION_INVALID");
-  const [, , , source, codeSha, output, environment = 'canary'] = process.argv;
+  const [, , , source, codeSha, output, environment = 'canary', ledgerBranch = null] = process.argv;
   if (!output) throw Error("DAILY_STATE_OUTPUT_REQUIRED");
-  writeFileSync(output, JSON.stringify(initialDailyState(source, codeSha, environment)) + "\n", { flag: "wx" });
+  writeFileSync(output, JSON.stringify(initialDailyState(source, codeSha, environment, ledgerBranch)) + "\n", { flag: "wx" });
 }
