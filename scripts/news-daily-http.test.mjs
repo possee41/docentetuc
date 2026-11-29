@@ -32,7 +32,7 @@ const request = (articles, secret = token) => new Request("https://local.test/ap
   body: JSON.stringify({ articles, maxCandidates: 1 }) });
 const article = feed => ({ feedKey: feed.key, title: "Noticia ficticia exclusivamente local", url: `https://${feed.host}/local-daily/`,
   publishedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), fingerprint: "a".repeat(64) });
-test("real HTTP handler accepts all three configured feeds and persists candidates/audit in local SQLite only", async () => {
+test("real HTTP handler accepts every configured feed and persists candidates/audit in local SQLite only", async () => {
   const raw = fixture();
   try {
     for (const feed of NEWS_FEEDS) {
@@ -40,9 +40,9 @@ test("real HTTP handler accepts all three configured feeds and persists candidat
       const ack = await first.json(); assert.equal(ack.result.created, 1); assert.equal(ack.autoPublish, false); assert.equal(ack.notifications, false);
       const replay = await (await POST(request([item]))).json(); assert.equal(replay.result.unchanged, 1);
     }
-    assert.equal(raw.prepare("SELECT count(*) AS n FROM news_items WHERE status='candidate'").get().n, 3);
+    assert.equal(raw.prepare("SELECT count(*) AS n FROM news_items WHERE status='candidate'").get().n, NEWS_FEEDS.length);
     assert.equal(raw.prepare("SELECT count(*) AS n FROM news_items WHERE status='published'").get().n, 0);
-    assert.equal(raw.prepare("SELECT count(*) AS n FROM news_events").get().n, 3);
+    assert.equal(raw.prepare("SELECT count(*) AS n FROM news_events").get().n, NEWS_FEEDS.length);
   } finally { raw.close(); }
 });
 test("real HTTP handler denies unknown feeds, cross-host links and wrong credentials without writes", async () => {

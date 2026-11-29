@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { initialDailyState, sealDailyState, validateDailyState, runDailyBatch, runDailyCheckpoint, createDailyGitStore } from "./daily-sync-state.mjs";
 import { collectDailySnapshot, runDailySource } from "./daily-sources.mjs";
 import { runDailyNews, newsTarget } from "./news-via-receiver.mjs";
+import { NEWS_FEEDS } from "../lib/news-discovery.ts";
 import gateway from "../workers/daily-source-gateway.mjs";
 
 const sha = "a".repeat(40), token = "synthetic_daily_secret_12345678901234567890";
@@ -193,11 +194,15 @@ test("daily SIME runner verifies identity, claims state, opens once, propagates 
 });
 test("new receiver: disabled exits before DB; FDCI, oversized TTL, wrong secret and foreign owner rejected", async () => {
   const raw = new DatabaseSync(":memory:");
-  raw.exec("CREATE TABLE import_gateway_identity(id INTEGER PRIMARY KEY,database_name TEXT,database_id TEXT); INSERT INTO import_gateway_identity VALUES(1,'local','local'); CREATE TABLE import_gate_lease(id INTEGER PRIMARY KEY,source TEXT,expires_at TEXT,opened_at TEXT,opened_by TEXT)");
+  raw.exec("CREATE TABLE import_gateway_identity(id INTEGER PRIMARY KEY,database_name TEXT,database_id TEXT); INSERT INTO import_gateway_identity VALUES(1,'docentetuc-db','baaf5886-0123-4948-96da-aa7106424549'); CREATE TABLE import_gate_lease(id INTEGER PRIMARY KEY,source TEXT,expires_at TEXT,opened_at TEXT,opened_by TEXT)");
   const db = { prepare: sql => { const bound = (args = []) => ({ bind: (...a) => bound(a), first: async () => raw.prepare(sql).get(...args) ?? null,
     run: async () => ({ meta: { changes: Number(raw.prepare(sql).run(...args).changes) } }) }); return bound(); } };
-  const env = { DB: db, DAILY_SOURCES_ENABLED: "true", DAILY_RECEIVER_NAME: "docentetuc-sources-1-2", IMPORT_GATE_ENABLED: "false",
-    IMPORT_GATE_LEASE_REQUIRED: "true", IMPORT_DATABASE_NAME: "local", IMPORT_DATABASE_ID: "local", SIME_IMPORT_SECRET: token };
+  // The production wrapper rejects any environment that does not name the shared
+  // production Worker, D1 and approval before it reaches the shared gate.
+  const env = { DB: db, DAILY_SOURCES_ENABLED: "true", DAILY_RECEIVER_NAME: "docentetuc-sources-1-2",
+    DAILY_PRODUCTION_APPROVED: "true", IMPORT_GATE_ENABLED: "false",
+    IMPORT_GATE_LEASE_REQUIRED: "true", IMPORT_DATABASE_NAME: "docentetuc-db",
+    IMPORT_DATABASE_ID: "baaf5886-0123-4948-96da-aa7106424549", SIME_IMPORT_SECRET: token };
   const call = (body, secret = token) => gateway.fetch(new Request("https://local.test/api/internal/import-gate", { method: "POST",
     headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" }, body: JSON.stringify(body) }), env);
   try {
@@ -230,12 +235,14 @@ test("news runner sends bounded articles[] for all registry feeds, never publish
     const b = JSON.parse(init.body); bodies.push(b);
     return Response.json({ status: "OK", autoPublish: false, notifications: false, totalReceived: 1, result: { created: 1, updated: 0, unchanged: 0, skipped: 0 } }); };
   const first = await runDailyNews(config, sha, { store, sourceFetch, receiverFetch, now });
-  assert.equal(first.processed, 3); assert.equal(first.completed, true);
-  assert.deepEqual(new Set(bodies.map(b => b.articles[0].feedKey)), new Set(["ministry", "atep", "infod"]));
+  assert.equal(first.processed, NEWS_FEEDS.length); assert.equal(first.completed, true);
+  assert.deepEqual(new Set(bodies.map(b => b.articles[0].feedKey)), new Set(NEWS_FEEDS.map(f => f.key)));
   assert.ok(bodies.every(b => b.articles.length === 1 && b.maxCandidates === 1 && !Object.hasOwn(b, "feeds")));
   await runDailyNews({ ...config, GITHUB_RUN_ID: "2" }, sha, { store, sourceFetch, receiverFetch, now });
-  assert.equal(bodies.length, 3);
-  await assert.rejects(runDailyNews(config, sha, { store, sourceFetch: async () => { throw Error("SOURCE_DOWN"); }, receiverFetch, now }), /SOURCE_DOWN/);
-  assert.equal(bodies.length, 3); assert.ok((await store.load()).state.data.lastSuccessAt);
+  assert.equal(bodies.length, NEWS_FEEDS.length);
+  // Per-feed diagnostics swallow the raw error; an all-feeds failure surfaces as the
+  // aggregate code so a partial outage is never reported as "no news".
+  await assert.rejects(runDailyNews(config, sha, { store, sourceFetch: async () => { throw Error("SOURCE_DOWN"); }, receiverFetch, now }), /NEWS_ALL_FEEDS_FAILED/);
+  assert.equal(bodies.length, NEWS_FEEDS.length); assert.ok((await store.load()).state.data.lastSuccessAt);
   assert.throws(() => newsTarget({ ...config, NEWS_DISCOVERY_ORIGIN: "https://docentetuc.com.ar" }), /NOT_APPROVED/);
 });

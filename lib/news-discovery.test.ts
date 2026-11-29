@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import type { CommunityDatabase } from "./community.ts";
-import { NEWS_FEEDS, NEWS_DISCOVERY_MAX_ARTICLES, NEWS_FEED_MAX_BYTES, fetchNewsFeed, importNewsCandidates, parseNewsFeed, type Feed } from "./news-discovery.ts";
+import { NEWS_FEEDS, NEWS_DISCOVERY_MAX_ARTICLES, NEWS_FEED_MAX_BYTES, NEWS_FEED_STALE_DAYS, fetchNewsFeed, fetchNewsFeedConditional, importNewsCandidates, latestFeedPublication, parseNewsFeed, type Feed } from "./news-discovery.ts";
 import { normalizeNewsSourceUrl } from "./news-editorial.ts";
 
 const RSS_FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
@@ -131,6 +131,49 @@ test("fetchNewsFeed rechaza HTTP no exitoso y respeta el límite de tamaño", as
   await assert.rejects(fetchNewsFeed(OFFICIAL_FEED, big, now), /NEWS_FEED_TOO_LARGE/);
 });
 
+test("fetchNewsFeedConditional envía validadores y distingue 200 de 304", async () => {
+  const seen: Array<Record<string, string>> = [];
+  const notModified = async (_url: string, init?: RequestInit) => {
+    seen.push(init?.headers as Record<string, string>);
+    return new Response(null, { status: 304, headers: { etag: 'W/"v2"' } });
+  };
+  const outcome = await fetchNewsFeedConditional(OFFICIAL_FEED, { etag: 'W/"v1"', lastModified: "Wed, 14 Oct 2026 12:00:00 GMT" }, notModified as typeof fetch, now);
+  assert.equal(outcome.notModified, true);
+  assert.deepEqual(outcome.articles, []);
+  assert.equal(seen[0]["If-None-Match"], 'W/"v1"');
+  assert.equal(seen[0]["If-Modified-Since"], "Wed, 14 Oct 2026 12:00:00 GMT");
+  // A 304 keeps the known validators when the server does not repeat them.
+  assert.equal(outcome.etag, 'W/"v2"');
+  assert.equal(outcome.lastModified, "Wed, 14 Oct 2026 12:00:00 GMT");
+
+  const fresh = async () => new Response(RSS_FIXTURE, { status: 200, headers: { "content-type": "application/rss+xml", etag: 'W/"v3"', "last-modified": "Thu, 15 Oct 2026 12:00:00 GMT" } });
+  const changed = await fetchNewsFeedConditional(OFFICIAL_FEED, { etag: 'W/"v2"' }, fresh as typeof fetch, now);
+  assert.equal(changed.notModified, false);
+  assert.equal(changed.articles.length, 2);
+  assert.equal(changed.etag, 'W/"v3"');
+  assert.equal(changed.lastModified, "Thu, 15 Oct 2026 12:00:00 GMT");
+});
+
+test("fetchNewsFeedConditional rechaza 304 sin validadores y descarta validadores inseguros", async () => {
+  const sneaky = async () => new Response(null, { status: 304 });
+  await assert.rejects(fetchNewsFeedConditional(OFFICIAL_FEED, {}, sneaky as typeof fetch, now), /NEWS_FEED_HTTP_304/);
+
+  let sent: Record<string, string> = {};
+  const capture = async (_url: string, init?: RequestInit) => {
+    sent = (init?.headers ?? {}) as Record<string, string>;
+    return new Response(RSS_FIXTURE, { status: 200, headers: { "content-type": "application/rss+xml" } });
+  };
+  await fetchNewsFeedConditional(OFFICIAL_FEED, { etag: `W/"x"\r\nX-Injected: 1`, lastModified: 42 as unknown as string }, capture as typeof fetch, now);
+  // Values that could inject headers are discarded, never sanitized into something else.
+  assert.equal(Object.hasOwn(sent, "If-None-Match"), false);
+  assert.equal(Object.hasOwn(sent, "If-Modified-Since"), false);
+});
+
+test("fetchNewsFeed no acepta 304 cuando no envió validadores", async () => {
+  const notModified = async () => new Response(null, { status: 304 });
+  await assert.rejects(fetchNewsFeed(OFFICIAL_FEED, notModified, now), /NEWS_FEED_HTTP_304/);
+});
+
 test("importNewsCandidates registra candidatos nuevos sin publicarlos", async () => {
   const { raw, database } = fixture();
   try {
@@ -238,4 +281,24 @@ test("NEWS_DISCOVERY_MAX_ARTICLES limita el parseo por defecto", () => {
   assert.equal(parsed.length, NEWS_DISCOVERY_MAX_ARTICLES);
   const limited = parseNewsFeed(xml, OFFICIAL_FEED, now, 3);
   assert.equal(limited.length, 3);
+});
+
+test("CTERA se registra como fuente gremial con parser RSS y host exacto", () => {
+  const ctera = NEWS_FEEDS.find(feed => feed.key === "ctera");
+  assert.ok(ctera, "CTERA debe existir en el registro");
+  assert.equal(ctera!.type, "union");
+  assert.equal(ctera!.format, "rss");
+  assert.equal(ctera!.host, "ctera.org.ar");
+  assert.equal(ctera!.url, "https://ctera.org.ar/feed/");
+  assert.equal(NEWS_FEED_STALE_DAYS, 90);
+});
+
+test("latestFeedPublication informa la última fecha incluso fuera de la ventana de 45 días", () => {
+  const oldAtom = `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Archivo</title>
+    <link rel="alternate" href="https://atep-delosdocentestucumanos.blogspot.com/2023/11/viejo.html"/>
+    <published>2023-11-04T17:15:00.000-07:00</published><updated>2025-08-09T13:30:55.000-07:00</updated></entry></feed>`;
+  assert.equal(latestFeedPublication(oldAtom, UNION_FEED), "2023-11-05T00:15:00.000Z");
+  assert.equal(parseNewsFeed(oldAtom, UNION_FEED, now).length, 0, "la ventana sigue filtrando la candidata");
+  assert.equal(latestFeedPublication("<rss><channel></channel></rss>", OFFICIAL_FEED), null);
+  assert.equal(latestFeedPublication(RSS_FIXTURE, OFFICIAL_FEED), "2026-10-14T12:00:00.000Z");
 });

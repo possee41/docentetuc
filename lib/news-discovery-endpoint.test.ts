@@ -31,7 +31,7 @@ const now = new Date("2026-11-04T12:00:00.000Z");
 
 test("solo feeds autorizados existen en NEWS_FEEDS", () => {
   const keys = NEWS_FEEDS.map((f) => f.key);
-  assert.deepEqual(keys, ["ministry", "atep", "infod"]);
+  assert.deepEqual(keys, ["ministry", "atep", "infod", "ctera"]);
   // Unknown feed keys must not be accepted.
   const selected = NEWS_FEEDS.filter((f) => ["infod", "unknown-feed"].includes(f.key));
   assert.equal(selected.length, 1);

@@ -6,6 +6,7 @@ export const NEWS_FEEDS = [
   { key: "ministry", name: "Ministerio de Educación de Tucumán", type: "official", topic: "Educación", url: "https://www.educaciontuc.gov.ar/feed/", host: "www.educaciontuc.gov.ar", format: "rss" },
   { key: "atep", name: "ATEP Tucumán", type: "union", topic: "Actualidad gremial", url: "https://atep-delosdocentestucumanos.blogspot.com/feeds/posts/default?alt=atom&max-results=10", host: "atep-delosdocentestucumanos.blogspot.com", format: "atom" },
   { key: "infod", name: "INFoD / AulaS-TIC", type: "public", topic: "Formación docente", url: "https://red.infd.edu.ar/feed/", host: "red.infd.edu.ar", format: "rss" },
+  { key: "ctera", name: "CTERA", type: "union", topic: "Actualidad gremial", url: "https://ctera.org.ar/feed/", host: "ctera.org.ar", format: "rss" },
 ] as const;
 
 export type Feed = typeof NEWS_FEEDS[number];
@@ -35,6 +36,19 @@ const canonical = (value: string, host: string) => {
 
 export const NEWS_DISCOVERY_MAX_ARTICLES = 20;
 
+// Newest publication actually present in the feed, including entries outside the
+// 45-day discovery window. Old archives must still be reported as obsolete, not unknown.
+export function latestFeedPublication(xml: string, feed: Feed): string | null {
+  const root = feed.format === "rss" ? "item" : "entry";
+  let latest = 0;
+  for (const [, block] of xml.matchAll(new RegExp(`<${root}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${root}>`, "gi"))) {
+    const text = feed.format === "rss" ? tag(block, "pubDate") : tag(block, "published") || tag(block, "updated");
+    const time = Date.parse(decode(text).trim());
+    if (Number.isFinite(time) && time > latest) latest = time;
+  }
+  return latest ? new Date(latest).toISOString() : null;
+}
+
 export function parseNewsFeed(xml: string, feed: Feed, now = new Date(), maxArticles = NEWS_DISCOVERY_MAX_ARTICLES): DiscoveredArticle[] {
   if (xml.length > 300_000) throw new Error("NEWS_FEED_TOO_LARGE");
   const root = feed.format === "rss" ? "item" : "entry";
@@ -60,26 +74,27 @@ export function parseNewsFeed(xml: string, feed: Feed, now = new Date(), maxArti
 }
 
 export const NEWS_FEED_MAX_BYTES = 300_000;
+// A feed that answers correctly but has not published for this long is "obsolete",
+// not "unchanged": the distinction is persisted by the News ledger.
+export const NEWS_FEED_STALE_DAYS = 90;
 
-export async function fetchNewsFeed(feed: Feed, fetcher: typeof fetch = fetch, now = new Date()) {
-  let host: string;
-  try { host = new URL(feed.url).hostname; } catch { throw new Error("NEWS_FEED_URL_INVALID"); }
-  if (isPrivateOrLoopbackHost(host)) throw new Error("NEWS_FEED_HOST_BLOCKED");
-  const response = await fetcher(feed.url, {
-    signal: AbortSignal.timeout(15_000),
-    redirect: "error",
-    headers: { Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml" },
-  });
-  if (!response.ok) throw new Error(`NEWS_FEED_HTTP_${response.status}`);
-  const contentType = response.headers.get("content-type") || "";
-  if (contentType && !/xml|rss|atom|text\/plain/i.test(contentType)) throw new Error("NEWS_FEED_CONTENT_TYPE_INVALID");
+export type FeedValidators = { etag?: string | null; lastModified?: string | null };
+export type FeedFetchOutcome = { notModified: boolean; etag: string | null; lastModified: string | null; latestPublishedAt: string | null; articles: DiscoveredArticle[] };
+
+// Validators are echoed back as request headers, so only printable single-line values survive.
+function headerValue(value: unknown, max: number): string | null {
+  if (typeof value !== "string" || value.length === 0 || value.length > max) return null;
+  return /^[\x20-\x7e]+$/.test(value) ? value : null;
+}
+
+async function readFeedBody(response: Response): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) {
     const contentLength = Number(response.headers.get("content-length") || 0);
     if (Number.isFinite(contentLength) && contentLength > NEWS_FEED_MAX_BYTES) throw new Error("NEWS_FEED_TOO_LARGE");
     const xml = await response.text();
     if (xml.length > NEWS_FEED_MAX_BYTES) throw new Error("NEWS_FEED_TOO_LARGE");
-    return parseNewsFeed(xml, feed, now);
+    return xml;
   }
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -95,7 +110,45 @@ export async function fetchNewsFeed(feed: Feed, fetcher: typeof fetch = fetch, n
   } finally { reader.releaseLock(); }
   const xml = new TextDecoder().decode(concatBytes(chunks));
   if (xml.length > NEWS_FEED_MAX_BYTES) throw new Error("NEWS_FEED_TOO_LARGE");
-  return parseNewsFeed(xml, feed, now);
+  return xml;
+}
+
+// Conditional GET: nothing is written here. The caller decides whether the validators
+// may become durable, so a 304 can never discard candidates it has not stored yet.
+export async function fetchNewsFeedConditional(feed: Feed, validators: FeedValidators = {},
+  fetcher: typeof fetch = fetch, now = new Date()): Promise<FeedFetchOutcome> {
+  let host: string;
+  try { host = new URL(feed.url).hostname; } catch { throw new Error("NEWS_FEED_URL_INVALID"); }
+  if (isPrivateOrLoopbackHost(host)) throw new Error("NEWS_FEED_HOST_BLOCKED");
+  const etag = headerValue(validators.etag, 512);
+  const lastModified = headerValue(validators.lastModified, 128);
+  const headers: Record<string, string> = { Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml" };
+  if (etag) headers["If-None-Match"] = etag;
+  if (lastModified) headers["If-Modified-Since"] = lastModified;
+  const response = await fetcher(feed.url, {
+    signal: AbortSignal.timeout(15_000),
+    redirect: "error",
+    headers,
+  });
+  const responseEtag = headerValue(response.headers.get("etag"), 512);
+  const responseLastModified = headerValue(response.headers.get("last-modified"), 128);
+  if (response.status === 304) {
+    // A 304 is only meaningful as the answer to a conditional request.
+    if (!etag && !lastModified) throw new Error("NEWS_FEED_HTTP_304");
+    return { notModified: true, etag: responseEtag ?? etag, lastModified: responseLastModified ?? lastModified, latestPublishedAt: null, articles: [] };
+  }
+  if (!response.ok) throw new Error(`NEWS_FEED_HTTP_${response.status}`);
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType && !/xml|rss|atom|text\/plain/i.test(contentType)) throw new Error("NEWS_FEED_CONTENT_TYPE_INVALID");
+  const xml = await readFeedBody(response);
+  return { notModified: false, etag: responseEtag, lastModified: responseLastModified,
+    latestPublishedAt: latestFeedPublication(xml, feed), articles: parseNewsFeed(xml, feed, now) };
+}
+
+export async function fetchNewsFeed(feed: Feed, fetcher: typeof fetch = fetch, now = new Date()) {
+  const outcome = await fetchNewsFeedConditional(feed, {}, fetcher, now);
+  if (outcome.notModified) throw new Error("NEWS_FEED_HTTP_304");
+  return outcome.articles;
 }
 
 function concatBytes(chunks: Uint8Array[]): Uint8Array {

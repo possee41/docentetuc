@@ -54,7 +54,9 @@ export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch
   // All registry feeds, parsed in Node. No remote HTML/XML processing in the Worker.
   let snapshot;
   const collect = async () => {
-    snapshot = await collectNewsFeeds(sourceFetch, now);
+    // Validators come from the last sealed state. They are only sent, never stored here:
+    // newsFeedStateStore persists them after the observed candidates are preserved.
+    snapshot = await collectNewsFeeds(sourceFetch, now, { feedState: previous.state.data.newsFeeds ?? {} });
     if (!snapshot.usable) throw Error('NEWS_ALL_FEEDS_FAILED');
     return { complete: true, items: snapshot.items };
   };

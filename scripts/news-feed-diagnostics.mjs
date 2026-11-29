@@ -1,4 +1,4 @@
-const sources = { ministry: 'Ministerio', atep: 'ATEP', infod: 'INFoD' };
+const sources = { ministry: 'Ministerio', atep: 'ATEP', infod: 'INFoD', ctera: 'CTERA' };
 export function classifyNewsFeedError(error) {
   const chain=[]; for(let e=error; e && chain.length<4; e=e.cause) chain.push(e);
   const text=chain.map(e=>`${e.name ?? ''} ${e.code ?? ''} ${e.message ?? ''}`).join(' ');
