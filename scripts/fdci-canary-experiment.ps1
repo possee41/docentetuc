@@ -55,7 +55,7 @@ try {
   if ($Resume) {
     Write-Host 'Resume conserva el estado PREPARED y su respaldo existentes; no reinicia la preparación.'
     Write-Host 'Introducir saldos actuales del panel Cloudflare con timestamp UTC. No completar datos ausentes con cero.'
-    $panelRaw = Read-Host 'Panel JSON (timestamp, workerRequestsRemaining, d1RowsReadRemaining, d1RowsWrittenRemaining, d1StorageBytesRemaining, doRequestsRemaining, doDurationGbSecondsRemaining, doSqliteRowsReadRemaining, doSqliteRowsWrittenRemaining, doStorageBytesRemaining, observabilityBytesRemaining)'
+    $panelRaw = Read-Host 'Panel JSON with capture timestamp UTC and current quota balances; before 2026-12-01T00:00Z use observabilityEventsRemaining, from that instant use observabilityBytesRemaining. Include only the applicable field.'
     try { $panel = $panelRaw | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'Panel JSON inválido; no se realizarán escrituras.' }
     $panel | Add-Member -NotePropertyName operatorConfirmsHeadroom -NotePropertyValue $true -Force
@@ -93,7 +93,7 @@ try {
   Write-Host "Presupuesto (estimado): $($prepared.budget | ConvertTo-Json -Compress -Depth 8)"
   Write-Host "Preflight $($prepared.preflightTimestamp); cuotas API $($prepared.quotaTimestamp)."
   Write-Host 'Introducir saldos restantes del panel Cloudflare con su timestamp UTC. No completar datos ausentes con cero.'
-  $panelRaw = Read-Host 'Panel JSON (timestamp, workerRequestsRemaining, d1RowsReadRemaining, d1RowsWrittenRemaining, d1StorageBytesRemaining, doRequestsRemaining, doDurationGbSecondsRemaining, doSqliteRowsReadRemaining, doSqliteRowsWrittenRemaining, doStorageBytesRemaining, observabilityBytesRemaining)'
+  $panelRaw = Read-Host 'Panel JSON with capture timestamp UTC and current quota balances; before 2026-12-01T00:00Z use observabilityEventsRemaining, from that instant use observabilityBytesRemaining. Include only the applicable field.'
   try { $panel = $panelRaw | ConvertFrom-Json -ErrorAction Stop }
   catch { throw 'Panel JSON inválido; no se realizarán escrituras.' }
   $panel | Add-Member -NotePropertyName operatorConfirmsHeadroom -NotePropertyValue $true -Force

@@ -14,7 +14,8 @@ export const FDCI_QUOTA_LIMITS = Object.freeze({
   d1: { rowsReadPerUtcDay: 5_000_000, rowsWrittenPerUtcDay: 100_000, storageBytesTotal: 5_000_000_000 },
   durableObjects: { requestsPerUtcDay: 100_000, durationGbSecondsPerUtcDay: 13_000,
     sqliteRowsReadPerUtcDay: 5_000_000, sqliteRowsWrittenPerUtcDay: 100_000, storageBytesTotal: 5_000_000_000 },
-  observability: { startsAt: '2026-12-01T00:00:00.000Z', ingestionBytesPerUtcDay: 500_000_000, retentionDays: 7 },
+  observability: { legacyEventsPerUtcDay: 200_000, startsAt: '2026-12-01T00:00:00.000Z',
+    ingestionBytesPerUtcDay: 500_000_000, retentionDays: 7 },
 });
 export const FDCI_CANARY_BUDGET = Object.freeze({
   estimatedTotal: { d1ApiCalls: 127, d1RowsRead: 8_888, d1RowsWritten: 2_892,
@@ -28,6 +29,22 @@ export const FDCI_CANARY_BUDGET = Object.freeze({
     d1RowsReadEstimated: 3_888, d1RowsWrittenEstimated: 1_674, publicMeasurementGetsExactly: 2 },
   safetyReserveFraction: 0.20,
 });
+
+export function observabilityQuotaPolicy(now = new Date()) {
+  const instant = now instanceof Date ? now : new Date(now);
+  assert.ok(Number.isFinite(instant.getTime()), 'A valid UTC date is required for Observability quota selection');
+  const startsAt = new Date(FDCI_QUOTA_LIMITS.observability.startsAt);
+  const usesEvents = instant < startsAt;
+  const unit = usesEvents ? 'events' : 'bytes';
+  const limit = usesEvents ? FDCI_QUOTA_LIMITS.observability.legacyEventsPerUtcDay
+    : FDCI_QUOTA_LIMITS.observability.ingestionBytesPerUtcDay;
+  const field = usesEvents ? 'observabilityEventsRemaining' : 'observabilityBytesRemaining';
+  const metric = usesEvents ? 'observabilityEvents' : 'observabilityIngestionBytes';
+  const safetyReserve = Math.ceil(limit * FDCI_CANARY_BUDGET.safetyReserveFraction);
+  const planned = usesEvents ? FDCI_CANARY_BUDGET.estimatedTotal.workerRequests : 0;
+  return Object.freeze({ unit, field, metric, limit, planned, safetyReserve,
+    minimumRemaining: planned + safetyReserve, startsAt: startsAt.toISOString() });
+}
 
 const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
 const EVIDENCE_DEFAULT = resolve('.wrangler/fdci-quota-evidence');
@@ -95,6 +112,7 @@ function resourceStatus({ used, limit, planned, restoreReserve, restoreReserveMi
 
 export function evaluateFdciQuota({ observed, freshness = 'unknown', now = new Date() }) {
   const plan = FDCI_CANARY_BUDGET;
+  const observabilityPolicy = observabilityQuotaPolicy(now);
   const unavailable = reason => ({ observed: null, limit: null, planned: null, restorationReserve: null,
     margin: null, status: 'INDETERMINADO', reason });
   const metrics = {
@@ -134,16 +152,25 @@ export function evaluateFdciQuota({ observed, freshness = 'unknown', now = new D
     observabilityStoredBytes: unavailable('Free includes seven-day retention; current ingestion/storage must be checked in Billable Usage.'),
     workerCpuAggregate: unavailable('No documented aggregate field in the queried Workers invocation dataset.'),
   };
+  if (observabilityPolicy.unit === 'events') {
+    delete metrics.observabilityIngestionBytes;
+    metrics.observabilityEvents = unavailable('Workers Free daily log event usage must be checked in the Cloudflare dashboard.');
+  }
   const missing = Object.entries(metrics).filter(([, value]) => value.status === 'INDETERMINADO').map(([key]) => key);
   const failures = Object.entries(metrics).filter(([, value]) => value.status === 'NO_APTO').map(([key]) => key);
   const requiredManual = ['Workers & Pages → docentetuc-web-juntas-canary-1-2 → Observability → Invocation Logs: CPU nativa por invocación en ms',
-    'Durable Objects → Metrics: namespace SQLite rows read/written, target namespace storage and GB-s',
-    'Observability → Billable Usage: current-day log/trace ingestion and retained storage'];
-  if (now >= new Date(FDCI_QUOTA_LIMITS.observability.startsAt)) requiredManual.push(
-    `Desde ${FDCI_QUOTA_LIMITS.observability.startsAt}: confirmar allowance efectivo ${FDCI_QUOTA_LIMITS.observability.ingestionBytesPerUtcDay} bytes/día y uso actual en Observability → Billable Usage`);
+    'Durable Objects → Metrics: namespace SQLite rows read/written, target namespace storage and GB-s'];
+  requiredManual.push(observabilityPolicy.unit === 'events'
+    ? `Hasta ${observabilityPolicy.startsAt}: confirmar eventos Workers Free restantes de ${observabilityPolicy.limit} diarios en Workers Logs/Usage`
+    : `Desde ${observabilityPolicy.startsAt}: confirmar bytes restantes de ${observabilityPolicy.limit} diarios en Observability → Billable Usage`);
   const status = failures.length ? 'NO_APTO' : (missing.length || freshness !== 'verified' ? 'INDETERMINADO' : 'APTO');
   return { status, timestamp: now.toISOString(), periodStartUtc: dateAtUtcStart(now), periodEndUtc: now.toISOString(),
-    metrics, missing, freshness, sampling: 'Adaptive GraphQL datasets can be sampled; no sample interval was proven by this query.',
+    metrics, missing, freshness, observabilityPolicy,
+    observability: { status: 'manual-required', ...observabilityPolicy,
+      source: observabilityPolicy.unit === 'events' ? 'Cloudflare Dashboard → Workers → Logs/Usage'
+        : 'Cloudflare Dashboard → Observability → Billable Usage',
+      retentionDays: FDCI_QUOTA_LIMITS.observability.retentionDays, observed: null },
+    sampling: 'Adaptive GraphQL datasets can be sampled; no sample interval was proven by this query.',
     workerInvocationCpuLimitMs: FDCI_QUOTA_LIMITS.workers.cpuMsPerInvocation,
     workerCpuAggregate: observed?.workerCpuAggregate ?? null,
     workerCpuP50MaxBucketRaw: observed?.workerCpuP50MaxBucketRaw ?? null,
@@ -191,6 +218,7 @@ export function createFdciCanaryQuotaInspector({ token, fetchImpl = globalThis.f
   return Object.freeze({
     async inspect() {
       const now = clock();
+      const observabilityPolicy = observabilityQuotaPolicy(now);
       const start = dateAtUtcStart(now), end = now.toISOString(), date = dateOnly(start);
       const queryFor = (key) => DATASETS[key].replaceAll('{{start}}', start).replaceAll('{{end}}', end).replaceAll('{{date}}', date);
       const worker = await graphql('workers', queryFor('workers'));
@@ -239,7 +267,8 @@ export function createFdciCanaryQuotaInspector({ token, fetchImpl = globalThis.f
       // The published DO GraphQL examples expose CPU time, not billing duration, SQLite row totals,
       // or a verified namespace dimension. Never substitute one for another or infer a zero.
       missing.push('canaryDoNamespaceMetrics', 'doDurationGbSeconds', 'doSqliteRowsRead', 'doSqliteRowsWritten', 'doStorageAccountTotal',
-        'observabilityIngestion', 'observabilityStoredBytes', 'workerCpuAggregate');
+        'observabilityStoredBytes', 'workerCpuAggregate');
+      missing.push(observabilityPolicy.metric);
       const observed = { workersRequests: workerRequests, d1RowsRead, d1RowsWritten, d1StorageBytes,
         doRequests: doRequestCount, doStorageBytes: null, doStorageGroupMaxBytes, doCpuTimeRaw: doCpuUs,
         workerCpuP50MaxBucketRaw: workerP50, workerCpuP99MaxBucketRaw: workerP99,
@@ -250,10 +279,9 @@ export function createFdciCanaryQuotaInspector({ token, fetchImpl = globalThis.f
       assessment.missing = [...new Set([...assessment.missing, ...missing])];
       assessment.status = assessment.failures.length ? 'NO_APTO' : 'INDETERMINADO';
       assessment.observed = observed;
-      assessment.observability = { status: now >= new Date(FDCI_QUOTA_LIMITS.observability.startsAt) ? 'manual-required' : 'not-effective-yet',
-        source: 'Cloudflare Dashboard → Observability → Billable Usage', effectiveAt: FDCI_QUOTA_LIMITS.observability.startsAt,
-        limitBytesPerUtcDay: FDCI_QUOTA_LIMITS.observability.ingestionBytesPerUtcDay,
-        retentionDays: FDCI_QUOTA_LIMITS.observability.retentionDays, usedBytes: null, storedBytes: null };
+      assessment.observability = { ...assessment.observability,
+        source: observabilityPolicy.unit === 'events' ? 'Cloudflare Dashboard → Workers → Logs/Usage'
+          : 'Cloudflare Dashboard → Observability → Billable Usage' };
       assessment.accountScope = { workers: 'account-wide', d1: 'account-wide', durableObjects: 'account-wide' };
       assessment.canaryScope = { worker: FDCI_QUOTA_TARGET.worker, d1Id: FDCI_QUOTA_TARGET.d1Id,
         durableObjectNamespaceId: FDCI_QUOTA_TARGET.doNamespaceId, durableObjectMetrics: null };

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createFdciCanaryQuotaInspector, evaluateFdciQuota, FDCI_CANARY_BUDGET as B,
-  FDCI_QUOTA_LIMITS as L, FDCI_QUOTA_TARGET as T } from './fdci-canary-quota-inspector.mjs';
+  FDCI_QUOTA_LIMITS as L, FDCI_QUOTA_TARGET as T, observabilityQuotaPolicy } from './fdci-canary-quota-inspector.mjs';
 
 const instant = new Date('2026-11-28T12:00:00.000Z');
 const account = value => ({ data:{ viewer:{ accounts:[value] } }, errors:[] });
@@ -47,7 +47,9 @@ test('queries the documented GraphQL datasets since UTC midnight and returns acc
   assert.equal(result.observed.canary.workerRequests,800);assert.equal(result.observed.canary.d1RowsRead,1000);
   assert.equal(result.observed.canary.do,null);assert.equal(result.workerCpuInvocationLimitComparison,'INDETERMINADO');
   assert.ok(result.missing.includes('doDurationGbSeconds'));assert.ok(result.missing.includes('doSqliteRowsRead'));
-  assert.ok(result.missing.includes('observabilityIngestion'));assert.equal(result.observability.status,'not-effective-yet');
+  assert.ok(result.missing.includes('observabilityEvents'));assert.equal(result.observability.status,'manual-required');
+  assert.deepEqual({unit:result.observability.unit,field:result.observability.field,limit:result.observability.limit},
+    {unit:'events',field:'observabilityEventsRemaining',limit:200_000});
   assert.equal(result.budget.estimatedTotal.publicMeasurementGets,2);assert.equal(result.budget.restorationReserve.workerRequests,5);
   assert.equal(calls.length,6);assert.ok(calls[0].init.body.includes('2026-11-28T00:00:00.000Z'));
   assert.ok(calls[1].init.body.includes('rowsRead rowsWritten'));
@@ -55,7 +57,7 @@ test('queries the documented GraphQL datasets since UTC midnight and returns acc
   const archived=(await Promise.all(files.map(file=>readFile(join(evidenceDir,file),'utf8')))).join('');
   assert.equal(archived.includes('test-token-never-store'),false);assert.equal(archived.includes('authorization'),false);
   assert.equal(result.metrics.doSqliteRowsRead.limit,L.durableObjects.sqliteRowsReadPerUtcDay);
-  assert.equal(result.metrics.observabilityIngestionBytes.status,'INDETERMINADO');
+  assert.equal(result.metrics.observabilityEvents.status,'INDETERMINADO');
 }));
 
 test('returns INDETERMINADO rather than treating absent datasets or zero-result responses as zero usage',async()=>withEvidence(async evidenceDir=>{
@@ -72,18 +74,28 @@ test('rejects HTTP auth failures, GraphQL errors and partial account data',async
   }
 }));
 
-test('recomputes UTC day at midnight and reports the Dec 1 Observability allowance only when effective',async()=>{
+test('selects the event and byte allowances on the exact UTC tariff transition',async()=>{
   const before=evaluateFdciQuota({observed:{},now:new Date('2026-11-30T23:59:59.000Z')});
   const after=evaluateFdciQuota({observed:{},now:new Date('2026-12-01T00:00:00.000Z')});
   assert.equal(before.periodStartUtc,'2026-11-30T00:00:00.000Z');
+  assert.deepEqual(observabilityQuotaPolicy(new Date('2026-11-30T00:00:00.000Z')),
+    {unit:'events',field:'observabilityEventsRemaining',metric:'observabilityEvents',limit:200_000,
+      planned:B.estimatedTotal.workerRequests,safetyReserve:40_000,minimumRemaining:40_026,startsAt:'2026-12-01T00:00:00.000Z'});
+  assert.equal(before.requiredManual.some(value=>value.includes('200000')),true);
   assert.equal(before.requiredManual.some(value=>value.includes('500000000')),false);
+  assert.equal(before.observability.field,'observabilityEventsRemaining');
   assert.equal(after.periodStartUtc,'2026-12-01T00:00:00.000Z');
+  assert.equal(after.observability.field,'observabilityBytesRemaining');
   assert.equal(after.requiredManual.some(value=>value.includes('500000000')),true);
+  assert.deepEqual(observabilityQuotaPolicy(new Date('2026-12-01T00:00:00.000Z')),
+    {unit:'bytes',field:'observabilityBytesRemaining',metric:'observabilityIngestionBytes',limit:500_000_000,
+      planned:0,safetyReserve:100_000_000,minimumRemaining:100_000_000,startsAt:'2026-12-01T00:00:00.000Z'});
   await withEvidence(async evidenceDir=>{
     const {fetchImpl}=fakeTransport(responses());
     const report=await createFdciCanaryQuotaInspector({token:'test-token-never-store',fetchImpl,evidenceDir,
       clock:()=>new Date('2026-12-01T00:00:00.000Z')}).inspect();
     assert.equal(report.observability.status,'manual-required');
+    assert.equal(report.observability.unit,'bytes');
   });
 });
 

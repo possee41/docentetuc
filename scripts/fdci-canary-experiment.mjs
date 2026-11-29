@@ -10,7 +10,7 @@ import { runFdciPreflight } from './fdci-canary-preflight.mjs';
 import { CANARY_DATABASE, canarySqlForPhase, captureCanaryBaseline, canaryMigrationStatements, runCanarySql, splitSql } from './public-snapshot-canary-db.mjs';
 import { createCanaryDoInspector, verifyCanaryDoStorageEvidence } from './public-snapshot-canary-do-inspector.mjs';
 import { createFdciCanaryConfigInspector, FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
-import { FDCI_CANARY_BUDGET, FDCI_QUOTA_LIMITS } from './fdci-canary-quota-inspector.mjs';
+import { FDCI_CANARY_BUDGET, FDCI_QUOTA_LIMITS, observabilityQuotaPolicy } from './fdci-canary-quota-inspector.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const EXPERIMENT_CONFIRMATION = 'AUTORIZAR ENSAYO FDCI CANARY';
@@ -93,7 +93,7 @@ function preflightChecks(report) {
     doInventory: report?.doInventory, quota: report?.quota };
 }
 
-function quotaApproved(report, panel, now = new Date()) {
+export function quotaApproved(report, panel, now = new Date()) {
   const rejected = report?.result?.rejected ?? [];
   assert.equal(rejected.length, 0, `Fresh Preflight rejected: ${rejected.join('; ')}`);
   const checks = preflightChecks(report);
@@ -103,9 +103,19 @@ function quotaApproved(report, panel, now = new Date()) {
   const panelAt = Date.parse(panel?.timestamp ?? '');
   assert.ok(panel && Number.isFinite(panelAt) && now.getTime() - panelAt <= 5 * 60_000 &&
     panelAt <= now.getTime(), 'Timestamped current Cloudflare panel metrics are required (maximum age 5 minutes)');
+  assert.equal(new Date(panelAt).toISOString().slice(0, 10), now.toISOString().slice(0, 10),
+    'Cloudflare quota metrics must be captured in the current UTC usage day');
+  const obsPolicy = observabilityQuotaPolicy(now);
+  const panelObsPolicy = observabilityQuotaPolicy(new Date(panelAt));
+  assert.equal(panelObsPolicy.field, obsPolicy.field,
+    'Observability panel snapshot belongs to the other UTC tariff period; refresh after the transition');
+  const inactiveObservabilityField = obsPolicy.field === 'observabilityEventsRemaining'
+    ? 'observabilityBytesRemaining' : 'observabilityEventsRemaining';
+  assert.equal(Object.hasOwn(panel, inactiveObservabilityField), false,
+    `Do not provide ${inactiveObservabilityField} for the active Observability tariff period`);
   for (const field of ['workerRequestsRemaining', 'd1RowsReadRemaining', 'd1RowsWrittenRemaining',
     'd1StorageBytesRemaining', 'doRequestsRemaining', 'doDurationGbSecondsRemaining', 'doSqliteRowsReadRemaining',
-    'doSqliteRowsWrittenRemaining', 'doStorageBytesRemaining', 'observabilityBytesRemaining'])
+    'doSqliteRowsWrittenRemaining', 'doStorageBytesRemaining', obsPolicy.field])
     assert.ok(Number.isFinite(panel[field]) && panel[field] >= 0, `Panel metric ${field} must be a nonnegative number`);
   assert.equal(panel.operatorConfirmsHeadroom, true, 'Owner must confirm that panel headroom covers the displayed plan and independent restore reserve');
   const b = FDCI_CANARY_BUDGET;
@@ -116,7 +126,8 @@ function quotaApproved(report, panel, now = new Date()) {
   assert.ok(panel.d1StorageBytesRemaining >= 5 * 1024 * 1024 && panel.doDurationGbSecondsRemaining >= 2_600 &&
     panel.doSqliteRowsReadRemaining >= 1_005_000 && panel.doSqliteRowsWrittenRemaining >= 21_218 &&
     panel.doStorageBytesRemaining >= 5 * 1024 * 1024 &&
-    panel.observabilityBytesRemaining > 0, 'DO or observability quota has no verified headroom');
+    panel[obsPolicy.field] >= obsPolicy.minimumRemaining,
+  `DO or ${obsPolicy.unit} Observability quota lacks the required plan and safety reserve`);
   const observed = checks.quota.value?.observed;
   const comparisons = [];
   for (const [field, panelField, limit, graphqlField] of [
@@ -133,7 +144,9 @@ function quotaApproved(report, panel, now = new Date()) {
     comparisons.push({ metric: field, graphqlObserved: used, graphqlRemaining,
       panelRemaining: panel[panelField], conservativeRemaining: Math.min(graphqlRemaining, panel[panelField]) });
   }
-  return comparisons;
+  return [...comparisons, { metric: 'observability', unit: obsPolicy.unit, field: obsPolicy.field,
+    limit: obsPolicy.limit, planned: obsPolicy.planned, safetyReserve: obsPolicy.safetyReserve,
+    minimumRemaining: obsPolicy.minimumRemaining, panelRemaining: panel[obsPolicy.field] }];
 }
 
 function phaseCheck(state, allowed) {

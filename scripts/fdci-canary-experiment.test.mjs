@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runFdciCanaryExperiment, EXPERIMENT_CONFIRMATION, parseExperimentInput,
-  createWranglerDatabase, createCanaryOperations, verifyDump } from './fdci-canary-experiment.mjs';
+  createWranglerDatabase, createCanaryOperations, verifyDump, quotaApproved } from './fdci-canary-experiment.mjs';
 import { CANARY_DO_TARGET, createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
 import { runFdciPreflight } from './fdci-canary-preflight.mjs';
 import { FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
@@ -113,7 +113,28 @@ async function setup(t, options={}) {
 const panel=timestamp=>({timestamp,workerRequestsRemaining:90_000,d1RowsReadRemaining:4_000_000,
   d1RowsWrittenRemaining:70_000,d1StorageBytesRemaining:100_000_000,doRequestsRemaining:90_000,
   doDurationGbSecondsRemaining:10_000,doSqliteRowsReadRemaining:4_000_000,doSqliteRowsWrittenRemaining:70_000,
-  doStorageBytesRemaining:100_000_000,observabilityBytesRemaining:100_000_000,operatorConfirmsHeadroom:true});
+  doStorageBytesRemaining:100_000_000,...(Date.parse(timestamp)<Date.parse('2026-12-01T00:00:00.000Z')
+    ?{observabilityEventsRemaining:100_000}:{observabilityBytesRemaining:200_000_000}),operatorConfirmsHeadroom:true});
+
+test('quota approval selects only the UTC-effective Observability metric with fresh evidence and reserve',()=>{
+  const report={result:{rejected:[]},checks:{config:{ok:true},baseline:{ok:true},doInventory:{ok:true},quota:{ok:true,value:{observed:{}}}}};
+  const before=new Date('2026-11-30T23:59:59.000Z');
+  const eventPanel={...panel(before.toISOString()),observabilityEventsRemaining:40_026};
+  assert.equal(quotaApproved(report,eventPanel,before).at(-1).unit,'events');
+  assert.throws(()=>quotaApproved(report,{...eventPanel,observabilityEventsRemaining:40_025},before),/Observability quota lacks/);
+  assert.throws(()=>quotaApproved(report,{...eventPanel,observabilityEventsRemaining:199_000,observabilityBytesRemaining:490_000_000},before),/Do not provide observabilityBytesRemaining/);
+  const transition=new Date('2026-12-01T00:00:00.000Z');
+  const bytesPanel={...panel(transition.toISOString()),observabilityBytesRemaining:100_000_000};
+  assert.equal(quotaApproved(report,bytesPanel,transition).at(-1).unit,'bytes');
+  assert.throws(()=>quotaApproved(report,{...bytesPanel,observabilityEventsRemaining:199_000},transition),/Do not provide observabilityEventsRemaining/);
+  assert.throws(()=>quotaApproved(report,{...bytesPanel,timestamp:'2026-11-30T23:59:59.000Z',
+    observabilityBytesRemaining:100_000_000,observabilityEventsRemaining:199_000},transition),/current UTC usage day/);
+  assert.throws(()=>quotaApproved(report,{...bytesPanel,timestamp:'2026-11-30T23:50:00.000Z'},transition),/maximum age 5 minutes/);
+  const dayStart=new Date('2026-11-29T00:00:01.000Z');
+  assert.throws(()=>quotaApproved(report,{...panel('2026-11-28T23:59:59.000Z'),timestamp:'2026-11-28T23:59:59.000Z'},dayStart),/current UTC usage day/);
+  const after=new Date('2026-12-01T00:00:01.000Z');
+  assert.equal(quotaApproved(report,panel(after.toISOString()),after).at(-1).field,'observabilityBytesRemaining');
+});
 
 test('Wrangler D1 adapter preserves full original responses and metadata for first/all/run',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'fdci-wrangler-d1-evidence-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
