@@ -65,8 +65,10 @@ export function verifyDump(buffer, baseline) {
         'Export Cloudflare reserved table definition differs from the documented D1 internal schema');
       assert.ok(expectedReserved.length, 'Export contains Cloudflare reserved object absent from the remote baseline');
     }
-    const expectedApplicationObjects = baseline.objects.filter(object => object.name !== reservedName);
-    const actualApplicationObjects = objects.filter(object => object.name !== reservedName);
+    const expectedApplicationObjects = baseline.objects.filter(object => object.name !== reservedName)
+      .map(({ type, name, sql }) => ({ type, name, sql }));
+    const actualApplicationObjects = objects.filter(object => object.name !== reservedName)
+      .map(({ type, name, sql }) => ({ type, name, sql }));
     assert.deepEqual(actualApplicationObjects, expectedApplicationObjects,
       'Export application schema differs from the verified baseline');
     return { publicationCount: publications.length, publicationHash: digestRows(publications),

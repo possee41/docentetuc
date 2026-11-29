@@ -36,8 +36,8 @@ test('D1 export accepts only omission of the exact reserved _cf_KV table and rej
   const baselineDb=createAppDb({reserved:true});
   const objects=baselineDb.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
   const publications=baselineDb.prepare('SELECT * FROM publications ORDER BY id').all();
-  const baseline={publicationCount:publications.length,publicationHash:digestRows(publications),objects,
-    objectHash:digestRows(objects)};
+  const baseline=JSON.parse(JSON.stringify({publicationCount:publications.length,publicationHash:digestRows(publications),objects,
+    objectHash:digestRows(objects)}));
   const dumpDb=createAppDb();
   const dumpObjects=dumpDb.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
   const makeDump=items=>`${items.filter(object=>object.type==='table').map(object=>`${object.sql};`).join('\n')}\nINSERT INTO import_gateway_identity VALUES(1,'${databaseIdentity.database_name}','${databaseIdentity.database_id}');\nINSERT INTO publications VALUES('history:1','Padrones','Historic');\n${items.filter(object=>object.type!=='table').map(object=>`${object.sql};`).join('\n')}`;
