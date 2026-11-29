@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { runFdciPreflight } from './fdci-canary-preflight.mjs';
-import { CANARY_DATABASE, captureCanaryBaseline, canaryMigrationStatements, runCanarySql, splitSql } from './public-snapshot-canary-db.mjs';
+import { CANARY_DATABASE, canarySqlForPhase, captureCanaryBaseline, canaryMigrationStatements, runCanarySql, splitSql } from './public-snapshot-canary-db.mjs';
 import { createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
 import { createFdciCanaryConfigInspector, FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
-import { FDCI_CANARY_BUDGET } from './fdci-canary-quota-inspector.mjs';
+import { FDCI_CANARY_BUDGET, FDCI_QUOTA_LIMITS } from './fdci-canary-quota-inspector.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const EXPERIMENT_CONFIRMATION = 'AUTORIZAR ENSAYO FDCI CANARY';
@@ -24,7 +24,8 @@ const TRANSITIONS = Object.freeze({
   WINDOW_OPEN: ['MEASURED', 'CLOSING', 'DO_CLOSED', 'CLOSE_FAILED'], MEASURED: ['CLOSING', 'DO_CLOSED'], CLOSING: ['DO_CLOSED', 'CLOSE_FAILED'],
   CLOSE_FAILED: ['DO_CLOSED', 'CLOSE_FAILED'], DO_CLOSED: ['RESTORED', 'RESTORE_FAILED'],
   RESTORE_FAILED: ['RESTORED', 'RESTORE_FAILED'], RESTORED: ['ROLLBACK_DONE'],
-  ROLLBACK_DONE: ['ROLLBACK_VERIFIED'], ROLLBACK_VERIFIED: ['SECRET_REMOVED'], SECRET_REMOVED: [],
+  ROLLBACK_DONE: ['SECRET_REMOVING'], SECRET_REMOVING: ['SECRET_REMOVED'],
+  SECRET_REMOVED: ['ROLLBACK_VERIFIED'], ROLLBACK_VERIFIED: ['METRICS_REVIEWED'], METRICS_REVIEWED: [],
 });
 const require = createRequire(import.meta.url);
 
@@ -60,14 +61,21 @@ async function loadState(path) {
   catch (error) { if (error.code === 'ENOENT') return null; throw new Error('Experiment state is unreadable; refusing to start.'); }
 }
 
-function quotaApproved(report, panel) {
+function preflightChecks(report) {
+  return report?.checks ?? { config: report?.config, baseline: report?.baseline,
+    doInventory: report?.doInventory, quota: report?.quota };
+}
+
+function quotaApproved(report, panel, now = new Date()) {
   const rejected = report?.result?.rejected ?? [];
   assert.equal(rejected.length, 0, `Fresh Preflight rejected: ${rejected.join('; ')}`);
-  assert.ok(report?.baseline?.ok && report?.config?.ok && report?.doInventory?.ok,
+  const checks = preflightChecks(report);
+  assert.ok(checks?.baseline?.ok && checks?.config?.ok && checks?.doInventory?.ok,
     'Fresh Postdeploy must approve config, D1 baseline and DO identity/inventory');
-  assert.ok(report?.quota?.ok, 'Fresh quota inspection is required');
-  assert.ok(panel && Number.isFinite(Date.parse(panel.timestamp)) && Date.now() - Date.parse(panel.timestamp) <= 5 * 60_000 &&
-    Date.parse(panel.timestamp) <= Date.now(), 'Timestamped current Cloudflare panel metrics are required (maximum age 5 minutes)');
+  assert.ok(checks?.quota?.ok, 'Fresh quota inspection is required');
+  const panelAt = Date.parse(panel?.timestamp ?? '');
+  assert.ok(panel && Number.isFinite(panelAt) && now.getTime() - panelAt <= 5 * 60_000 &&
+    panelAt <= now.getTime(), 'Timestamped current Cloudflare panel metrics are required (maximum age 5 minutes)');
   for (const field of ['workerRequestsRemaining', 'd1RowsReadRemaining', 'd1RowsWrittenRemaining',
     'd1StorageBytesRemaining', 'doRequestsRemaining', 'doDurationGbSecondsRemaining', 'doSqliteRowsReadRemaining',
     'doSqliteRowsWrittenRemaining', 'doStorageBytesRemaining', 'observabilityBytesRemaining'])
@@ -82,6 +90,23 @@ function quotaApproved(report, panel) {
     panel.doSqliteRowsReadRemaining >= 1_005_000 && panel.doSqliteRowsWrittenRemaining >= 21_218 &&
     panel.doStorageBytesRemaining >= 5 * 1024 * 1024 &&
     panel.observabilityBytesRemaining > 0, 'DO or observability quota has no verified headroom');
+  const observed = checks.quota.value?.observed;
+  const comparisons = [];
+  for (const [field, panelField, limit, graphqlField] of [
+    ['workersRequests', 'workerRequestsRemaining', FDCI_QUOTA_LIMITS.workers.requestsPerUtcDay, 'workersRequests'],
+    ['d1RowsRead', 'd1RowsReadRemaining', FDCI_QUOTA_LIMITS.d1.rowsReadPerUtcDay, 'd1RowsRead'],
+    ['d1RowsWritten', 'd1RowsWrittenRemaining', FDCI_QUOTA_LIMITS.d1.rowsWrittenPerUtcDay, 'd1RowsWritten'],
+    ['doRequests', 'doRequestsRemaining', FDCI_QUOTA_LIMITS.durableObjects.requestsPerUtcDay, 'doRequests'],
+  ]) {
+    const used = observed?.[graphqlField];
+    if (!Number.isFinite(used)) continue;
+    const graphqlRemaining = Math.max(0, limit - used);
+    assert.ok(panel[panelField] <= graphqlRemaining,
+      `Manual ${field} remaining exceeds the conservative GraphQL-derived remaining quota`);
+    comparisons.push({ metric: field, graphqlObserved: used, graphqlRemaining,
+      panelRemaining: panel[panelField], conservativeRemaining: Math.min(graphqlRemaining, panel[panelField]) });
+  }
+  return comparisons;
 }
 
 function phaseCheck(state, allowed) {
@@ -106,28 +131,29 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     assert.equal(state, null, 'A previous experiment state exists; use recover instead of starting over');
     const postdeploy = await ops.preflight({ token, canarySecret });
     assert.ok(postdeploy?.result?.rejected?.length === 0, 'Postdeploy did not approve all required checks');
-    assert.ok(postdeploy?.baseline?.ok && postdeploy?.config?.ok && postdeploy?.doInventory?.ok && postdeploy?.quota?.ok,
+    const checks = preflightChecks(postdeploy);
+    assert.ok(checks?.baseline?.ok && checks?.config?.ok && checks?.doInventory?.ok && checks?.quota?.ok,
       'Postdeploy must approve effective config, D1 baseline, DO identity and API quota data');
-    assert.equal(postdeploy.baseline.value.databaseId, CANARY_DATABASE.id, 'Preflight baseline database identity mismatch');
+    assert.equal(checks.baseline.value.databaseId, CANARY_DATABASE.id, 'Preflight baseline database identity mismatch');
     const localBaseline = await ops.captureBaseline({ token });
     assert.equal(localBaseline.databaseId, CANARY_DATABASE.id, 'Baseline capture targeted the wrong D1');
-    assert.equal(localBaseline.publicationCount, postdeploy.baseline.value.publicationCount,
+    assert.equal(localBaseline.publicationCount, checks.baseline.value.publicationCount,
       'Export/preflight publication count changed within preparation');
-    assert.equal(localBaseline.publicationHash, postdeploy.baseline.value.publicationHash,
+    assert.equal(localBaseline.publicationHash, checks.baseline.value.publicationHash,
       'Publication data changed between preflight and baseline capture');
     const backup = await ops.backup({ baseline: localBaseline });
     assert.ok(backup?.verified === true && backup.path && /^[a-f0-9]{64}$/i.test(backup.sha256), 'Verified D1 Canary backup is required');
     state = { schema: 1, experimentId: randomUUID(), worker: CANARY_DATABASE.worker, databaseId: CANARY_DATABASE.id,
       namespaceId: FDCI_CANARY_CONFIG.doNamespaceId, rollbackVersionId: FDCI_CANARY_CONFIG.rollbackVersionId,
       startedAt: clock().toISOString(), phase: 'PREPARED', backup, baseline: localBaseline,
-      host: postdeploy.config.value.workersDev.host, preflightTimestamp: postdeploy.timestamp,
-      quotaTimestamp: postdeploy.quota.value.timestamp, events: [] };
+      host: checks.config.value.workersDev.host, preflightTimestamp: postdeploy.timestamp,
+      quotaTimestamp: checks.quota.value.timestamp, events: [] };
     await saveState(statePath, state);
     return { status: 'AWAITING_OWNER_CONFIRMATION', phase: state.phase, worker: state.worker,
       databaseId: state.databaseId, namespaceId: state.namespaceId, rollbackVersionId: state.rollbackVersionId,
       backup, baseline: { publicationCount: localBaseline.publicationCount, publicationHash: localBaseline.publicationHash,
         objectHash: localBaseline.objectHash }, budget: FDCI_CANARY_BUDGET, preflightTimestamp: postdeploy.timestamp,
-      quotaTimestamp: postdeploy.quota.value.timestamp, noWrites: true };
+      quotaTimestamp: checks.quota.value.timestamp, noWrites: true };
   }
 
   if (mode === 'recover') {
@@ -152,23 +178,24 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
       await checkpoint('RESTORED', { recovery: true, statements: receipt.statements });
     }
     if (state.phase === 'RESTORED') {
-      await ops.rollback();
+      await ops.rollback({ measurementVersionId: state.deployment?.versionId });
       await checkpoint('ROLLBACK_DONE', { recovery: true });
     }
-    if (state.phase === 'ROLLBACK_DONE') {
+    if (state.phase === 'ROLLBACK_DONE') await checkpoint('SECRET_REMOVING', { recovery: true });
+    if (['SECRET_REMOVING'].includes(state.phase)) {
+      await ops.removeTemporarySecret();
+      await checkpoint('SECRET_REMOVED', { recovery: true });
+    }
+    if (state.phase === 'SECRET_REMOVED') {
       const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
       assert.equal(integrity.ok, true, 'Final recovery integrity verification failed');
       await checkpoint('ROLLBACK_VERIFIED', { recovery: true, integrity });
-    }
-    if (state.phase === 'ROLLBACK_VERIFIED') {
-      await ops.removeTemporarySecret();
-      await checkpoint('SECRET_REMOVED', { recovery: true });
     }
     return { status: state.phase, experimentId: state.experimentId };
   }
 
   if (mode === 'finalize') {
-    phaseCheck(state, ['MEASURED']);
+    phaseCheck(state, ['ROLLBACK_VERIFIED']);
     const native = panelMetrics?.measurements;
     const panelTime = Date.parse(panelMetrics?.timestamp ?? '');
     const measurementStart = Date.parse(state.measurements?.[0]?.checkedAt ?? '');
@@ -188,40 +215,26 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
         result.reasons.push('D1 spans or trace completeness did not match the expected cold/hot path.');
     }
     if (!timeMatches) result.reasons.push('Timestamped invocation evidence does not correspond to this two-GET measurement run.');
-    try {
-      const closed = await ops.closeCanary({ token, canarySecret, deadline: state.windowUntil, host: state.host });
-      assert.equal(closed.closed, true, 'DO close and empty-storage evidence are required');
-      state.closeEvidence = closed.evidence;
-      await checkpoint('DO_CLOSED', { close: closed.summary });
-      const restored = await ops.restore({ token, baseline: state.baseline, closeEvidence: state.closeEvidence });
-      await checkpoint('RESTORED', { restoreStatements: restored.statements });
-      await ops.rollback();
-      await checkpoint('ROLLBACK_DONE');
-      const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
-      assert.equal(integrity.ok, true, 'Final rollback and baseline verification failed');
-      await checkpoint('ROLLBACK_VERIFIED', { integrity });
-      await ops.removeTemporarySecret();
-      await checkpoint('SECRET_REMOVED');
-    } catch (error) {
-      if (['DO_CLOSED', 'RESTORE_FAILED'].includes(state.phase))
-        await checkpoint('RESTORE_FAILED', { error: safeError(error) });
-      throw new Error(`Finalization stopped safely; retain the Canary and secret for recovery. ${safeError(error)}`);
-    }
-    return { status: result.approved && result.reasons.length === 0 ? 'PASS' : 'FAIL_CLOSED_AND_RESTORED',
-      experimentId: state.experimentId, measurements: native ?? null, result, finalPhase: state.phase };
+    state.measurementEvaluation = { ...result, timestamp: clock().toISOString(), measurements: native ?? null };
+    await checkpoint('METRICS_REVIEWED', { measurementEvaluation: state.measurementEvaluation });
+    return { status: result.approved && result.reasons.length === 0 ? 'PASS' : 'INCONCLUSIVE_OR_OVER_BUDGET',
+      experimentId: state.experimentId, measurements: native ?? null, result, finalPhase: state.phase,
+      cleanupCompletedAt: state.events.findLast(event => event.phase === 'ROLLBACK_VERIFIED')?.at };
   }
 
   phaseCheck(state, ['PREPARED']);
   assert.equal(confirmation, EXPERIMENT_CONFIRMATION, 'Owner confirmation phrase does not match');
   const current = await ops.preflight({ token, canarySecret });
-  quotaApproved(current, panelMetrics);
-  assert.equal(current.baseline.value.publicationHash, state.baseline.publicationHash,
+  const currentChecks = preflightChecks(current);
+  const quotaCrossCheck = quotaApproved(current, panelMetrics, clock());
+  assert.equal(currentChecks.baseline.value.publicationHash, state.baseline.publicationHash,
     'D1 publications changed after the owner reviewed the baseline');
-  assert.equal(current.baseline.value.objectHash, state.baseline.objectHash,
+  assert.equal(currentChecks.baseline.value.objectHash, state.baseline.objectHash,
     'D1 schema changed after the owner reviewed the baseline');
   assert.ok(Date.parse(state.preflightTimestamp) <= Date.parse(clock().toISOString()), 'Persisted preflight time is invalid');
   assert.equal((await ops.verifyBackup(state.backup, state.baseline)).ok, true, 'D1 backup changed after owner review');
   state.confirmedAt = clock().toISOString();
+  state.quotaCrossCheck = quotaCrossCheck;
   await saveState(statePath, state);
 
   let failure = null;
@@ -251,8 +264,6 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     if (!cold.ok) throw new Error('Cold public-app measurement failed');
     assert.equal(state.measurements.length, 2, 'Successful run must issue exactly two measurement GETs');
     await checkpoint('MEASURED', { rayIds: state.measurements.map(item => item.rayId) });
-    return { status: 'AWAITING_PANEL_METRICS', experimentId: state.experimentId,
-      measurements: state.measurements, windowUntil: state.windowUntil };
   } catch (error) { failure = error; }
 
   if (['MIGRATIONS_RUNNING', 'MIGRATIONS_DONE', 'FIXTURE_RUNNING', 'FIXTURE_DONE'].includes(state.phase)) {
@@ -291,17 +302,23 @@ async function runExperimentLocked({ mode, ops, token, canarySecret, panelMetric
     }
   }
   if (state.phase === 'RESTORED') {
-    await ops.rollback();
-      await checkpoint('ROLLBACK_DONE');
-      const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
-    assert.equal(integrity.ok, true, 'Final rollback and baseline verification failed');
-      await checkpoint('ROLLBACK_VERIFIED', { integrity });
+    await ops.rollback({ measurementVersionId: state.deployment?.versionId });
+    await checkpoint('ROLLBACK_DONE');
+  }
+  if (state.phase === 'ROLLBACK_DONE') {
+    await checkpoint('SECRET_REMOVING');
     await ops.removeTemporarySecret();
-      await checkpoint('SECRET_REMOVED');
+    await checkpoint('SECRET_REMOVED');
+  }
+  if (state.phase === 'SECRET_REMOVED') {
+    const integrity = await ops.verifyFinal({ token, baseline: state.baseline });
+    assert.equal(integrity.ok, true, 'Final rollback, secret and baseline verification failed');
+    await checkpoint('ROLLBACK_VERIFIED', { integrity });
   }
   if (failure) throw new Error(`Experiment ended safely after restoration and rollback: ${safeError(failure)}`);
-  return { status: state.phase, experimentId: state.experimentId, measurements: state.measurements,
-    restore: state.events.findLast(event => event.phase === 'RESTORED') };
+  return { status: 'AWAITING_PANEL_METRICS', experimentId: state.experimentId,
+    measurements: state.measurements, windowUntil: state.windowUntil, cleanupCompletedAt: state.events.at(-1)?.at,
+    quotaCrossCheck: state.quotaCrossCheck };
 }
 
 export async function runFdciCanaryExperiment(options) {
@@ -339,29 +356,84 @@ function wrangler(args, input = undefined) {
   catch { throw new Error(`Wrangler operation failed safely: ${args[0]} ${args[1] ?? ''}`); }
 }
 
-function createWranglerDatabase() {
-  const execute = sql => {
-    const output = wrangler(['d1', 'execute', CANARY_DATABASE.name, '--remote', '--json', '--config', CONFIG_PATH, '--command', sql]);
+const D1_READS = new Set([
+  'SELECT database_name,database_id FROM import_gateway_identity WHERE id=1',
+  "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name",
+  'SELECT * FROM publications ORDER BY id',
+  "SELECT count(*) AS count FROM publications WHERE id LIKE 'fdci:canary:snapshot:20261127:%'",
+]);
+const D1_FIRST_READS = new Set([D1_READS.values().next().value, [...D1_READS][3]]);
+
+export function createWranglerDatabase({ phase, evidenceDir = resolve('.wrangler/fdci-preflight-evidence/d1-wrangler'),
+  wranglerImpl = wrangler, redactValues = [], clock = () => new Date() } = {}) {
+  const authorized = new Set(canarySqlForPhase(phase).map(sql => sql.trim()));
+  const redactions = [...new Set(redactValues.filter(value => typeof value === 'string' && value.length))];
+  const sanitize = value => redactions.reduce((text, secret) => text.replaceAll(secret, '[REDACTED]'), value);
+  const evidenceFile = join(evidenceDir, 'cloudflare-d1-responses.jsonl');
+  async function record(data) {
+    const serialized = sanitize(JSON.stringify(data));
+    try {
+      await mkdir(evidenceDir, { recursive: true });
+      await appendFile(evidenceFile, `${serialized}\n`, { encoding: 'utf8', mode: 0o600 });
+    } catch { throw new Error('Wrangler D1 evidence could not be saved; command outcome may be ambiguous. Do not retry.'); }
+  }
+  const execute = async sql => {
+    const command = ['d1', 'execute', CANARY_DATABASE.name, '--remote', '--json', '--config', CONFIG_PATH, '--command', sql];
+    let stdout = null, executionFailed = false;
+    try { stdout = wranglerImpl(command); }
+    catch { executionFailed = true; }
     let body;
-    try { body = JSON.parse(output); } catch { throw new Error('Wrangler D1 JSON response is ambiguous; inspect logs before continuing.'); }
-    const item = Array.isArray(body) ? body.at(-1) : body;
-    if (item?.success !== true || !Array.isArray(item.results) || !item.meta)
-      throw new Error('Wrangler D1 did not confirm statement success; inspect D1 before continuing.');
+    if (typeof stdout === 'string') { try { body = JSON.parse(stdout); } catch { /* Preserve malformed output below. */ } }
+    const candidates = Array.isArray(body) ? body
+      : Array.isArray(body?.result) ? body.result : body ? [body] : [];
+    const item = candidates.findLast(candidate => candidate && typeof candidate === 'object' &&
+      ('success' in candidate || 'results' in candidate || 'meta' in candidate)) ?? null;
+    await record({ timestamp: clock().toISOString(), phase, target: { worker: CANARY_DATABASE.worker,
+      databaseName: CANARY_DATABASE.name, databaseId: CANARY_DATABASE.id }, command, sql,
+      stdout: typeof stdout === 'string' ? stdout : null, response: body ?? null, metadata: item?.meta ?? null,
+      executionFailed, ambiguous: executionFailed || !body || item?.success !== true || !Array.isArray(item?.results) ||
+        !item?.meta || typeof item.meta !== 'object' || Array.isArray(item.meta) });
+    if (executionFailed) throw new Error('Wrangler D1 command failed after dispatch; outcome is ambiguous. Reconcile D1 before continuing.');
+    if (typeof stdout !== 'string' || !body)
+      throw new Error('Wrangler D1 returned invalid JSON; outcome is ambiguous. Inspect the saved response before continuing.');
+    if (item?.success !== true || !Array.isArray(item.results) || !item.meta || typeof item.meta !== 'object' || Array.isArray(item.meta))
+      throw new Error('Wrangler D1 did not confirm statement success and metadata; outcome is ambiguous. Inspect before continuing.');
     return item;
   };
-  return Object.freeze({ prepare(sql) { return Object.freeze({ first: async () => execute(sql).results[0] ?? null,
-    all: async () => execute(sql), run: async () => execute(sql) }); } });
+  return Object.freeze({ prepare(sql) {
+    assert.equal(typeof sql, 'string');
+    const statement = sql.trim();
+    assert.ok(authorized.has(statement), 'SQL is not authorized for this fixed Canary phase');
+    const isRead = D1_READS.has(statement);
+    return Object.freeze({
+      first: async (...args) => {
+        assert.equal(args.length, 0); assert.ok(isRead && D1_FIRST_READS.has(statement), 'first() is not authorized for this Canary query');
+        return (await execute(statement)).results[0] ?? null;
+      },
+      all: async (...args) => {
+        assert.equal(args.length, 0); assert.ok(isRead && !D1_FIRST_READS.has(statement), 'all() is not authorized for this Canary query');
+        return execute(statement);
+      },
+      run: async (...args) => {
+        assert.equal(args.length, 0); assert.ok(!isRead, 'run() is not authorized for this read-only query');
+        return execute(statement);
+      },
+    });
+  } });
 }
 
 export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-preflight-evidence'),
   experimentDir = resolve('.wrangler/fdci-canary-experiment'), token, canarySecret, fetchImpl = globalThis.fetch,
-  panelMetrics }) {
+  panelMetrics, wranglerImpl = wrangler, preflightImpl = runFdciPreflight,
+  preflightClients = null, expectedMigrationObjectsImpl = expectedMigrationObjects, clock = () => new Date() }) {
   const cfg = JSON.parse(require('node:fs').readFileSync(join(ROOT, CONFIG_PATH), 'utf8'));
   const baseline = async () => {
-    const db = createWranglerDatabase();
-    return captureCanaryBaseline({ config: cfg, database: db, expectedMigrationObjects: await expectedMigrationObjects() });
+    const db = createWranglerDatabase({ phase: 'baseline', evidenceDir: join(evidenceDir, 'd1-wrangler'), wranglerImpl,
+      redactValues: [token, canarySecret], clock });
+    return captureCanaryBaseline({ config: cfg, database: db, expectedMigrationObjects: await expectedMigrationObjectsImpl() });
   };
-  const postdeploy = async () => runFdciPreflight({ phase: 'postdeploy', token, canarySecret, fetchImpl, evidenceDir });
+  const postdeploy = async () => preflightImpl({ phase: 'postdeploy', token, canarySecret, fetchImpl, evidenceDir, clock,
+    clients: preflightClients });
   const doInspector = () => createCanaryDoInspector({ token, canarySecret, evidenceDir: join(experimentDir, 'do'), fetchImpl });
   const closeCanary = async ({ deadline, host }) => {
     if (!deadline) {
@@ -395,7 +467,7 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
     backup: async ({ baseline: snapshot }) => {
       const path = join(experimentDir, `before-${new Date().toISOString().replaceAll(':','-')}.sql`);
       await mkdir(experimentDir, { recursive: true });
-      wrangler(['d1', 'export', CANARY_DATABASE.name, '--remote', '--config', CONFIG_PATH, '--output', path]);
+      wranglerImpl(['d1', 'export', CANARY_DATABASE.name, '--remote', '--config', CONFIG_PATH, '--output', path]);
       const content = await readFile(path);
       const verified = verifyDump(content, snapshot);
       return { path, bytes: content.length, sha256: sha256(content), verified: true, baseline: verified };
@@ -406,9 +478,13 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
       try { return { ok: true, ...verifyDump(content, snapshot) }; } catch { return { ok: false }; }
     },
     captureBaseline: baseline,
-    migrate: async ({ baseline: snapshot }) => runCanarySql({ config: cfg, database: createWranglerDatabase(), phase: 'migrations', baseline: snapshot }),
+    migrate: async ({ baseline: snapshot }) => runCanarySql({ config: cfg,
+      database: createWranglerDatabase({ phase: 'migrations', evidenceDir: join(evidenceDir, 'd1-wrangler'), wranglerImpl,
+        redactValues: [token, canarySecret], clock }), phase: 'migrations', baseline: snapshot }),
     loadFixture: async ({ baseline: snapshot }) => {
-      const result = await runCanarySql({ config: cfg, database: createWranglerDatabase(), phase: 'fixture', baseline: snapshot });
+      const result = await runCanarySql({ config: cfg,
+        database: createWranglerDatabase({ phase: 'fixture', evidenceDir: join(evidenceDir, 'd1-wrangler'), wranglerImpl,
+          redactValues: [token, canarySecret], clock }), phase: 'fixture', baseline: snapshot });
       return { ...result, count: 152 };
     },
     openWindow: async ({ until }) => {
@@ -419,7 +495,7 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
       const args = ['deploy', '--config', CONFIG_PATH, '--keep-vars'];
       for (const value of vars) args.push('--var', value);
       args.push('--message', 'Supervised isolated FDCI Canary experiment');
-      const output = wrangler(args);
+      const output = wranglerImpl(args);
       const versionId = output.match(/Version ID:\s*([a-f0-9-]+)/i)?.[1];
       if (!versionId) throw new Error('Canary window deployment returned no version ID.');
       return { id: versionId, versionId, closed: false };
@@ -443,23 +519,31 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
         checkedAt: new Date().toISOString() };
     },
     closeCanary,
-    restore: async ({ baseline: snapshot, closeEvidence }) => runCanarySql({ config: cfg, database: createWranglerDatabase(), phase: 'restore', baseline: snapshot,
+    restore: async ({ baseline: snapshot, closeEvidence }) => runCanarySql({ config: cfg,
+      database: createWranglerDatabase({ phase: 'restore', evidenceDir: join(evidenceDir, 'd1-wrangler'), wranglerImpl,
+        redactValues: [token, canarySecret], clock }), phase: 'restore', baseline: snapshot,
       closeCanary: async () => {
         assert.ok(closeEvidence, 'Previously verified DO closure evidence is required');
         return { status: 200, json: async () => ({ closed: true }), storageEvidence: closeEvidence };
       } }),
-    rollback: async () => {
+    rollback: async ({ measurementVersionId }) => {
+      assert.match(measurementVersionId ?? '', /^[a-f\d-]{36}$/i, 'Pinned measurement version is required for rollback verification');
       const active = await createFdciCanaryConfigInspector({ token, fetchImpl,
-        evidenceDir: join(evidenceDir, 'config') }).inspect();
+        evidenceDir: join(evidenceDir, 'config'), allowedMeasurementVersionId: measurementVersionId }).inspect();
       if (active.activeDeployment.versions.length === 1 &&
           active.activeDeployment.versions[0].versionId === FDCI_CANARY_CONFIG.rollbackVersionId &&
           active.activeDeployment.versions[0].percentage === 100) return { alreadyActive: true };
-      wrangler(['versions', 'deploy', `${FDCI_CANARY_CONFIG.rollbackVersionId}@100`, '--name', FDCI_CANARY_CONFIG.worker,
+      assert.equal(active.activeDeployment.versions.length, 1, 'Only one active Canary version may be rolled back');
+      assert.equal(active.activeDeployment.versions[0].versionId, measurementVersionId,
+        'Only the pinned measurement version can be rolled back');
+      assert.equal(active.activeDeployment.versions[0].percentage, 100,
+        'The pinned measurement version must be active at 100% before rollback');
+      wranglerImpl(['versions', 'deploy', `${FDCI_CANARY_CONFIG.rollbackVersionId}@100`, '--name', FDCI_CANARY_CONFIG.worker,
         '--config', CONFIG_PATH, '--yes', '--message', 'Restore authorized closed FDCI Canary rollback']);
       return { deployed: true };
     },
     removeTemporarySecret: async () => {
-      const listed = wrangler(['secret', 'list', '--format', 'json', '--name', FDCI_CANARY_CONFIG.worker,
+      const listed = wranglerImpl(['secret', 'list', '--format', 'json', '--name', FDCI_CANARY_CONFIG.worker,
         '--config', CONFIG_PATH]);
       let secrets;
       try { secrets = JSON.parse(listed); }
@@ -467,15 +551,24 @@ export function createCanaryOperations({ evidenceDir = resolve('.wrangler/fdci-p
       assert.ok(Array.isArray(secrets) && secrets.every(secret => typeof secret?.name === 'string'),
         'Canary secret inventory is incomplete; refusing cleanup');
       if (!secrets.some(secret => secret.name === 'PUBLIC_SNAPSHOT_CANARY_SECRET')) return { alreadyAbsent: true };
-      wrangler(['secret', 'delete', 'PUBLIC_SNAPSHOT_CANARY_SECRET', '--name', FDCI_CANARY_CONFIG.worker,
+      wranglerImpl(['secret', 'delete', 'PUBLIC_SNAPSHOT_CANARY_SECRET', '--name', FDCI_CANARY_CONFIG.worker,
         '--config', CONFIG_PATH, '--yes']);
       return { removed: true };
     },
     verifyFinal: async ({ token: apiToken, baseline: snapshot }) => {
-      const report = await runFdciPreflight({ phase: 'predeploy', token: apiToken, fetchImpl, evidenceDir });
+      const report = await preflightImpl({ phase: 'predeploy', token: apiToken, fetchImpl, evidenceDir, clock,
+        clients: preflightClients });
       const current = await baseline();
-      return { ok: report.result.rejected.length === 0 && current.publicationHash === snapshot.publicationHash &&
-        current.objectHash === snapshot.objectHash, report: report.reportFile };
+      const listed = wranglerImpl(['secret', 'list', '--format', 'json', '--name', FDCI_CANARY_CONFIG.worker, '--config', CONFIG_PATH]);
+      let secrets;
+      try { secrets = JSON.parse(listed); } catch { throw new Error('Final Canary secret inventory is ambiguous.'); }
+      assert.ok(Array.isArray(secrets) && secrets.every(secret => typeof secret?.name === 'string'),
+        'Final Canary secret inventory is incomplete');
+      const checks = preflightChecks(report);
+      return { ok: report.result.rejected.length === 0 && checks.config?.ok && checks.baseline?.ok &&
+        current.publicationHash === snapshot.publicationHash && current.objectHash === snapshot.objectHash &&
+        !secrets.some(secret => secret.name === 'PUBLIC_SNAPSHOT_CANARY_SECRET'),
+      report: report.reportFile, baseline: current, secretAbsent: true, config: checks.config.value };
     },
   };
 }

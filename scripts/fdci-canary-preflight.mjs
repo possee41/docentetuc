@@ -122,7 +122,9 @@ export async function runFdciPreflight({ phase, token, canarySecret, fetchImpl =
       quota: quota.error ?? null, do: doInventory?.error ?? null } };
   const report = join(evidenceDir, `preflight-${phase}-${clock().toISOString().replaceAll(':','-')}-${randomUUID()}.json`);
   await writeFile(report, JSON.stringify(safeResult, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-  return { ...safeResult, reportFile: report };
+  // Keep structured component results available to local orchestration callers.
+  // The persisted report and CLI output remain the redacted summary above.
+  return { ...safeResult, reportFile: report, checks: { config, baseline, doInventory, quota } };
 }
 
 export function parseFdciPreflightInput(raw) {

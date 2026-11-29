@@ -382,3 +382,14 @@ recuperar el artefacto
 de esa versión y reconciliar código, rutas, bindings, Cron, variables y secretos
 con el candidato, preparando rollback compatible con la clase DO ya registrada.
 Esta preparación no activa FDCI diaria.
+
+### Fallos de suite amplia aún sin atribución confirmada
+
+En ejecuciones anteriores se registraron nueve fallos `SQLITE_CANTOPEN` al
+inicializar D1 local en suites adyacentes: dos en
+`fdci-automation-workerd.test.mjs`, uno en `fdci-hybrid-local.test.mjs`, uno en
+`fdci-lease-local-d1.test.mjs`, tres en `notices-reminders-d1.test.mjs`, uno en
+`public-app-cache-canary.test.mjs` y uno en `public-app-cache-d1.test.mjs`.
+La evidencia disponible indica fallo de apertura del archivo SQLite antes de
+las aserciones; no establece si es un defecto del código, del fixture o del
+entorno local. Quedan sin atribución y esta corrección FDCI no los modifica.

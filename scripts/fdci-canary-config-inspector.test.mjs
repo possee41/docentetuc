@@ -161,6 +161,22 @@ test('only the pinned historical rollback may omit the measurement flag; predepl
     fetchImpl:splitTransport.fetchImpl,requireRollbackActive:true}).inspect(),/authorized rollback version at 100%/);
 }));
 
+test('rollback preflight accepts only the pinned measurement version with its single authorized flag armed',async()=>withEvidence(async evidenceDir=>{
+  const versionId='5b8e5e4a-1c66-4ae5-90a2-9173e70af090';
+  const armed=fixture({activeId:versionId,activeVersion:{flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'true'}}});
+  const transport=makeInspector(evidenceDir,armed.records);
+  const result=await createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,fetchImpl:transport.fetchImpl,
+    allowedMeasurementVersionId:versionId}).inspect();
+  assert.deepEqual(result.activeDeployment.versions.map(({versionId:id,percentage})=>[id,percentage]),[[versionId,100]]);
+  assert.equal(result.activeDeployment.versions[0].settings.fdciFlags.PUBLIC_SNAPSHOT_CANARY_ENABLED,'true');
+  const unpinned=fixture({activeVersion:{flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'true'}}});
+  await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:makeInspector(evidenceDir,unpinned.records).fetchImpl}).inspect(),/New Canary candidate must explicitly keep measurements disabled/);
+  const otherFlag=fixture({activeId:versionId,activeVersion:{flags:{PUBLIC_SNAPSHOT_CANARY_ENABLED:'true',FDCI_AUTOMATION_ENABLED:'true'}}});
+  await assert.rejects(createFdciCanaryConfigInspector({token:'synthetic-token',evidenceDir,
+    fetchImpl:makeInspector(evidenceDir,otherFlag.records).fetchImpl,allowedMeasurementVersionId:versionId}).inspect(),/FDCI_AUTOMATION_ENABLED must remain disabled/);
+}));
+
 test('redacts secret binding values in saved Cloudflare responses',async()=>withEvidence(async evidenceDir=>{
   const f=fixture({activeVersion:{extraBindings:[{name:'BETTER_AUTH_SECRET',type:'plain_text',text:'must-not-be-saved'}]}});
   const {inspector}=makeInspector(evidenceDir,f.records);await inspector.inspect();

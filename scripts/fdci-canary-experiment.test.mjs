@@ -5,9 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { runFdciCanaryExperiment, EXPERIMENT_CONFIRMATION, parseExperimentInput } from './fdci-canary-experiment.mjs';
+import { runFdciCanaryExperiment, EXPERIMENT_CONFIRMATION, parseExperimentInput,
+  createWranglerDatabase, createCanaryOperations } from './fdci-canary-experiment.mjs';
 import { CANARY_DO_TARGET, createCanaryDoInspector } from './public-snapshot-canary-do-inspector.mjs';
-import { captureCanaryBaseline, canaryMigrationStatements, runCanarySql, splitSql } from './public-snapshot-canary-db.mjs';
+import { runFdciPreflight } from './fdci-canary-preflight.mjs';
+import { FDCI_CANARY_CONFIG } from './fdci-canary-config-inspector.mjs';
+import { CANARY_DATABASE, captureCanaryBaseline, canaryMigrationStatements, runCanarySql, splitSql } from './public-snapshot-canary-db.mjs';
 
 const require=createRequire(import.meta.url);
 const {Miniflare}=require('../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare');
@@ -45,7 +48,7 @@ async function setup(t, options={}) {
       derivedBy:'env.PUBLIC_SNAPSHOT.idFromName',database:{name:databaseIdentity.database_name,id:databaseIdentity.database_id,verified:true},
       effects:{doGet:false,doFetch:false,rpc:false,d1Writes:0,doStorageWrites:0}}
       :{success:true,errors:[],result:[{id:'a'.repeat(64),hasStoredData:false}],result_info:{count:1,total_count:1,cursor:null}}))}).inspect();
-  const counts={gets:[],preflight:0,backup:0,verifyBackup:0,close:0,migrations:0,fixture:0,restore:0,rollback:0,secret:0};
+  const counts={gets:[],preflight:0,backup:0,verifyBackup:0,close:0,migrations:0,fixture:0,restore:0,rollback:0,secret:0,verifyFinal:0};
   const now=()=>new Date();
   const report=()=>({timestamp:now().toISOString(),result:{rejected:[]},baseline:{ok:true,value:baseline},
     config:{ok:true,value:{workersDev:{host:'fdci.test.workers.dev'}}},doInventory:{ok:true},
@@ -67,7 +70,7 @@ async function setup(t, options={}) {
     restore:async({closeEvidence})=>{counts.restore++;return runCanarySql({config,database:db,phase:'restore',baseline,
       closeCanary:async()=>({status:200,json:async()=>({closed:true}),storageEvidence:closeEvidence})});},
     rollback:async()=>{counts.rollback++;},removeTemporarySecret:async()=>{counts.secret++;},
-    verifyFinal:async()=>({ok:(await db.prepare('SELECT count(*) AS n FROM publications').first()).n===baseline.publicationCount}),
+    verifyFinal:async()=>{counts.verifyFinal++;return{ok:(await db.prepare('SELECT count(*) AS n FROM publications').first()).n===baseline.publicationCount};},
   };
   return{root,mf,db,baseline,ops,counts,now,doEvidence};
 }
@@ -76,6 +79,98 @@ const panel=timestamp=>({timestamp,workerRequestsRemaining:90_000,d1RowsReadRema
   d1RowsWrittenRemaining:70_000,d1StorageBytesRemaining:100_000_000,doRequestsRemaining:90_000,
   doDurationGbSecondsRemaining:10_000,doSqliteRowsReadRemaining:4_000_000,doSqliteRowsWrittenRemaining:70_000,
   doStorageBytesRemaining:100_000_000,observabilityBytesRemaining:100_000_000,operatorConfirmsHeadroom:true});
+
+test('Wrangler D1 adapter preserves full original responses and metadata for first/all/run',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'fdci-wrangler-d1-evidence-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const identitySql='SELECT database_name,database_id FROM import_gateway_identity WHERE id=1';
+  const inventorySql="SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name";
+  const mutation=canaryMigrationStatements()[0],calls=[];
+  const meta={served_by:'d1-local-simulator',rows_read:7,rows_written:1,changes:1,diagnostic:'synthetic-cloudflare-token'};
+  const outputs=[
+    [{success:true,results:[databaseIdentity],meta}],
+    [{success:true,results:[{type:'table',name:'publications',sql:'CREATE TABLE publications(id TEXT)'}],meta}],
+    [{success:true,results:[],meta}],
+  ];
+  const database=createWranglerDatabase({phase:'migrations',evidenceDir:dir,redactValues:['synthetic-cloudflare-token'],
+    wranglerImpl:args=>{calls.push(args);return JSON.stringify(outputs.shift());}});
+  assert.deepEqual(await database.prepare(identitySql).first(),databaseIdentity);
+  const all=await database.prepare(inventorySql).all();assert.equal(all.meta.rows_read,7);
+  const run=await database.prepare(mutation).run();assert.equal(run.meta.changes,1);
+  assert.equal(calls.length,3);
+  for(const args of calls){assert.equal(args[2],CANARY_DATABASE.name);assert.ok(args.includes('--remote'));assert.ok(args.includes('--json'));}
+  const lines=(await readFile(join(dir,'cloudflare-d1-responses.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(lines.length,3);assert.equal(lines[0].metadata.rows_read,7);assert.equal(lines[1].response[0].meta.rows_written,1);
+  assert.equal(lines[2].response[0].success,true);assert.equal(JSON.stringify(lines).includes('synthetic-cloudflare-token'),false);
+  assert.equal(lines[0].sql,identitySql);assert.equal(lines[2].phase,'migrations');
+});
+
+test('Wrangler D1 ambiguity and evidence-write failures are recorded once and never retried',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'fdci-wrangler-d1-ambiguous-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const sql=canaryMigrationStatements()[0];let calls=0;
+  const database=createWranglerDatabase({phase:'migrations',evidenceDir:dir,redactValues:['synthetic-token'],
+    wranglerImpl:()=>{calls++;throw new Error('synthetic-token must never be saved');}});
+  await assert.rejects(database.prepare(sql).run(),/outcome is ambiguous/);assert.equal(calls,1);
+  const record=JSON.parse((await readFile(join(dir,'cloudflare-d1-responses.jsonl'),'utf8')).trim());
+  assert.equal(record.executionFailed,true);assert.equal(record.ambiguous,true);assert.equal(record.stdout,null);
+  assert.equal(JSON.stringify(record).includes('synthetic-token'),false);
+  const blocked=join(dir,'not-a-directory');writeFileSync(blocked,'');let writeCalls=0;
+  const noEvidence=createWranglerDatabase({phase:'migrations',evidenceDir:blocked,wranglerImpl:()=>{writeCalls++;return '[]';}});
+  await assert.rejects(noEvidence.prepare(sql).run(),/evidence could not be saved/);assert.equal(writeCalls,1);
+});
+
+test('real rollback and temporary-secret adapters use only the pinned Canary target and reconcile idempotently',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'fdci-rollback-adapter-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const measurement='5b8e5e4a-1c66-4ae5-90a2-9173e70af090',commands=[];
+  let active=measurement, secretPresent=true;
+  const envelope=result=>({success:true,errors:[],result});
+  const info={page:1,per_page:100,count:1,total_count:1,total_pages:1};
+  const bindings=(id,armed)=>[
+    {name:'DB',type:'d1',database_id:FDCI_CANARY_CONFIG.d1Id},
+    {name:'PUBLIC_SNAPSHOT',type:'durable_object_namespace',namespace_id:FDCI_CANARY_CONFIG.doNamespaceId},
+    ...[['FDCI_AUTOMATION_ENABLED','false'],['FDCI_CANARY_TEST_ENABLED','false'],['FDCI_EXTERNAL_ENABLED','false'],
+      ['FDCI_PERSONAL_ACTIONS_ENABLED','false'],['PUBLIC_SNAPSHOT_CANARY_ENABLED',armed?'true':'false'],
+      ['JUNTAS_CANARY_DATABASE_ID',FDCI_CANARY_CONFIG.d1Id],['LEGACY_SYNC_PAUSED','true'],['PUSH_DISPATCH_MODE','disabled'],
+      ...(id===FDCI_CANARY_CONFIG.rollbackVersionId?[['JUNTAS_CANARY_CODE_SHA',FDCI_CANARY_CONFIG.rollbackCodeSha]]:[])]
+      .map(([name,text])=>({name,type:'plain_text',text})),
+  ];
+  const fetchImpl=async input=>{
+    const url=new URL(input),path=url.pathname.replace(/^\/client\/v4/,'');
+    let body;
+    if(path.endsWith('/deployments')) body=envelope({deployments:[{id:'deployment',strategy:'percentage',
+      versions:[{version_id:active,percentage:100}]}],result_info:info});
+    else if(path.endsWith(`/versions/${measurement}`)) body=envelope({id:measurement,resources:{bindings:bindings(measurement,true)}});
+    else if(path.endsWith(`/versions/${FDCI_CANARY_CONFIG.rollbackVersionId}`)) body=envelope({id:FDCI_CANARY_CONFIG.rollbackVersionId,
+      resources:{bindings:bindings(FDCI_CANARY_CONFIG.rollbackVersionId,false)}});
+    else if(path.endsWith('/workers/subdomain')) body=envelope({subdomain:'fdci-test'});
+    else if(path.endsWith('/subdomain')) body=envelope({enabled:true,previews_enabled:false});
+    else if(path.endsWith('/schedules')) body=envelope({schedules:[]});
+    else if(path.endsWith('/workers/domains')) body={success:true,errors:null,result:[],result_info:{page:1,per_page:100,count:0,total_count:0}};
+    else if(path==='/zones') body=envelope([{id:'zone-test'}]);
+    else if(path.endsWith('/workers/routes')) body=envelope([]);
+    else throw new Error(`Unexpected simulated Cloudflare path ${path}`);
+    if(path.endsWith('/deployments')) body.result_info=info;
+    if(path==='/zones') body.result_info=info;
+    return new Response(JSON.stringify(body),{status:200});
+  };
+  const wranglerImpl=args=>{
+    commands.push(args);
+    if(args[0]==='versions'&&args[1]==='deploy'){active=FDCI_CANARY_CONFIG.rollbackVersionId;return 'rollback deployed';}
+    if(args[0]==='secret'&&args[1]==='list') return JSON.stringify(secretPresent?[{name:'PUBLIC_SNAPSHOT_CANARY_SECRET'}]:[]);
+    if(args[0]==='secret'&&args[1]==='delete'){secretPresent=false;return 'deleted';}
+    throw new Error(`Unexpected simulated Wrangler command ${args.slice(0,2).join(' ')}`);
+  };
+  const ops=createCanaryOperations({evidenceDir:join(root,'evidence'),experimentDir:join(root,'experiment'),token:'synthetic',
+    canarySecret:'temporary-synthetic-secret',fetchImpl,wranglerImpl,expectedMigrationObjectsImpl:async()=>[]});
+  await ops.rollback({measurementVersionId:measurement});
+  assert.equal(active,FDCI_CANARY_CONFIG.rollbackVersionId);
+  await ops.rollback({measurementVersionId:measurement});
+  assert.equal(commands.filter(args=>args[0]==='versions').length,1,'Rollback must not redeploy after reconciliation');
+  assert.ok(commands.filter(args=>args[0]==='versions').every(args=>args.includes(`${FDCI_CANARY_CONFIG.rollbackVersionId}@100`)));
+  await ops.removeTemporarySecret();
+  await ops.removeTemporarySecret();
+  assert.equal(commands.filter(args=>args[0]==='secret'&&args[1]==='delete').length,1);
+  assert.ok(commands.every(args=>!args.join(' ').includes('temporary-synthetic-secret')));
+});
 
 test('prepare has no writes; explicit phrase gates migrations, fixture, exactly two GETs and full close/restore/rollback',async t=>{
   const s=await setup(t);const statePath=join(s.root,'state.json');
@@ -89,12 +184,40 @@ test('prepare has no writes; explicit phrase gates migrations, fixture, exactly 
     confirmation:EXPERIMENT_CONFIRMATION,panelMetrics:panel(s.now().toISOString())});
   assert.equal(executing.status,'AWAITING_PANEL_METRICS');assert.deepEqual(s.counts.gets,['cold','hot']);
   assert.equal(s.counts.preflight,2);assert.equal(s.counts.verifyBackup,1);assert.equal(s.counts.migrations,1);assert.equal(s.counts.fixture,1);
+  assert.equal(s.counts.close,1);assert.equal(s.counts.restore,1);assert.equal(s.counts.rollback,1);assert.equal(s.counts.secret,1);
+  assert.equal(s.counts.verifyFinal,1);
   const evidence={timestamp:s.now().toISOString(),measurements:[
     {kind:'cold',rayId:'ray-cold',versionId:'version-canary',http:200,workerCpuMs:3,durableObjectCpuMs:40,d1Queries:6,tracesVerified:true},
     {kind:'hot',rayId:'ray-hot',versionId:'version-canary',http:200,workerCpuMs:2,durableObjectCpuMs:4,d1Queries:0,tracesVerified:true}]};
   const final=await runFdciCanaryExperiment({mode:'finalize',ops:s.ops,statePath,clock:s.now,panelMetrics:evidence});
-  assert.equal(final.status,'PASS');assert.equal(final.finalPhase,'SECRET_REMOVED');
+  assert.equal(final.status,'PASS');assert.equal(final.finalPhase,'METRICS_REVIEWED');
   assert.equal(s.counts.close,1);assert.equal(s.counts.restore,1);assert.equal(s.counts.rollback,1);assert.equal(s.counts.secret,1);
+  assert.equal((await s.db.prepare('SELECT count(*) AS n FROM publications').first()).n,s.baseline.publicationCount);
+});
+
+test('the real Postdeploy preflight contract reaches prepare and execute; quotas reconcile against GraphQL',async t=>{
+  const s=await setup(t);const statePath=join(s.root,'state.json');
+  const clients={
+    config:{inspect:async()=>({worker:CANARY_DO_TARGET.worker,workersDev:{host:'fdci.test.workers.dev'},
+      activeDeployment:{versions:[{versionId:'closed-candidate',percentage:100}]}})},
+    database:s.db,expectedMigrationObjects:s.baseline.migrationObjects,
+    quota:{inspect:async()=>({timestamp:s.now().toISOString(),status:'INDETERMINADO',requiredManual:[],
+      observed:{workersRequests:10_000,d1RowsRead:10_000,d1RowsWritten:10_000,doRequests:10_000},
+      metrics:{workersRequests:{margin:90_000},d1RowsRead:{marginLowerBound:3_000_000}}})},
+    do:{inspect:async()=>s.doEvidence},
+  };
+  const realPreflight=()=>runFdciPreflight({phase:'postdeploy',token:'synthetic-read-token',canarySecret:'synthetic-secret',
+    evidenceDir:join(s.root,'preflight'),clock:s.now,clients});
+  const actual=await realPreflight();
+  assert.ok(actual.checks.config.ok&&actual.checks.baseline.ok&&actual.checks.doInventory.ok&&actual.checks.quota.ok);
+  const ops={...s.ops,preflight:realPreflight,captureBaseline:async()=>s.baseline};
+  const prepared=await runFdciCanaryExperiment({mode:'prepare',ops,statePath,clock:s.now});
+  assert.equal(prepared.status,'AWAITING_OWNER_CONFIRMATION');
+  const result=await runFdciCanaryExperiment({mode:'execute',ops,statePath,clock:s.now,
+    confirmation:EXPERIMENT_CONFIRMATION,panelMetrics:panel(s.now().toISOString())});
+  assert.equal(result.status,'AWAITING_PANEL_METRICS');assert.deepEqual(s.counts.gets,['cold','hot']);
+  assert.equal(s.counts.close,1);assert.equal(s.counts.restore,1);assert.equal(s.counts.rollback,1);
+  assert.equal(s.counts.secret,1);assert.ok(result.cleanupCompletedAt);
   assert.equal((await s.db.prepare('SELECT count(*) AS n FROM publications').first()).n,s.baseline.publicationCount);
 });
 
@@ -108,19 +231,33 @@ test('failed cold GET stops before hot GET and still closes, restores and rolls 
   assert.equal((await s.db.prepare('SELECT count(*) AS n FROM publications').first()).n,s.baseline.publicationCount);
 });
 
-test('persistent state allows one explicit restore resume and rejects a second',async t=>{
+test('ambiguous restoration gets one reconciled resume without repeating GETs or earlier writes',async t=>{
   const s=await setup(t);const statePath=join(s.root,'state.json');
   await runFdciCanaryExperiment({mode:'prepare',ops:s.ops,statePath,clock:s.now});
-  await runFdciCanaryExperiment({mode:'execute',ops:s.ops,statePath,clock:s.now,
-    confirmation:EXPERIMENT_CONFIRMATION,panelMetrics:panel(s.now().toISOString())});
-  const failingOps={...s.ops,restore:async()=>{throw new Error('simulated ambiguous restore result');}};
-  const evidence={timestamp:s.now().toISOString(),measurements:[
-    {kind:'cold',rayId:'ray-cold',versionId:'version-canary',http:200,workerCpuMs:3,durableObjectCpuMs:40,d1Queries:6,tracesVerified:true},
-    {kind:'hot',rayId:'ray-hot',versionId:'version-canary',http:200,workerCpuMs:2,durableObjectCpuMs:4,d1Queries:0,tracesVerified:true}]};
-  await assert.rejects(runFdciCanaryExperiment({mode:'finalize',ops:failingOps,statePath,clock:s.now,panelMetrics:evidence}),/Finalization stopped safely/);
+  let restoreCalls=0;
+  const failingOps={...s.ops,restore:async args=>{if(++restoreCalls===1)throw new Error('simulated ambiguous restore result');return s.ops.restore(args);}};
+  await assert.rejects(runFdciCanaryExperiment({mode:'execute',ops:failingOps,statePath,clock:s.now,
+    confirmation:EXPERIMENT_CONFIRMATION,panelMetrics:panel(s.now().toISOString())}),/D1 restoration failed/);
+  assert.equal(s.counts.gets.length,2);assert.equal(s.counts.close,1);assert.equal(s.counts.rollback,0);
   const resumed=await runFdciCanaryExperiment({mode:'recover',ops:s.ops,statePath,token:'synthetic',canarySecret:'synthetic',clock:s.now});
-  assert.equal(resumed.status,'SECRET_REMOVED');assert.equal(s.counts.gets.length,2);
-  assert.equal((await runFdciCanaryExperiment({mode:'recover',ops:s.ops,statePath,clock:s.now})).status,'SECRET_REMOVED');
+  assert.equal(resumed.status,'ROLLBACK_VERIFIED');assert.equal(restoreCalls,1);assert.equal(s.counts.restore,1);
+  assert.equal(s.counts.gets.length,2);assert.equal(s.counts.close,1);assert.equal(s.counts.rollback,1);assert.equal(s.counts.secret,1);
+  assert.equal((await runFdciCanaryExperiment({mode:'recover',ops:s.ops,statePath,clock:s.now})).status,'ROLLBACK_VERIFIED');
+  assert.equal(s.counts.gets.length,2);assert.equal(s.counts.restore,1);assert.equal(s.counts.rollback,1);
+});
+
+test('restoration retry ceiling applies on execute and recover paths',async t=>{
+  const s=await setup(t);const statePath=join(s.root,'state.json');let restoreCalls=0;
+  const alwaysAmbiguous={...s.ops,restore:async()=>{restoreCalls++;throw new Error('ambiguous local outcome');}};
+  await runFdciCanaryExperiment({mode:'prepare',ops:s.ops,statePath,clock:s.now});
+  await assert.rejects(runFdciCanaryExperiment({mode:'execute',ops:alwaysAmbiguous,statePath,clock:s.now,
+    confirmation:EXPERIMENT_CONFIRMATION,panelMetrics:panel(s.now().toISOString())}),/D1 restoration failed/);
+  await assert.rejects(runFdciCanaryExperiment({mode:'recover',ops:alwaysAmbiguous,statePath,token:'synthetic',
+    canarySecret:'synthetic',clock:s.now}),/ambiguous local outcome/);
+  assert.equal(restoreCalls,2);assert.equal(s.counts.gets.length,2);assert.equal(s.counts.close,1);
+  await assert.rejects(runFdciCanaryExperiment({mode:'recover',ops:s.ops,statePath,token:'synthetic',
+    canarySecret:'synthetic',clock:s.now}),/restoration resume has already been used/);
+  assert.equal(restoreCalls,2);assert.equal(s.counts.rollback,0);assert.equal(s.counts.secret,0);
 });
 
 test('restart during ambiguous window deployment closes first, reconciles, restores and rolls back',async t=>{
@@ -132,7 +269,7 @@ test('restart during ambiguous window deployment closes first, reconciles, resto
   writeFileSync(statePath,JSON.stringify(state));
   const recovered=await runFdciCanaryExperiment({mode:'recover',ops:s.ops,statePath,token:'synthetic',
     canarySecret:'synthetic',clock:s.now});
-  assert.equal(recovered.status,'SECRET_REMOVED');
+  assert.equal(recovered.status,'ROLLBACK_VERIFIED');
   assert.equal(s.counts.gets.length,0);assert.equal(s.counts.migrations,0);assert.equal(s.counts.fixture,0);
   assert.equal(s.counts.close,1);assert.equal(s.counts.restore,1);assert.equal(s.counts.rollback,1);assert.equal(s.counts.secret,1);
   assert.equal((await s.db.prepare('SELECT count(*) AS n FROM publications').first()).n,s.baseline.publicationCount);

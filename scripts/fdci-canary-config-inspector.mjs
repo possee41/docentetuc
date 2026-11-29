@@ -46,9 +46,14 @@ function redactRawBody(rawBody, response) {
 }
 
 export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.fetch, evidenceDir = evidenceDefault,
-  requireRollbackActive = false }) {
+  requireRollbackActive = false, allowedMeasurementVersionId = null }) {
   assert.equal(typeof token, 'string');
   assert.ok(token.length > 0 && !/[\r\n]/.test(token), 'A Cloudflare API token is required');
+  if (allowedMeasurementVersionId !== null) {
+    assert.match(allowedMeasurementVersionId, /^[a-f\d-]{36}$/i, 'A pinned Canary measurement version is required');
+    assert.notEqual(allowedMeasurementVersionId, FDCI_CANARY_CONFIG.rollbackVersionId,
+      'The historical rollback cannot be designated as a measurement version');
+  }
   assert.equal(typeof fetchImpl, 'function');
   let sequence = 0;
   const base = `/accounts/${FDCI_CANARY_CONFIG.accountId}`;
@@ -159,6 +164,8 @@ export function createFdciCanaryConfigInspector({ token, fetchImpl = globalThis.
             'The rollback version must match the verified historical code');
           assert.ok(canaryFlag === undefined || canaryFlag === 'false',
             'Rollback Canary flag must be absent or explicitly false');
+        } else if (version_id === allowedMeasurementVersionId) {
+          assert.equal(canaryFlag, 'true', 'The pinned measurement version must be the only explicitly armed version');
         } else assert.equal(canaryFlag, 'false', 'New Canary candidate must explicitly keep measurements disabled');
         assert.equal(vars.get('LEGACY_SYNC_PAUSED'), 'true', 'Legacy sync must remain paused');
         assert.equal(vars.get('PUSH_DISPATCH_MODE'), 'disabled', 'Push dispatch must remain disabled');
