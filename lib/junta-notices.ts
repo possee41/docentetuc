@@ -117,7 +117,10 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
   const contentPrefixes = blocks.map(block => withoutHeading(block.text));
   for (const block of blocks) {
     const lines = block.text.split("\n").filter(Boolean);
-    const published = block.publishedAt || lines.slice(0, 4).map(datedLine).find(Boolean) || null;
+    const inlinePublished = lines.slice(0, 3).map((line) => line.match(/\b\d{1,2}\/\d{1,2}\/(?:\d{4}|\d{2})\b/)?.[0]).find(Boolean);
+    const rawPublished = inlinePublished || lines.slice(1, 4).find((x) => /^\d{1,2}\/\d{1,2}\/(?:\d{4}|\d{2})$/.test(x.trim()));
+    const inlineValue = rawPublished ? parseOfficialDate(rawPublished.replace(/\/(\d{2})$/, "/20$1"))?.value || null : null;
+    const published = block.publishedAt || inlineValue || lines.slice(0, 4).map(datedLine).find(Boolean) || null;
     const meaningful = lines.filter(x => !heading.test(x) && !datedLine(x) && !/^(?:NIVEL SUPERIOR|MODALIDAD .+|LLAMADO ABIERTO|INFORMA\s*:?)$/i.test(x) && !/^JUNTA DE CLASIFICACI[OÓ]N.{0,130}(?:INFORMA\s*:?)?$/i.test(x));
     const title = meaningful.slice(0, 2).join(" · ").slice(0, 220) || lines.find(x => !datedLine(x)) || "Comunicado";
     // The official document has no per-notice URL or ID. The dated lead is
