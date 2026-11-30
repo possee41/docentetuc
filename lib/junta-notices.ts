@@ -96,12 +96,19 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
     const key = `${root.externalId}|${block.section}|${published || ""}|${extractCodes(block.text).join(",")}|${normalizeOfficialText(block.text).replace(/\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}:\d{2}/g, "@date")}`;
     const anchor = noticeAnchor(key);
     if (seen.has(anchor)) continue; seen.add(anchor);
+    const stableText = normalizeOfficialText(block.text).replace(/\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}:\d{2}/g, "@date");
     const existing = previous.find(x => {
-      try { return JSON.parse(x.metadata || "{}").official?.noticeKey === anchor; } catch { return false; }
+      try {
+        const official = JSON.parse(x.metadata || "{}").official;
+        if (official?.noticeKey === anchor) return true;
+        if (official?.sourceRootId !== root.id) return false;
+        return normalizeOfficialText(x.summary || "") === normalizeOfficialText(block.text)
+          || official?.textFingerprint === stableText;
+      } catch { return false; }
     });
     const id = existing?.id || `notice:${root.externalId}:${anchor}`;
     const source = { id, source: "Junta", url: root.officialUrl, publishedAt: published, excerpt: block.text };
-    const m = classifyJuntaBlock(block, root.junta, source); m.noticeKey = anchor; m.sourceRootId = root.id; m.sourceCategory = root.category; m.section = block.section;
+    const m = classifyJuntaBlock(block, root.junta, source); m.noticeKey = anchor; m.textFingerprint = stableText; m.sourceRootId = root.id; m.sourceCategory = root.category; m.section = block.section;
     const category = m.entity === "event" ? "Actos de designación" : m.entity === "opportunity" ? "Llamados abiertos" : m.topics.includes("CLASIFICACION_PENDIENTE") ? "Clasificación pendiente" : "Comunicados";
     const title = lines.filter(x => !/^COMUNICADO|^\d{1,2}\/|^LLAMADO ABIERTO$/i.test(x)).slice(0, 2).join(" · ").slice(0, 220) || lines[0];
     const appointment = m.facts.designation;
