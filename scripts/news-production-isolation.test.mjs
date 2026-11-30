@@ -221,6 +221,11 @@ test('production gateway is disabled by default, rejects foreign D1/source and c
 test('News workflow and worker stay manual, closed and Cron-free', () => {
   const yaml = readFileSync(new URL('../.github/workflows/news-discovery.yml', import.meta.url), 'utf8');
   assert(!/^\s*schedule:/m.test(yaml));
+  // The daily production cron is prepared but must stay commented until activation.
+  assert.match(yaml, /#\s*schedule:/);
+  assert.match(yaml, /#\s*- cron: '47 11 \* \* \*'/);
+  assert.match(yaml, /github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'/);
+  assert.match(yaml, /github\.event_name == 'schedule' && 'false'/);
   assert.match(yaml, /dry_run:[\s\S]*?default: true/);
   assert.match(yaml, /github\.run_attempt == 1/);
   assert.match(yaml, /NEWS_PRODUCTION_ENABLED == 'true'/);
