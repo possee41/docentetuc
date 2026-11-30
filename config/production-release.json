@@ -18,7 +18,6 @@
     "components/padrones-section.tsx",
     "components/community-phase-3a.tsx",
     "lib/recent-comunicados.ts",
-    "lib/sime-catalog.ts",
     "lib/ai-web.ts",
     "lib/web-search.ts",
     "lib/news-admin.ts",
