@@ -38,8 +38,8 @@ test("retención y push tienen invocaciones distintas; el disparador de sync ret
     return Response.json({ ok: true });
   }, false, "external"), "retention");
   assert.deepEqual(externalPaths, ["/api/community/retention"]);
-  assert.equal(config.vars.AI_WEB_SEARCH_ENABLED, "0");
-  assert.equal(config.vars.PUSH_DISPATCH_MODE, "disabled");
+  assert.equal(config.vars.AI_PROVIDER, "gemini");
+  assert.equal(config.vars.AI_MODEL, "gemini-3.5-flash-lite");
   const disabledPaths: string[] = [];
   assert.equal(await runScheduledTask("2-57/5 * * * *", "synthetic-secret", async (request: Request) => {
     disabledPaths.push(new URL(request.url).pathname);

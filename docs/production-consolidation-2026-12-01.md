@@ -124,5 +124,69 @@ Resultado actual: `PRODUCTION_RELEASE_OK 24 files, 34 migrations`.
 | Build + prepare-worker | 0 |
 | Control de release | OK (24 archivos, 34 migraciones) |
 
+## 8. Entrega final de Comunicados
+
+Se integró el commit `5c9faf1` de `local/comunicados-final-paginacion` (y su guía
+`bcdf254`):
+
+- `/api/boards/comunicados` ahora pagina de verdad: `LIMIT 21` con cursor de 20.
+- Se elimina el endpoint de 200 registros y el filtro histórico incorrecto.
+- `app/docente-app.tsx` usa paginación de servidor, rango 7/30/todos, Junta y
+  búsqueda; se eliminó la sección cliente duplicada.
+- `lib/comunicado-documents` y pruebas asociadas quedan incluidas.
+
+Resultado D1: 48 Comunicados reales; el endpoint ya no promete 200.
+
+## 9. Auditoría de workflows
+
+Workflows incorporados por el merge, sin activar ninguno nuevo:
+
+| Workflow | Estado |
+|---|---|
+| `news-discovery.yml` | Activo de producción; Cron 08:47; Noticias sigue suspendida por variable |
+| `comunicados-daily-production.yml` | Activo de producción; 08:07 |
+| `daily-production-sources.yml` | Activo de producción; 06:07/07:07/07:37 SIME/INFoD/CeNET |
+| `daily-public-sources.yml` | Manual |
+| `fdci-gateway-import.yml` | Manual; Cron comentado |
+| `juntas-maintenance-production.yml` | Manual; Cron comentado |
+| `fdci-static-catalog-pilot.yml` | Manual |
+| `materialize-notifications.yml`, `notices-reminders.yml` | Manual; Cron comentado |
+| `cenet/infd/juntas-import.yml` | Manual; Cron comentado |
+| `build/lint/official-source-check` | Solo push a rama aislada; sin deploy |
+| `news-candidates.yml` | **Eliminado**: flujo legacy con D1 directo, ausente en producción |
+
+No se activó ni alteró ningún horario. Los crons activos son los mismos de
+producción más el mantenimiento restaurado (`1 * * * *` + `2-57/5 * * * *`).
+
+## 10. Variables de IA, push y mantenimiento
+
+La versión activa `d3bba697` expone `AI_PROVIDER=gemini` y
+`AI_MODEL=gemini-3.5-flash-lite`; los secretos de IA/push no se tocan. La
+configuración consolidada conserva exactamente esas variables y usa
+`keep_vars: true`, por lo que no sobrescribe secretos ni variables existentes.
+No se agregan `AI_WEB_SEARCH_ENABLED`, `PUSH_DISPATCH_MODE` ni
+`LEGACY_SYNC_PAUSED`: no están en la versión activa.
+
+Los dos crons de mantenimiento se conservan porque `SCHEDULED_TASKS` usa
+`1 * * * *` (retención) y `2-57/5 * * * *` (push); el config productivo anterior
+solo tenía `*/5`, lo que impedía el despacho de retención.
+
+## 11. Control previo reforzado
+
+`verify-production-release.mjs` ahora exige además:
+
+- `HEAD` exacto al SHA autorizado;
+- árbol de trabajo limpio (archivos rastreados);
+- actualización y existencia de `origin/release/production-consolidated-20261130`;
+- crons exactos y binding D1 exacto;
+- inventario no vacío de `dist/server/worker-entry.mjs`, `dist/server/index.js` y
+  `dist/client/_next/static`;
+- pruebas funcionales de Noticias, admin, público, padrones y recuperación;
+- ausencia de workflows de deploy sin `concurrency`;
+- SHA de deploy descendiente de la rama de integración.
+
+## 12. Estado final
+
 No se desplegó, no se escribió D1, no se aplicaron migraciones y no se tocaron
-Durable Objects ni automatizaciones.
+Durable Objects ni automatizaciones. PublicSnapshot sigue pendiente de una
+ventana independiente.

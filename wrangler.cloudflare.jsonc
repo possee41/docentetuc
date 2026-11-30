@@ -6,9 +6,6 @@
   "keep_vars": true,
   "preview_urls": false,
   "vars": {
-    "LEGACY_SYNC_PAUSED": "true",
-    "AI_WEB_SEARCH_ENABLED": "0",
-    "PUSH_DISPATCH_MODE": "disabled",
     "AI_PROVIDER": "gemini",
     "AI_MODEL": "gemini-3.5-flash-lite"
   },
