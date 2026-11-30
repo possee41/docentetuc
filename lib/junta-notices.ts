@@ -90,7 +90,8 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
   const seen = new Set<string>(), result: CollectedPublication[] = [];
   for (const block of splitNoticeBlocks(raw)) {
     const lines = block.text.split("\n").filter(Boolean);
-    const rawPublished = lines.slice(1, 4).find(x => /^\d{1,2}\/\d{1,2}\/(?:\d{4}|\d{2})$/.test(x.trim()));
+    const inlinePublished = lines.slice(0, 3).map((line) => line.match(/\b\d{1,2}\/\d{1,2}\/(?:\d{4}|\d{2})\b/)?.[0]).find(Boolean);
+    const rawPublished = inlinePublished || lines.slice(1, 4).find((x) => /^\d{1,2}\/\d{1,2}\/(?:\d{4}|\d{2})$/.test(x.trim()));
     const published = rawPublished ? parseOfficialDate(rawPublished.replace(/\/(\d{2})$/, "/20$1"))?.value || null : null;
     const key = `${root.externalId}|${block.section}|${published || ""}|${extractCodes(block.text).join(",")}|${normalizeOfficialText(block.text).replace(/\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}:\d{2}/g, "@date")}`;
     const anchor = noticeAnchor(key);
