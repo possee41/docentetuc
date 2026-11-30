@@ -1,9 +1,9 @@
 // Brief, bounded canary probe for the News-only runtime.
 //
 // It never touches production: the origin must be the isolated canary Worker.
-// Each cycle performs identity, lease open, one synthetic import and lease close,
-// so the native invocation sample includes the whole write path. RSS and HTML are
-// not fetched here; this only certifies the Worker runtime and D1 path.
+// Each cycle performs identity (once), lease open, one synthetic import and lease
+// close inside a finally, so a failure can never leave the write gate open. It
+// stops at the first unexpected status or ACK and never retries automatically.
 //
 // Usage (only during an authorized canary window):
 //   $env:NEWS_FREE_PROBE_CONFIRM='CONFIRM'
@@ -23,7 +23,7 @@ const sha = process.env.NEWS_FREE_PROBE_SHA || '';
 if (process.env.NEWS_FREE_PROBE_CONFIRM !== 'CONFIRM') throw new Error('PROBE_NOT_CONFIRMED');
 if (origin !== canaryOrigin) throw new Error('PROBE_ORIGIN_NOT_CANARY');
 if (!/^[A-Za-z0-9_-]{32,}$/.test(secret)) throw new Error('PROBE_SECRET_INVALID');
-if (!Number.isInteger(cycles) || cycles < 10 || cycles > 60) throw new Error('PROBE_CYCLES_INVALID');
+if (!Number.isInteger(cycles) || cycles < 10 || cycles > 30) throw new Error('PROBE_CYCLES_INVALID');
 if (sha && !/^[a-f0-9]{40}$/.test(sha)) throw new Error('PROBE_SHA_INVALID');
 
 const feed = NEWS_SOURCES[0];
@@ -43,53 +43,96 @@ async function call(path, init) {
 }
 
 function stats(values) {
+  if (!values.length) return { count: 0, p50: null, p95: null, max: null };
   const sorted = [...values].sort((a, b) => a - b);
   const at = (p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))];
   return { count: sorted.length, p50: Number(at(0.5).toFixed(3)), p95: Number(at(0.95).toFixed(3)),
     max: Number(sorted[sorted.length - 1].toFixed(3)) };
 }
 
-const phases = { identity: [], open: [], import: [], close: [] };
-const failures = [];
-const expect = (name, result, status) => {
-  if (result.status !== status) failures.push(`${name}:${result.status}:${result.body?.error ?? ''}`);
-  return result;
-};
+function assertAck(result, cycle) {
+  const body = result.body;
+  if (result.status !== 200 || !body) throw new Error(`ACK_HTTP_${result.status}`);
+  if (body.status !== 'OK' || body.autoPublish !== false || body.notifications !== false || body.totalReceived !== 1)
+    throw new Error('ACK_INVALID');
+  const resultCounts = body.result;
+  if (!resultCounts || resultCounts.skipped !== 0 ||
+      resultCounts.created + resultCounts.updated + resultCounts.unchanged !== 1)
+    throw new Error('ACK_COUNTS_INVALID');
+  if (cycle === 0 ? resultCounts.created !== 1 || resultCounts.unchanged !== 0
+    : resultCounts.created !== 0 || resultCounts.unchanged !== 1)
+    throw new Error(`ACK_DEDUPE_INVALID_C${cycle}`);
+  return resultCounts;
+}
 
-const identity = await expect('identity', await call('/api/internal/import-identity?source=news', { headers }), 200);
-if (identity.body?.name !== canaryDatabase.name || identity.body?.id !== canaryDatabase.id)
-  failures.push(`identity:${identity.body?.name}:${identity.body?.id}`);
+const phases = { identity: [], open: [], import: [], close: [] };
+const created = [];
+const deduplicated = [];
+const closed = [];
+let fatal = null;
+let requests = 0;
+
+// Identity is a hard gate: a wrong Worker/D1 stops the run before any lease.
+const identity = await call('/api/internal/import-identity?source=news', { headers });
+requests++;
+if (identity.status !== 200 || identity.body?.name !== canaryDatabase.name || identity.body?.id !== canaryDatabase.id) {
+  console.error(JSON.stringify({ fatal: 'IDENTITY_MISMATCH', status: identity.status,
+    name: identity.body?.name ?? null, id: identity.body?.id ?? null }, null, 2));
+  process.exit(1);
+}
 
 for (let cycle = 0; cycle < cycles; cycle++) {
   const owner = `free-probe-${Date.now()}-${cycle}`;
-  phases.identity.push(identity.ms);
-  const opened = await expect('open', await call('/api/internal/import-gate', { method: 'POST', headers: json,
-    body: JSON.stringify({ source: 'news', action: 'open', ttlSeconds: 60, owner }) }), 200);
-  phases.open.push(opened.ms);
-  if (opened.status === 200) {
-    const imported = await expect('import', await call('/api/internal/news-discovery', { method: 'POST',
+  let opened = false;
+  try {
+    const open = await call('/api/internal/import-gate', { method: 'POST', headers: json,
+      body: JSON.stringify({ source: 'news', action: 'open', ttlSeconds: 60, owner }) });
+    requests++;
+    if (open.status !== 200 || open.body?.ok !== true) throw new Error(`OPEN_${open.status}`);
+    opened = true;
+    phases.open.push(open.ms);
+
+    const imported = await call('/api/internal/news-discovery', { method: 'POST',
       headers: { ...json, 'X-Import-Gate-Owner': owner },
-      body: JSON.stringify({ articles: [article], maxCandidates: 1 }) }), 200);
+      body: JSON.stringify({ articles: [article], maxCandidates: 1 }) });
+    requests++;
     phases.import.push(imported.ms);
-    if (imported.body?.autoPublish !== false || imported.body?.notifications !== false) failures.push('import:ack');
-    const closed = await expect('close', await call('/api/internal/import-gate', { method: 'POST', headers: json,
-      body: JSON.stringify({ source: 'news', action: 'close', owner }) }), 200);
-    phases.close.push(closed.ms);
+    const counts = assertAck(imported, cycle);
+    if (cycle === 0) created.push(counts.created); else deduplicated.push(counts.unchanged);
+  } catch (error) {
+    fatal = error instanceof Error ? error.message : 'UNKNOWN';
+  } finally {
+    if (opened) {
+      try {
+        const close = await call('/api/internal/import-gate', { method: 'POST', headers: json,
+          body: JSON.stringify({ source: 'news', action: 'close', owner }) });
+        requests++;
+        if (close.status !== 200 || close.body?.ok !== true || close.body?.closed !== true)
+          throw new Error(`CLOSE_${close.status}`);
+        phases.close.push(close.ms);
+        closed.push(true);
+      } catch (error) {
+        fatal = fatal || (error instanceof Error ? error.message : 'CLOSE_FAILED');
+      }
+    }
   }
+  if (fatal) break;
 }
 
+// The gate must be closed after the last cycle: no lease, no write path.
 const postLease = await call('/api/internal/news-discovery', { method: 'POST',
   headers: { ...json, 'X-Import-Gate-Owner': 'free-probe-final' },
   body: JSON.stringify({ articles: [article], maxCandidates: 1 }) });
+requests++;
+const closedGateIs503 = postLease.status === 503 && postLease.body?.error === 'IMPORT_DISABLED';
 
 console.log(JSON.stringify({
   origin, sha: sha || null, cycles, articleUrl: url,
-  identityStatus: identity.status,
-  requests: 1 + phases.open.length + phases.import.length + phases.close.length + 1,
+  identityStatus: identity.status, requests,
   phases: Object.fromEntries(Object.entries(phases).map(([name, list]) => [name, stats(list)])),
-  postLeaseStatus: postLease.status,
-  postLeaseError: postLease.body?.error ?? null,
-  closedGateIs503: postLease.status === 503 && postLease.body?.error === 'IMPORT_DISABLED',
-  failures,
+  created, deduplicated, closedCycles: closed.length,
+  postLeaseStatus: postLease.status, postLeaseError: postLease.body?.error ?? null,
+  closedGateIs503, fatal,
 }, null, 2));
-if (failures.length) process.exitCode = 1;
+if (fatal || !closedGateIs503 || created[0] !== 1 || deduplicated.length !== cycles - 1 ||
+    deduplicated.some((value) => value !== 1) || closed.length !== cycles) process.exitCode = 1;
