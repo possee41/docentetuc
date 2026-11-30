@@ -137,6 +137,16 @@ Se integró el commit `5c9faf1` de `local/comunicados-final-paginacion` (y su gu
 
 Resultado D1: 48 Comunicados reales; el endpoint ya no promete 200.
 
+Se incorporaron además `cfd4f61` (paginación real y eliminación del filtro
+reciente obligatorio), `0455f79` (diagnóstico de sincronización) y `d0b4c29`
+(fechas publicadas en encabezados inline). La reparación de `d0b4c29` se concilió
+con la implementación avanzada de `lib/junta-notices.ts`: se conservaron título,
+clave estable y compatibilidad de IDs, agregando la extracción de fecha inline
+solo como fallback. No se reemplazó el archivo.
+
+Verificación: `/api/boards/comunicados?range=all` pagina de 20 en 20 y recorre los
+48 históricos; las pruebas usan la consulta real y el cursor.
+
 ## 9. Auditoría de workflows
 
 Workflows incorporados por el merge, sin activar ninguno nuevo:
@@ -185,7 +195,23 @@ solo tenía `*/5`, lo que impedía el despacho de retención.
 - ausencia de workflows de deploy sin `concurrency`;
 - SHA de deploy descendiente de la rama de integración.
 
-## 12. Estado final
+## 13. Despliegue seguro previsto
+
+```powershell
+node scripts/run-framework.mjs build
+node scripts/prepare-worker.mjs
+node scripts/verify-production-release.mjs --authorized-sha <SHA> --deploy-sha <SHA> --fetch
+Get-FileHash dist/server/worker-entry.mjs, dist/server/index.js -Algorithm SHA256
+node node_modules/wrangler/bin/wrangler.js deploy -c wrangler.cloudflare.jsonc
+```
+
+Antes de desplegar: confirmar que `docentetuc` sigue en `d3bba697…` y que no hay
+ejecuciones activas. Después: verificar `/`, `/api/news` (13), `/api/admin/news`
+(401), `/api/boards/comunicados?range=all` (20 por página, 48 históricos),
+`/api/public-app`, `/comunidad`, CPU/errores/1102 y D1. Rollback: versión
+`d3bba697…`; no restaurar D1.
+
+## 14. Estado final
 
 No se desplegó, no se escribió D1, no se aplicaron migraciones y no se tocaron
 Durable Objects ni automatizaciones. PublicSnapshot sigue pendiente de una

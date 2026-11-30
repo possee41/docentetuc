@@ -18,6 +18,7 @@
     "components/padrones-section.tsx",
     "components/community-phase-3a.tsx",
     "lib/recent-comunicados.ts",
+    "lib/junta-notices.ts",
     "lib/ai-web.ts",
     "lib/web-search.ts",
     "lib/news-admin.ts",
