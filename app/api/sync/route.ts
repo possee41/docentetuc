@@ -15,6 +15,7 @@ import { assessSourceSync, missingAfterValidatedSync, publicationLifecycle, Sour
 import { collectSourcePages, fetchSourceJson } from "@/lib/source-fetch";
 import { fromStoredPublication, officialMetadata, officialLifecycle, readMetadata, withOfficial } from "@/lib/official-publication";
 import { applySimeDetail, normalizeSimeVacancy, selectSimeDetails, validSimeDetail, type SimeVacancy, type SimeDetail } from "@/lib/sime-publications";
+import { simeSyncTimestampColumnsAvailable, syncStateUpdateStatement } from "@/lib/sync-health";
 import { classifyDriveReference, documentReference, extractJuntaNotices } from "@/lib/junta-notices";
 import { BOARD_PORTAL, parseBoardPlacements } from "@/lib/board-sources";
 import { officialChange, reconcileOfficialPublications } from "@/lib/official-reconciliation";
@@ -294,6 +295,7 @@ async function usefulPublications(): Promise<Publication[]> {
 
 async function runSync() {
   const db = getD1();
+  const hasSimeTimestampColumns = await simeSyncTimestampColumnsAvailable(db);
   const previous = await db.prepare("SELECT id, external_id, official_url, source_published_at, source, category, kind, status, source_status, registration_open_at, registration_close_at, expires_at, content_hash, starts_at, ends_at, metadata, normalized_status, title, summary, level, area, junta, location, shift, character, source_updated_at FROM publications").all<{ id: string; external_id: string; official_url: string; source_published_at: string | null; source: string; category: string; kind: string; status: string; source_status: string; registration_open_at: string | null; registration_close_at: string | null; expires_at: string | null; content_hash: string; starts_at: string | null; ends_at: string | null; metadata: string; normalized_status: string; title: string; summary: string; level: string; area: string; junta: string; location: string; shift: string; character: string; source_updated_at: string | null }>();
   let rowsRead = Number(previous.meta?.rows_read || previous.results.length);
   const old = new Map(previous.results.map((row) => [row.id, row]));
@@ -517,16 +519,8 @@ async function runSync() {
     const metrics = metricsFor(source), { item } = metrics;
     const changedCount = metrics.created + metrics.updated + metrics.removed;
     const itemCount = item.current.length;
-    return db.prepare(`UPDATE sync_state SET
-      synced_at=CASE WHEN ?='OK' THEN ? ELSE synced_at END,
-      item_count=CASE WHEN ? IN ('OK','PARTIAL') THEN ? ELSE item_count END,
-      error=CASE WHEN ?='OK' THEN NULL ELSE ? END,
-      last_successful_sync_at=CASE WHEN ?='OK' THEN ? ELSE last_successful_sync_at END,
-      last_official_query_success_at=CASE WHEN source='SIME' AND ? IN ('OK','PARTIAL') THEN ? ELSE last_official_query_success_at END,
-      last_partial_sync_at=CASE WHEN source='SIME' AND ?='PARTIAL' THEN ? ELSE last_partial_sync_at END,
-      last_content_change_at=CASE WHEN ?='OK' AND ?>0 THEN ? ELSE last_content_change_at END,
-      records_created=?, records_updated=?, records_removed=?, records_expired=?, sync_status=?, error_code=?, error_message=?, parser_version='2'
-      WHERE source=?`).bind(item.status, syncStartedAt, item.status, itemCount, item.status, metrics.errorMessage, item.status, syncStartedAt, item.status, syncStartedAt, item.status, syncStartedAt, item.status, changedCount, syncStartedAt, metrics.created, metrics.updated, metrics.removed, metrics.expired, item.status, metrics.errorCode, metrics.errorMessage, source);
+    const update = syncStateUpdateStatement({ source, status: item.status, at: syncStartedAt, itemCount, errorMessage: metrics.errorMessage, changedCount, recordsCreated: metrics.created, recordsUpdated: metrics.updated, recordsRemoved: metrics.removed, recordsExpired: metrics.expired, errorCode: metrics.errorCode, hasSimeTimestampColumns });
+    return db.prepare(update.sql).bind(...update.bindings);
   })));
 
   const profiles = await db.prepare("SELECT * FROM profiles").all<Record<string, unknown>>();

@@ -1,5 +1,6 @@
 import { getD1 } from "@/db";
 import { APP_PUBLICATIONS_QUERY } from "@/lib/app-publications-query";
+import { publicSyncHealth } from "@/lib/sync-health";
 
 export const dynamic = "force-dynamic";
 
@@ -10,9 +11,9 @@ export async function GET() {
     const db = getD1();
     const [publications, sync] = await Promise.all([
       db.prepare(APP_PUBLICATIONS_QUERY).all(),
-      db.prepare("SELECT source, synced_at, last_successful_sync_at, last_official_query_success_at, sync_status FROM sync_state ORDER BY source").all(),
+      db.prepare("SELECT * FROM sync_state ORDER BY source").all<Record<string, unknown>>(),
     ]);
-    return Response.json({ profile: null, publicProfile: null, publications: publications.results, saved: [], notifications: [], reminders: [], designations: [], manualEvents: [], sync: sync.results });
+    return Response.json({ profile: null, publicProfile: null, publications: publications.results, saved: [], notifications: [], reminders: [], designations: [], manualEvents: [], sync: publicSyncHealth(sync.results) });
   } catch (error) {
     console.error("[api/public-app] GET failed", error);
     return Response.json({ error: "No se pudo cargar la información pública." }, { status: 503 });

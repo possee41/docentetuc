@@ -423,7 +423,13 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     });
     if (view === "capacitaciones" && trainingSource === "platform:fdci" && trainingCircuit !== "todos") items = items.filter((item) => publicationCircuitMatch(item, trainingCircuit));
     const activeSearch = view === "vacantes" ? designationQuery : search;
-    if (activeSearch.trim()) { const terms = normalizeSearchText(activeSearch).split(" ").filter(Boolean); items = items.filter((item) => { const searchable = normalizeSearchText(publicationSearchText(item)); return terms.every(term => searchable.includes(term)); }); }
+    if (activeSearch.trim()) {
+      const terms = normalizeSearchText(activeSearch).split(" ").filter(Boolean);
+      items = items.filter((item) => {
+        const searchable = normalizeSearchText(publicationSearchText(item));
+        return view === "vacantes" ? terms.every(term => searchable.includes(term)) : searchable.includes(terms.join(" "));
+      });
+    }
     if (view === "capacitaciones") items = [...items].sort((a, b) => {
       const opening = (item: Publication) => Date.parse(parseTrainingMetadata(item.metadata)?.registrationOpensAt || "") || Number.MAX_SAFE_INTEGER;
       const rank = (item: Publication) => ({ ABRE_HOY: 0, PROXIMAMENTE: 1, ABIERTA: 2, SIN_FECHA_CONFIRMADA: 3, CERRADA: 4 })[enrollmentForUI(item)];

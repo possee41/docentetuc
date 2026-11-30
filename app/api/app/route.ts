@@ -7,6 +7,7 @@ import { APP_PUBLICATIONS_QUERY } from "@/lib/app-publications-query";
 import { PUBLIC_PROFILE_UPSERT_SQL, publicProfileForClient, validatePublicProfile } from "@/lib/public-profile";
 import { getAuthenticatedAccount } from "@/lib/auth-session";
 import { isSameOriginMutation } from "@/lib/auth-identity";
+import { publicSyncHealth } from "@/lib/sync-health";
 
 export const dynamic = "force-dynamic";
 
@@ -31,11 +32,9 @@ export async function GET(request: Request) {
       db.prepare("SELECT id, training_id, publication_id, opens_at, precision, advance_minutes, remind_at, notified FROM training_reminders WHERE user_id=? ORDER BY opens_at").bind(user.userId).all(),
       db.prepare("SELECT id, publication_id, status, role, subject, school, address, locality, applied_at, appointment_at, shift, board, documentation, order_number, notes, official_url, reminder_at, reminder_notified, created_at, updated_at FROM designation_tracking WHERE user_id=? ORDER BY COALESCE(appointment_at, applied_at, updated_at) DESC").bind(user.userId).all(),
       db.prepare("SELECT id, title, notes, category, starts_at, all_day, recurrence, reminder_minutes, reminder_at, reminder_notified, created_at, updated_at FROM manual_events WHERE user_id=? ORDER BY starts_at").bind(user.userId).all(),
-      db.prepare(process.env.NODE_ENV === "development"
-        ? "SELECT * FROM sync_state ORDER BY source"
-        : "SELECT source, synced_at, last_successful_sync_at, last_official_query_success_at, sync_status FROM sync_state ORDER BY source").all(),
+      db.prepare("SELECT * FROM sync_state ORDER BY source").all<Record<string, unknown>>(),
     ]);
-    return Response.json({ profile: profile ? hydrateProfile(profile as Record<string, unknown>) : null, publicProfile: publicProfileForClient(publicProfile as Record<string, unknown> | null), publications: publications.results, saved: saved.results, notifications: notifications.results, reminders: reminders.results, designations: designations.results, manualEvents: manualEvents.results, sync: sync.results });
+    return Response.json({ profile: profile ? hydrateProfile(profile as Record<string, unknown>) : null, publicProfile: publicProfileForClient(publicProfile as Record<string, unknown> | null), publications: publications.results, saved: saved.results, notifications: notifications.results, reminders: reminders.results, designations: designations.results, manualEvents: manualEvents.results, sync: publicSyncHealth(sync.results) });
   } catch (error) {
     console.error("[api/app] GET failed", error);
     return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudieron cargar los datos." }, { status: authError(error) ? 401 : 500 });
