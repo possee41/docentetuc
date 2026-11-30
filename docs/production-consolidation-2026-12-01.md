@@ -1,8 +1,9 @@
 # Consolidación productiva única — 30/11/2026
 
-**Estado: desplegada en producción el 30/11/2026 a las 22:14 UTC.
+**Estado: aceptada como referencia productiva el 30/11/2026 a las 22:14 UTC.
 Commit desplegado `3b55490`; versión `d3afb2c1-a22e-436b-817c-9914a44157a4`.
-Sin migraciones aplicadas, sin Durable Objects nuevos y sin reactivar Noticias.**
+No requiere nuevo despliegue. Sin migraciones aplicadas, sin Durable Objects
+nuevos y sin reactivar Noticias.**
 
 ## 1. Base y estrategia
 
@@ -306,3 +307,29 @@ Estado para el siguiente LLM:
 - No hacer: migraciones, importaciones masivas, cambios de Durable Objects,
   activar `1 * * * *`/`2-57/5 * * * *`, ni desplegar sin repetir el guard con
   `HEAD = SHA autorizado = SHA de deploy`.
+
+## 16. Referencia productiva aceptada
+
+La release consolidada fue aceptada como nueva referencia productiva. Queda
+fijada, sin nuevos despliegues:
+
+| Referencia | Valor |
+|---|---|
+| Commit de código desplegado | `3b554900e2289d20804b2d193f2438994f2ade78` |
+| Etiqueta | `production-web-2026-11-30` (apunta al commit desplegado) |
+| Versión Cloudflare | `d3afb2c1-a22e-436b-817c-9914a44157a4` |
+| Config | `wrangler.cloudflare.jsonc`; solo web |
+
+Reglas de continuidad:
+
+1. El código de producción es `3b55490`; los commits posteriores solo pueden
+   aportar documentación y no se redespliegan por sí solos.
+2. Cualquier trabajo pendiente parte de esta base consolidada, en una rama
+   independiente y con autorización explícita de release.
+3. No se aplican migraciones, importaciones, cambios de Durable Objects ni de
+   automatizaciones como parte de esta tarea.
+4. Noticias sigue suspendida: `NEWS_PRODUCTION_ENABLED=false`,
+   `auto_publish_enabled=0` y gateway 503.
+5. Antes de un futuro deploy, repetir build limpio, `prepare-worker`, guard con
+   `HEAD = SHA autorizado = SHA de deploy`, hashes del artefacto y verificación
+   productiva completa.
