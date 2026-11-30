@@ -51,3 +51,25 @@
 4. No modificar `PublicSnapshot`.
 5. Verificar D1 productiva en solo lectura antes de cualquier despliegue.
 6. Ejecutar validación visual y de filtros en entorno de prueba.
+
+## Sincronización automática pendiente
+
+Diagnóstico técnico:
+- `boardPublications()` procesa los cuatro documentos `com-*` de Google Docs.
+- Para cada documento, `extractJuntaNotices()` divide bloques con `splitNoticeBlocks()` y clasifica con `classifyJuntaBlock()`.
+- `sync_state` marca `PARTIAL` cuando `incompleteCategories` incluye `Comunicados`.
+- Eso ocurre si un documento falla, no devuelve texto o no produce avisos reconocibles.
+- Producción tiene 48 registros frente a 232 en la base local de verificación, con 4 IDs y 0 títulos comunes.
+
+Causas probables:
+- cambio de formato del export de Google Docs;
+- bloque de avisos no reconocido por las expresiones regulares de `splitNoticeBlocks`;
+- timeout o error HTTP en uno de los documentos;
+- clasificación que deja avisos como `CLASIFICACION_PENDIENTE` o sin fecha.
+
+Siguiente paso recomendado:
+- obtener `error_message` de `sync_state` en producción en modo solo lectura;
+- agregar logs estructurados por `externalId` en `boardPublications`;
+- comparar el texto exportado actual con los patrones de `splitNoticeBlocks`;
+- ajustar el extractor sin importar masivamente la base local;
+- validar primero en entorno aislado.
