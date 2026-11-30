@@ -35,6 +35,7 @@
 - La base local de verificación contenía 232 registros.
 - La comparación mostró 4 IDs comunes y 0 títulos comunes.
 - Diagnóstico: la sincronización permanece incompleta; no se importó masivamente la base local.
+- Causa adicional confirmada: `extractJuntaNotices` no reconocía fechas en línea (`COMUNICADO 27/11/2026`), dejando `sourcePublishedAt` nulo en todos los avisos. Corregido en `d0b4c29`.
 
 ## Métricas locales
 
