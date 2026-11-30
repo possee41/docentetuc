@@ -7,8 +7,8 @@
 //   node scripts/verify-production-release.mjs [--deploy-sha <sha>] [--integration-ref <ref>] [--json]
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
@@ -19,9 +19,23 @@ const option = (name, fallback) => {
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const manifest = JSON.parse(readFileSync(resolve(root, "config/production-release.json"), "utf8"));
 const deploySha = option("--deploy-sha", process.env.DEPLOY_SHA || "");
+const authorizedSha = option("--authorized-sha", process.env.AUTHORIZED_SHA || "");
 const integrationRef = option("--integration-ref", process.env.INTEGRATION_REF || manifest.integrationRef);
+const shouldFetch = args.includes("--fetch");
+const shouldTest = !args.includes("--skip-tests");
 const failures = [];
 const digest = (buffer) => createHash("sha256").update(buffer).digest("hex");
+const git = (...command) => execFileSync("git", command, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+const head = git("rev-parse", "HEAD");
+if (authorizedSha && authorizedSha !== head) failures.push("HEAD_SHA_MISMATCH");
+if (git("status", "--porcelain", "--untracked-files=no")) failures.push("WORKTREE_DIRTY");
+if (shouldFetch) {
+  try { git("fetch", "origin", integrationRef.replace(/^origin\//, "")); }
+  catch { failures.push("INTEGRATION_FETCH_FAILED"); }
+}
+try { git("rev-parse", "--verify", integrationRef); }
+catch { failures.push("INTEGRATION_REF_MISSING"); }
 
 for (const file of [...manifest.requiredEndpoints, ...manifest.requiredFeatures, manifest.webConfig])
   if (!existsSync(resolve(root, file))) failures.push(`MISSING_FILE:${file}`);
@@ -34,12 +48,34 @@ if (database?.database_name !== manifest.expectedDatabaseName || database?.datab
   failures.push("WEB_DATABASE_BINDING_CHANGED");
 if (config.durable_objects) failures.push("DURABLE_OBJECT_BINDING_PRESENT");
 if (config.migrations) failures.push("DURABLE_OBJECT_MIGRATION_PRESENT");
-if (!Array.isArray(config.triggers?.crons) || config.triggers.crons.length < 2) failures.push("WEB_CRONS_INCOMPLETE");
+if (JSON.stringify(config.triggers?.crons) !== JSON.stringify(manifest.expectedCrons)) failures.push("WEB_CRONS_CHANGED");
 
 const migrationFiles = readdirSync(resolve(root, "migrations")).filter((name) => name.endsWith(".sql")).sort();
 const migrationDigest = digest(migrationFiles.map((name) => `${name}:${digest(readFileSync(resolve(root, "migrations", name)))}`).join("\n"));
 if (migrationFiles.length !== manifest.migrationCount || migrationDigest !== manifest.migrationDigest)
   failures.push("UNAUTHORIZED_MIGRATION_CHANGE");
+
+const artifact = { files: 0, bytes: 0, paths: {} };
+for (const entry of manifest.requiredArtifact) {
+  const absolute = resolve(root, entry);
+  if (!existsSync(absolute)) { failures.push(`MISSING_ARTIFACT:${entry}`); continue; }
+  const stats = statSync(absolute);
+  if (stats.isFile()) {
+    artifact.files += 1; artifact.bytes += stats.size; artifact.paths[entry] = stats.size;
+  } else {
+    const nested = readdirSync(absolute, { recursive: true, withFileTypes: true }).filter((item) => item.isFile());
+    const bytes = nested.reduce((total, item) => total + statSync(join(item.parentPath || absolute, item.name)).size, 0);
+    artifact.files += nested.length; artifact.bytes += bytes; artifact.paths[entry] = { files: nested.length, bytes };
+  }
+}
+if (artifact.files === 0) failures.push("EMPTY_ARTIFACT");
+
+if (shouldTest) {
+  try {
+    execFileSync(process.execPath, ["--experimental-strip-types", "--test", ...manifest.functionalTests],
+      { cwd: root, stdio: "pipe" });
+  } catch { failures.push("FUNCTIONAL_TESTS_FAILED"); }
+}
 
 // Any workflow that can deploy must opt into an explicit concurrency group.
 const workflowDir = resolve(root, ".github/workflows");
@@ -58,9 +94,9 @@ if (deploySha) {
   }
 }
 
-const result = { ok: failures.length === 0, integrationRef, deploySha: deploySha || null,
+const result = { ok: failures.length === 0, head, authorizedSha: authorizedSha || null, integrationRef, deploySha: deploySha || null,
   requiredFiles: manifest.requiredEndpoints.length + manifest.requiredFeatures.length,
-  migrations: migrationFiles.length, failures };
+  migrations: migrationFiles.length, artifact, functionalTests: shouldTest ? manifest.functionalTests : [], failures };
 if (args.includes("--json")) console.log(JSON.stringify(result, null, 2));
 else if (result.ok) console.log(`PRODUCTION_RELEASE_OK ${manifest.requiredEndpoints.length + manifest.requiredFeatures.length} files, ${migrationFiles.length} migrations`);
 else console.error(JSON.stringify(result, null, 2));

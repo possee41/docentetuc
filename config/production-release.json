@@ -31,6 +31,9 @@
   "webConfig": "wrangler.cloudflare.jsonc",
   "expectedDatabaseName": "docentetuc-db",
   "expectedDatabaseId": "baaf5886-0123-4948-96da-aa7106424549",
+  "expectedCrons": ["1 * * * *", "2-57/5 * * * *"],
+  "requiredArtifact": ["dist/server/worker-entry.mjs", "dist/server/index.js", "dist/client/_next/static"],
+  "functionalTests": ["lib/news-admin.test.ts", "lib/news-discovery.test.ts", "lib/public-news.test.ts", "lib/board-page.test.ts", "lib/legacy-recovery-ui.test.ts"],
   "migrationDigest": "b1e2be350076c8b41eaeb4d82942fdac4b8fa697bbe04e3f3fa61f32a3d52b7d",
   "migrationCount": 34
 }
