@@ -267,7 +267,8 @@ test('discovery never takes over a URL already cited by a manually curated artic
     updatedAt: '2026-11-06T12:00:00.000Z', fingerprint: 'a'.repeat(64) };
   let batches = 0;
   const database = { prepare(sql) {
-    return { bind: () => ({ first: async () => sql.includes('FROM news_sources WHERE normalized_url') ? { news_item_id: 'manual-item' } : null,
+    return { bind: () => ({ first: async () => sql.includes('FROM news_sources WHERE normalized_url')
+      ? { existing_item_id: 'manual-item', item_status: null, item_title: null, item_updated_at: null } : null,
       run: async () => ({}) }) };
   }, batch: async () => { batches++; } };
   const result = await importNewsCandidates(database, [article], now, 5);

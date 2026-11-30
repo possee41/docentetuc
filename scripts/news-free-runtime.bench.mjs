@@ -18,6 +18,7 @@ const option = (name, fallback) => {
 const root = resolve(option('--root', fileURLToPath(new URL('..', import.meta.url))));
 const entry = resolve(option('--entry', resolve(root, 'workers/news-production-gateway.mjs')));
 const cycles = Number.parseInt(option('--cycles', '40'), 10);
+const auto = args.includes('--auto');
 
 // Cold module evaluation is measured before importing anything else from the
 // same tree, so the entry's own imports are still uncached.
@@ -30,9 +31,10 @@ const secret = 'local_news_free_runtime_secret_1234567890';
 const databaseName = 'docentetuc-db';
 const databaseId = 'baaf5886-0123-4948-96da-aa7106424549';
 const feed = NEWS_SOURCES[0];
-const article = { feedKey: feed.key, url: `https://${feed.host}/free-runtime-bench`,
-  title: 'Free runtime bench', fingerprint: 'a'.repeat(64),
-  publishedAt: '2026-11-08T12:00:00.000Z', updatedAt: '2026-11-08T12:00:00.000Z' };
+const stamp = new Date().toISOString();
+const article = { feedKey: feed.key, url: `https://${feed.host}/free-runtime-bench-${Date.now()}`,
+  title: 'Materiales educativos para escuelas tucumanas', fingerprint: 'a'.repeat(64),
+  publishedAt: stamp, updatedAt: stamp };
 
 function makeDb() {
   const state = { lease: null, queries: 0, rowsRead: 0, rowsWritten: 0 };
@@ -44,7 +46,11 @@ function makeDb() {
       async first() {
         state.queries++;
         if (flat.includes('FROM import_gateway_identity')) {
-          state.rowsRead++; return { database_name: databaseName, database_id: databaseId };
+          state.rowsRead++; return { database_name: databaseName, database_id: databaseId,
+            auto_publish_enabled: auto ? 1 : 0 };
+        }
+        if (flat.includes('news_automation_control')) {
+          state.rowsRead++; return { auto_publish_enabled: auto ? 1 : 0 };
         }
         if (flat.includes('FROM import_gate_lease WHERE id=1')) {
           if (!state.lease) return null;
@@ -109,7 +115,11 @@ for (let cycle = 0; cycle < cycles; cycle++) {
   const imported = await expect('import', await call('/api/internal/news-discovery', { method: 'POST',
     headers: { ...json, 'X-Import-Gate-Owner': owner }, body: JSON.stringify({ articles: [article], maxCandidates: 1 }) }), 200);
   phases.import.push(imported.ms);
-  if (imported.body?.autoPublish !== false || imported.body?.notifications !== false) failures.push('ack');
+  const published = Number(imported.body?.result?.published ?? 0);
+  if (!imported.body || typeof imported.body.autoPublish !== 'boolean' || imported.body.notifications !== false ||
+      !Number.isSafeInteger(published) || published < 0 || published > 1 ||
+      (!imported.body.autoPublish && published !== 0) || (published > 0 && imported.body.result.created !== 1))
+    failures.push('ack');
   phases.gateClose.push((await expect('close', await call('/api/internal/import-gate', { method: 'POST', headers: json,
     body: JSON.stringify({ source: 'news', action: 'close', owner }) }), 200)).ms);
 }

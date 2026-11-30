@@ -192,19 +192,25 @@ export async function importNewsCandidates(database: CommunityDatabase, articles
       throw new Error("NEWS_ARTICLE_INVALID");
     const itemId = uuid(`news:${article.feed.key}:${url}`);
     const sourceId = uuid(`source:${article.feed.key}:${url}`);
-    const existing = await database.prepare("SELECT news_item_id FROM news_sources WHERE normalized_url=? LIMIT 1").bind(url)
-      .first<{ news_item_id: string }>();
+    const probe = await database.prepare(`SELECT
+      (SELECT news_item_id FROM news_sources WHERE normalized_url=? LIMIT 1) AS existing_item_id,
+      (SELECT status FROM news_items WHERE id=?) AS item_status,
+      (SELECT editorial_title FROM news_items WHERE id=?) AS item_title,
+      (SELECT updated_at FROM news_items WHERE id=?) AS item_updated_at`)
+      .bind(url, itemId, itemId, itemId)
+      .first<{ existing_item_id: string | null; item_status: string | null; item_title: string | null; item_updated_at: string | null }>();
+    const existing = probe?.existing_item_id ? { news_item_id: probe.existing_item_id } : null;
     // A manually curated article may cite this URL; discovery never takes it over.
     if (existing && existing.news_item_id !== itemId) { unchanged++; continue; }
-    const item = await database.prepare("SELECT status,editorial_title,updated_at FROM news_items WHERE id=?")
-      .bind(itemId).first<{ status: string; editorial_title: string; updated_at: string }>();
+    const item = probe?.item_status ? { status: probe.item_status, editorial_title: probe.item_title ?? "",
+      updated_at: probe.item_updated_at ?? "" } : null;
     // Limit new candidates: if we've already created maxCandidates, skip new ones
     // (already-registered articles are still processed for updates).
     if (!item && created >= maxCandidates) { skipped++; continue; }
     const decision = !item && autoPublish ? newsAutoPublishDecision({
       title: article.title, url, summary: article.summary, publishedAt: article.publishedAt,
       updatedAt: article.updatedAt, sourceName: article.feed.name, sourceType: article.feed.type,
-      host: article.feed.host, pathPrefix }, now) : null;
+      host: article.feed.host, pathPrefix, urlValidated: true }, now) : null;
     const publish = Boolean(decision?.publish);
     if (!item) {
       if (publish) {
@@ -217,10 +223,16 @@ export async function importNewsCandidates(database: CommunityDatabase, articles
           VALUES(?,'candidate',?,'',?,'informativa',?,?)`).bind(itemId, article.title, article.feed.topic, stamp, stamp));
       }
     }
-    const source = await database.prepare("SELECT source_title,source_published_at,source_type,source_name FROM news_sources WHERE id=?")
-      .bind(sourceId).first<{ source_title: string; source_published_at: string | null; source_type: string; source_name: string }>();
-    const previous = await database.prepare("SELECT details FROM news_events WHERE news_item_id=? AND actor_kind='system' ORDER BY rowid DESC LIMIT 1")
-      .bind(itemId).first<{ details: string }>();
+    // A new id cannot already have a source row or system events. Skip both reads
+    // and keep the two lookups only for previously seen items.
+    let source: { source_title: string; source_published_at: string | null; source_type: string; source_name: string } | null = null;
+    let previous: { details: string } | null = null;
+    if (item) {
+      source = await database.prepare("SELECT source_title,source_published_at,source_type,source_name FROM news_sources WHERE id=?")
+        .bind(sourceId).first<{ source_title: string; source_published_at: string | null; source_type: string; source_name: string }>();
+      previous = await database.prepare("SELECT details FROM news_events WHERE news_item_id=? AND actor_kind='system' ORDER BY rowid DESC LIMIT 1")
+        .bind(itemId).first<{ details: string }>();
+    }
     const previousEvidence = previous ? JSON.parse(previous.details) as { digest?: string; feed?: string } : null;
     const repairCategory = Boolean(source && item?.status === "candidate" && source.source_type !== article.feed.type &&
       source.source_name === article.feed.name && previousEvidence?.feed === article.feed.url &&

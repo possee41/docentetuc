@@ -28,6 +28,8 @@ export type NewsAutoPublishInput = {
   sourceType: "official" | "public" | "union" | "media";
   host: string;
   pathPrefix?: string;
+  // Internal callers that already applied canonical() may skip the second URL parse.
+  urlValidated?: boolean;
 };
 
 export type NewsAutoPublishDecision = {
@@ -58,7 +60,7 @@ export function newsAutoPublishDecision(input: NewsAutoPublishInput, now = new D
   const summary = cleanAutoSummary(input.summary);
   const title = String(input.title ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
   const sourceName = String(input.sourceName ?? "").normalize("NFC").trim();
-  const url = normalizeNewsSourceUrl(input.url);
+  const url = input.urlValidated ? input.url : normalizeNewsSourceUrl(input.url);
   const fallback = attributionSummary(sourceName);
 
   if (!title || title.length < 10 || title.length > 160 || !/\p{L}/u.test(title))
@@ -67,9 +69,13 @@ export function newsAutoPublishDecision(input: NewsAutoPublishInput, now = new D
     return { publish: false, reason: "TITLE_PLACEHOLDER", summary: fallback };
   if (!sourceName || sourceName.length > 120)
     return { publish: false, reason: "SOURCE_INVALID", summary: fallback };
-  if (!url || new URL(url).hostname !== input.host || isPrivateOrLoopbackHost(input.host) ||
-      (input.pathPrefix && !new URL(url).pathname.startsWith(input.pathPrefix)))
-    return { publish: false, reason: "URL_INVALID", summary: fallback };
+  if (!url) return { publish: false, reason: "URL_INVALID", summary: fallback };
+  if (!input.urlValidated) {
+    const parsed = new URL(url);
+    if (parsed.hostname !== input.host || isPrivateOrLoopbackHost(input.host) ||
+        (input.pathPrefix && !parsed.pathname.startsWith(input.pathPrefix)))
+      return { publish: false, reason: "URL_INVALID", summary: fallback };
+  }
 
   const published = Date.parse(String(input.publishedAt ?? ""));
   if (!Number.isFinite(published)) return { publish: false, reason: "DATE_INVALID", summary: fallback };

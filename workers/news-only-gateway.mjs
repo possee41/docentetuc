@@ -77,11 +77,15 @@ function leaseValid(lease, source) {
 
 async function verifyIdentity(env, expected) {
   let identity;
-  try { identity = await env.DB.prepare('SELECT database_name,database_id FROM import_gateway_identity WHERE id=1').first(); }
+  try {
+    identity = await env.DB.prepare(`SELECT database_name,database_id,
+      COALESCE((SELECT auto_publish_enabled FROM news_automation_control WHERE id=1),0) AS auto_publish_enabled
+      FROM import_gateway_identity WHERE id=1`).first();
+  }
   catch { return { error: reply(503, 'DATABASE_IDENTITY_UNAVAILABLE') }; }
   if (identity?.database_name !== expected.name || identity?.database_id !== expected.id)
     return { error: reply(503, 'DATABASE_IDENTITY_MISMATCH') };
-  return { identity };
+  return { identity, autoPublish: Number(identity.auto_publish_enabled) === 1 };
 }
 
 async function handleLease(request, env) {
@@ -158,7 +162,7 @@ const gateway = { async fetch(request, env) {
   if (!leaseValid(lease, 'news')) return reply(503, 'IMPORT_DISABLED');
   const owner = request.headers.get('x-import-gate-owner');
   if (!validOwner(owner) || lease.opened_by !== owner) return reply(409, 'GATE_OWNER_MISMATCH');
-  return newsSource.fetch(request, env);
+  return newsSource.fetch(request, { ...env, NEWS_AUTO_PUBLISH: checked.autoPublish ? '1' : '0' });
 } };
 
 export default gateway;

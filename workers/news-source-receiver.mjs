@@ -1,7 +1,6 @@
 // Called only after the shared gateway verifies authentication, identity and lease owner.
 import { importNewsCandidates, NEWS_SOURCES } from '../lib/news-discovery.ts';
 import { normalizeNewsSourceUrl } from '../lib/news-editorial.ts';
-import { readNewsAutomation } from '../lib/news-auto-publish.ts';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 const newsReceiver = {async fetch(request,env){
  if(request.method!=='POST')return reply({error:'METHOD_NOT_ALLOWED'},405);
@@ -24,9 +23,9 @@ const newsReceiver = {async fetch(request,env){
   articles.push({feed,url,title:input.title.trim(),fingerprint:input.fingerprint,publishedAt:new Date(input.publishedAt).toISOString(),updatedAt:new Date(input.updatedAt).toISOString(),
     ...(typeof input.summary==='string'&&input.summary.trim()?{summary:input.summary.trim().slice(0,600)}:{})});
  }
- const automation=await readNewsAutomation(env.DB);
- try{const result=await importNewsCandidates(env.DB,articles,new Date(),1,{autoPublish:automation.enabled});
-   return reply({status:'OK',result,totalReceived:articles.length,autoPublish:automation.enabled,notifications:false});}
+ const autoPublish=env.NEWS_AUTO_PUBLISH==='1';
+ try{const result=await importNewsCandidates(env.DB,articles,new Date(),1,{autoPublish});
+   return reply({status:'OK',result,totalReceived:articles.length,autoPublish,notifications:false});}
  catch{return reply({error:'NEWS_PERSISTENCE_FAILED'},503);}
 }};
 

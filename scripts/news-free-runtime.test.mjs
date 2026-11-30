@@ -21,9 +21,9 @@ const article = {
 // Minimal in-memory D1: enough to run identity, lease and the real News receiver
 // without SQLite. It counts executed statements and rows so both gateways can be
 // compared on the same scenario.
-function makeDb({ lease = null } = {}) {
+function makeDb({ lease = null, auto = 0 } = {}) {
   const state = { lease: lease && { ...lease }, queries: 0, rowsRead: 0, rowsWritten: 0,
-    identity: { database_name: dbName, database_id: dbId } };
+    identity: { database_name: dbName, database_id: dbId, auto_publish_enabled: auto } };
   const skeleton = (sql) => {
     let args = [];
     const flat = sql.replace(/\s+/g, ' ').trim();
@@ -202,6 +202,26 @@ test('News-only gate enforces the 60-600 second lease window', async () => {
   assert.equal(opened.status, 200);
   const window = Date.parse(state.lease.expires_at) - Date.parse(state.lease.opened_at);
   assert.equal(window, 600000);
+});
+
+test('News-only gate forwards the automation switch and publishes an eligible article', async () => {
+  const { database } = makeDb({ auto: 1 });
+  const environment = env(database);
+  const open = await call(slim, '/api/internal/import-gate',
+    gate({ source: 'news', action: 'open', ttlSeconds: 60, owner: 'auto-1' }), environment);
+  assert.equal(open.status, 200);
+  const stamp = new Date().toISOString();
+  const fresh = { feedKey: feed.key, url: `https://${feed.host}/free-runtime-auto-${Date.now()}`,
+    title: 'Materiales educativos para escuelas tucumanas', fingerprint: 'c'.repeat(64),
+    publishedAt: stamp, updatedAt: stamp };
+  const imported = await call(slim, '/api/internal/news-discovery', { method: 'POST',
+    headers: { ...bearer(), 'X-Import-Gate-Owner': 'auto-1' },
+    body: JSON.stringify({ articles: [fresh], maxCandidates: 1 }) }, environment);
+  assert.equal(imported.status, 200);
+  assert.equal(imported.body.autoPublish, true);
+  assert.equal(imported.body.result.created, 1);
+  assert.equal(imported.body.result.published, 1);
+  assert.equal(imported.body.notifications, false);
 });
 
 test('News-only dependency graph excludes every foreign source runtime', () => {
