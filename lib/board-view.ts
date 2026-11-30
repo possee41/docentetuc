@@ -32,3 +32,9 @@ export function boardItems(publications: Publication[], view: BoardView, now = n
     return !item.id.startsWith("padrones:") && Number.isFinite(start) && (Number.isFinite(end) ? end : start) >= now.getTime();
   }).sort((a, b) => (Date.parse(eventDate(a) || a.starts_at || "") || Number.MAX_SAFE_INTEGER) - (Date.parse(eventDate(b) || b.starts_at || "") || Number.MAX_SAFE_INTEGER));
 }
+
+export const COMUNICADO_PAGE_QUERY = `SELECT * FROM publications
+  WHERE source='Padrones y Comunicados' AND kind='junta' AND id>?
+    AND category='Comunicados'
+  ORDER BY id LIMIT 201`;
+export const COMUNICADOS_PAGE_QUERY = COMUNICADO_PAGE_QUERY;
