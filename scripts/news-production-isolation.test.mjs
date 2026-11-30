@@ -228,7 +228,19 @@ test('News workflow and worker stay manual, closed and Cron-free', () => {
   assert.match(yaml, /github\.event_name == 'schedule' && 'false'/);
   assert.match(yaml, /dry_run:[\s\S]*?default: true/);
   assert.match(yaml, /github\.run_attempt == 1/);
-  assert.match(yaml, /NEWS_PRODUCTION_ENABLED == 'true'/);
+  // News-only switches: activating this job must not touch shared DAILY_* vars.
+  assert.match(yaml, /vars\.NEWS_DAILY_ENABLED == 'true'/);
+  assert.match(yaml, /vars\.NEWS_PRODUCTION_APPROVED == 'true'/);
+  assert.match(yaml, /vars\.NEWS_PRODUCTION_ENABLED == 'true'/);
+  assert.match(yaml, /DAILY_SOURCES_ENABLED: \$\{\{ vars\.NEWS_DAILY_ENABLED \}\}/);
+  assert.match(yaml, /DAILY_PRODUCTION_APPROVED: \$\{\{ vars\.NEWS_PRODUCTION_APPROVED \}\}/);
+  assert.match(yaml, /IMPORT_GATEWAY_PRODUCTION_ENABLED: \$\{\{ vars\.NEWS_PRODUCTION_APPROVED \}\}/);
+  assert.doesNotMatch(yaml, /vars\.DAILY_SOURCES_ENABLED/);
+  assert.doesNotMatch(yaml, /vars\.DAILY_PRODUCTION_APPROVED/);
+  // Reviewers gate manual dispatch only; a scheduled run cannot wait for a human.
+  assert.match(yaml, /environment: \$\{\{ github\.event_name == 'schedule' && 'news-production-daily' \|\| 'news-production' \}\}/);
+  assert.match(yaml, /github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/);
+  assert.match(yaml, /ref: \$\{\{ vars\.NEWS_PRODUCTION_APPROVED_SHA \}\}/);
   assert.match(yaml, /NEWS_PRODUCTION_APPROVED_SHA/);
   assert.match(yaml, /daily-public-source-writes/);
   assert.doesNotMatch(yaml, /news-candidates\.yml/);

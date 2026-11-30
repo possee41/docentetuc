@@ -1,6 +1,8 @@
 # Production daily collection is prepared but NOT active. The schedule stays
-# commented until a separate activation authorization; manual dispatch is the
-# only trigger and dry_run defaults to true.
+# commented until a separate activation authorization backed by a
+# Cloudflare-Free-compatible CPU dictamen. Manual dispatch is the only trigger
+# and dry_run defaults to true. This single file is the minimal addition to the
+# current default branch; no other file and no branch merge is required.
 name: News discovery (manual, disabled by default)
 on:
   # schedule:
@@ -63,27 +65,33 @@ jobs:
       github.repository == 'possee41/docentetuc' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.target == 'production') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      vars.DAILY_SOURCES_ENABLED == 'true' &&
-      vars.DAILY_PRODUCTION_APPROVED == 'true' &&
+      vars.NEWS_DAILY_ENABLED == 'true' &&
+      vars.NEWS_PRODUCTION_APPROVED == 'true' &&
       vars.NEWS_PRODUCTION_ENABLED == 'true' &&
       github.run_attempt == 1
     runs-on: ubuntu-latest
-    environment: news-production
+    # Required reviewers and a scheduled run are incompatible: GitHub leaves the
+    # job waiting for a human who is not there. Manual dispatch keeps the reviewed
+    # environment; the daily run uses a separate environment without reviewers,
+    # restricted by a deployment branch policy to the default branch.
+    environment: ${{ github.event_name == 'schedule' && 'news-production-daily' || 'news-production' }}
     timeout-minutes: 10
     permissions:
       contents: write # Repository-wide; production uses daily-state-production-news.
     env:
       GH_TOKEN: ${{ github.token }}
-      DAILY_SOURCES_ENABLED: ${{ vars.DAILY_SOURCES_ENABLED }}
+      # News-only variables. The shared DAILY_* switches belong to SIME, FDCI,
+      # INFoD, CeNET and the Juntas; this job never reads or writes them.
+      DAILY_SOURCES_ENABLED: ${{ vars.NEWS_DAILY_ENABLED }}
       DAILY_APPROVED_SHA: ${{ vars.NEWS_PRODUCTION_APPROVED_SHA }}
       DAILY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      DAILY_PRODUCTION_APPROVED: ${{ vars.DAILY_PRODUCTION_APPROVED }}
+      DAILY_PRODUCTION_APPROVED: ${{ vars.NEWS_PRODUCTION_APPROVED }}
       NEWS_PRODUCTION_ENABLED: ${{ vars.NEWS_PRODUCTION_ENABLED }}
       NEWS_DISCOVERY_ORIGIN: https://docentetuc.com.ar
       NEWS_DISCOVERY_SECRET: ${{ secrets.NEWS_PRODUCTION_SECRET }}
       NEWS_DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || (inputs.dry_run && 'true' || 'false') }}
       IMPORT_GATEWAY_TARGET: production
-      IMPORT_GATEWAY_PRODUCTION_ENABLED: ${{ vars.DAILY_PRODUCTION_APPROVED }}
+      IMPORT_GATEWAY_PRODUCTION_ENABLED: ${{ vars.NEWS_PRODUCTION_APPROVED }}
       IMPORT_GATEWAY_APPROVED_SHA: ${{ vars.NEWS_PRODUCTION_APPROVED_SHA }}
       IMPORT_GATEWAY_ORIGIN: ${{ vars.NEWS_PRODUCTION_GATEWAY_ORIGIN }}
       IMPORT_GATEWAY_DATABASE_ID: baaf5886-0123-4948-96da-aa7106424549
