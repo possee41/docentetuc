@@ -13,6 +13,6 @@
   "d1_databases": [{
     "binding": "DB",
     "database_name": "docentetuc-push-canary-1-2",
-    "database_id": "00000000-0000-0000-0000-000000000000"
+    "database_id": "11111111-1111-1111-1111-111111111111"
   }]
 }

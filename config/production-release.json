@@ -1,0 +1,37 @@
+{
+  "integrationRef": "origin/release/production-consolidated-20261130",
+  "requiredEndpoints": [
+    "app/api/news/route.ts",
+    "app/api/admin/news/route.ts",
+    "app/api/boards/comunicados/route.ts",
+    "app/api/public-app/route.ts",
+    "app/api/app/route.ts",
+    "app/api/sync/route.ts",
+    "app/api/personalized/route.ts",
+    "app/api/search/route.ts",
+    "app/api/notices/route.ts",
+    "app/api/internal/news-discovery/route.ts"
+  ],
+  "requiredFeatures": [
+    "components/news-admin-panel.tsx",
+    "components/public-news.tsx",
+    "components/padrones-section.tsx",
+    "components/community-phase-3a.tsx",
+    "lib/recent-comunicados.ts",
+    "lib/sime-catalog.ts",
+    "lib/ai-web.ts",
+    "lib/web-search.ts",
+    "lib/news-admin.ts",
+    "lib/news-auto-publish.ts",
+    "lib/news-discovery.ts",
+    "workers/news-only-gateway.mjs",
+    "workers/news-source-receiver.mjs",
+    "workers/source-import-gateway.mjs",
+    "migrations/0035_news_automation_control.sql"
+  ],
+  "webConfig": "wrangler.cloudflare.jsonc",
+  "expectedDatabaseName": "docentetuc-db",
+  "expectedDatabaseId": "baaf5886-0123-4948-96da-aa7106424549",
+  "migrationDigest": "b1e2be350076c8b41eaeb4d82942fdac4b8fa697bbe04e3f3fa61f32a3d52b7d",
+  "migrationCount": 34
+}

@@ -17,11 +17,11 @@ on:
       juntas:
         description: 'Juntas a recorrer (ids 1-4 separados por coma)'
         type: string
-        default: '1,2,3,4'
+        default: '1'
       limit:
         description: 'Máximo de registros enviados en esta corrida (1-1000)'
         type: string
-        default: '50'
+        default: '5'
       resume_after:
         description: 'Reanudar después de este id (sime:<n>); vacío para empezar de cero'
         type: string
@@ -33,17 +33,23 @@ concurrency:
   cancel-in-progress: false
 jobs:
   import:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/1.2-sync-integration'
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/sime-first-production-1.2'
     runs-on: ubuntu-latest
-    environment: sime-pilot
+    environment: sime-first-production
     timeout-minutes: 15
     steps:
       - name: Verify destination
         env:
           TARGET: ${{ inputs.target }}
           CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}
+          SELECTED_JUNTAS: ${{ inputs.juntas }}
+          SELECTED_LIMIT: ${{ inputs.limit }}
+          RESUME_AFTER: ${{ inputs.resume_after }}
         run: |
           [[ "$TARGET" == 'canary' || "$TARGET" == 'production' ]] || { echo 'target must be canary or production'; exit 1; }
+          if [[ "$TARGET" == 'production' ]]; then
+            [[ "$SELECTED_JUNTAS" == '1' && "$SELECTED_LIMIT" == '5' && -z "$RESUME_AFTER" ]] || { echo 'first productive run requires Junta 1, limit 5, empty resume'; exit 1; }
+          fi
           if [[ "$TARGET" == 'production' && "$CONFIRM_PRODUCTION" != 'true' ]]; then
             echo 'production requires confirm_production=true'; exit 1
           fi

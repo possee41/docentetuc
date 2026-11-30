@@ -69,13 +69,13 @@ test("candidata descubierta no se publica sola, se actualiza sin duplicar ni pis
   const { raw, database } = fixture();
   try {
     const [article] = parseNewsFeed(rss(), ministry, now);
-    assert.deepEqual(await importNewsCandidates(database, [article], now), { created: 1, updated: 0, unchanged: 0 });
-    assert.deepEqual(await importNewsCandidates(database, [article], now), { created: 0, updated: 0, unchanged: 1 });
+    assert.deepEqual(await importNewsCandidates(database, [article], now), { created: 1, updated: 0, unchanged: 0, skipped: 0, published: 0 });
+    assert.deepEqual(await importNewsCandidates(database, [article], now), { created: 0, updated: 0, unchanged: 1, skipped: 0, published: 0 });
     const id = String(raw.prepare("SELECT id FROM news_items").get()!.id);
     assert.deepEqual((await listPublicNews(database, new URLSearchParams("home=1"), now)).items, []);
     assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_events").get()!.n, 1);
     const changed = { ...article, title: `${article.title}: nueva edición`, updatedAt: "2026-10-24T10:00:00.000Z" };
-    assert.deepEqual(await importNewsCandidates(database, [changed], now), { created: 0, updated: 1, unchanged: 0 });
+    assert.deepEqual(await importNewsCandidates(database, [changed], now), { created: 0, updated: 1, unchanged: 0, skipped: 0, published: 0 });
     assert.equal(raw.prepare("SELECT editorial_title FROM news_items WHERE id=?").get(id)!.editorial_title, changed.title);
     let updatedAt = String(raw.prepare("SELECT updated_at FROM news_items WHERE id=?").get(id)!.updated_at);
     await mutateNewsAdmin(database, adminId, { action: "edit", id, updatedAt, title: "Titular propio", summary: "Síntesis original redactada y verificada", body: "",
@@ -107,7 +107,7 @@ test("un fallo D1 a mitad de la candidata se recupera y conserva un único event
       return database.prepare(sql);
     } } as CommunityDatabase;
     await assert.rejects(importNewsCandidates(broken, articles, now), /D1_TEMPORARY_ERROR/);
-    assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_items").get()!.n, 1);
+    assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_items").get()!.n, 0);
     await importNewsCandidates(database, articles, now);
     assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_sources").get()!.n, 1);
     assert.deepEqual(raw.prepare("SELECT action FROM news_events").all().map((row) => row.action), ["create_candidate"]);
@@ -120,7 +120,7 @@ test("un cambio en la descripción del feed se audita sin copiar su texto al con
     const initial = parseNewsFeed(rss().replace("</item>", "<description>Primera versión</description></item>"), ministry, now);
     const revised = parseNewsFeed(rss().replace("</item>", "<description>Texto actualizado en origen</description></item>"), ministry, now);
     await importNewsCandidates(database, initial, now);
-    assert.deepEqual(await importNewsCandidates(database, revised, now), { created: 0, updated: 1, unchanged: 0 });
+    assert.deepEqual(await importNewsCandidates(database, revised, now), { created: 0, updated: 1, unchanged: 0, skipped: 0, published: 0 });
     assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_events").get()!.n, 2);
     assert.equal(raw.prepare("SELECT editorial_summary FROM news_items").get()!.editorial_summary, "");
     assert.ok(!JSON.stringify(raw.prepare("SELECT details FROM news_events").all()).includes("Texto actualizado"));

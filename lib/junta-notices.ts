@@ -152,7 +152,7 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
     if (block.text.length > 500) m.issues.push("Extracto de evidencia abreviado; el texto completo está en la síntesis y la fuente original.");
     const category = m.entity === "event" ? "Actos de designación" : m.entity === "opportunity" ? "Llamados abiertos" : m.topics.includes("CLASIFICACION_PENDIENTE") ? "Clasificación pendiente" : "Comunicados";
     const appointment = m.facts.designation;
-    result.push({ ...root, id, externalId: id, category, title, summary: block.text.slice(0, 8000), metadata: withOfficial("{}", m),
+    result.push({ ...root, id, externalId: id, category, title, summary: block.text, metadata: withOfficial("{}", m),
       startsAt: m.entity === "event" && appointment?.precision === "datetime" && appointment.status === "reported" ? appointment.value : null,
       endsAt: null, sourcePublishedAt: published, sourceUpdatedAt: null, status: m.entity === "event" ? "Fecha informada por Junta" : "Aviso oficial · verificar vigencia",
       location: m.facts.location?.value || "", contentHash: "" });

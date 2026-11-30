@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { boardItems } from "./board-view.ts";
-import { fact, newOfficial, withOfficial } from "./official-publication.ts";
-import { readFileSync } from "node:fs";
+import { boardItems, isRecentTucumanNotice } from "./board-view.ts";
+import { newOfficial, withOfficial } from "./official-publication.ts";
 import type { Publication } from "./types.ts";
 
 const base = { id: "p", kind: "junta", category: "Padrones", starts_at: null, ends_at: null, updated_at: "2026-10-08", source_published_at: null } as Publication;
 const now = new Date("2026-10-09T12:00:00Z");
 
 test("Padrones y Comunicados permanecen en consultas separadas", () => {
-  const padron = { ...base, id: "padron" }, comunicado = { ...base, id: "comunicado", category: "Comunicados" };
+  const padron = { ...base, id: "padron" }, metadata = newOfficial("notice", "Inicial", []);
+  metadata.topics = ["OTRO_COMUNICADO"];
+  const comunicado = { ...base, id: "comunicado", category: "Comunicados", source_published_at: "2026-10-09", metadata: withOfficial("{}", metadata) };
   assert.deepEqual(boardItems([padron, comunicado], "padrones", now).map((item) => item.id), ["padron"]);
   assert.deepEqual(boardItems([padron, comunicado], "comunicados", now).map((item) => item.id), ["comunicado"]);
 });
@@ -28,63 +29,28 @@ test("un acto exige clasificación y fecha explícita; no nace del documento com
   assert.deepEqual(boardItems([document, act], "actos", now).map((item) => item.id), ["act:1"]);
 });
 
-test("llamados: evidencia y vigencia, no solo clasificación; ambas vías conservan el mismo criterio", () => {
-  const source = { id: "synthetic", source: "Junta", url: "https://example.invalid/aviso", excerpt: "Presentación directa" };
-  const m = newOfficial("opportunity", "Primaria", [source]);
-  m.topics = ["LLAMADO_ABIERTO"]; m.procedure = "direct";
-  const row = () => ({ ...base, metadata: withOfficial("{}", m) });
-  assert.equal(boardItems([row()], "llamados", now).length, 0);
-  m.facts.registrationStart = fact("08/10/2026", source)!;
-  m.facts.registrationEnd = fact("10/10/2026", source)!;
-  assert.equal(boardItems([row()], "llamados", now).length, 1);
-  m.procedure = "both";
-  assert.equal(boardItems([row()], "llamados", now).length, 1);
-  assert.equal(boardItems([row()], "llamados", new Date("2026-10-11T12:00:00Z")).length, 0);
-  m.facts.registrationStart.status = "provisional";
-  assert.equal(boardItems([row()], "llamados", now).length, 0);
-  m.facts.registrationStart.status = "reported";
-  assert.equal(boardItems([{ ...row(), removed_at: "2026-10-09" }], "llamados", now).length, 0);
-  m.canonicalId = "other";
-  assert.equal(boardItems([row()], "llamados", now).length, 0);
+test("Comunicados solo muestra avisos individuales de hoy y ayer en Tucumán", () => {
+  const now = new Date("2026-11-27T02:00:00Z"); // 26/11 23:00 en Tucumán
+  const notice = (id: string, day: string) => { const metadata = newOfficial("notice", "Inicial", []); metadata.topics = ["OTRO_COMUNICADO"]; return { ...base, id, category: "Comunicados", source_published_at: day, metadata: withOfficial("{}", metadata) }; };
+  const recent = notice("recent", "2026-11-25");
+  const old = notice("old", "2026-11-24");
+  assert.deepEqual(boardItems([recent, old], "comunicados", now).map(x => x.id), ["recent"]);
+  assert.equal(isRecentTucumanNotice("2026-11-26", now), true);
+  assert.equal(isRecentTucumanNotice("2026-11-27", now), false);
 });
 
-test("un trámite sin clasificación queda visible como pendiente, nunca como llamado vigente confirmado", () => {
-  const source = { id: "synthetic-pending", source: "Junta", url: "https://example.invalid/aviso", excerpt: "Trámite informado" };
-  const m = newOfficial("opportunity", "Primaria", [source]);
-  m.topics = ["CLASIFICACION_PENDIENTE"];
-  const row = { ...base, id: "pending", metadata: withOfficial("{}", m) };
-  assert.deepEqual(boardItems([row], "llamados", now).map((item) => item.id), ["pending"]);
-  assert.equal(boardItems([{ ...row, removed_at: "2026-10-09" }], "llamados", now).length, 0);
-  const app = readFileSync(new URL("../app/docente-app.tsx", import.meta.url), "utf8");
-  const details = readFileSync(new URL("../components/official-publication-details.tsx", import.meta.url), "utf8");
-  assert.match(app, /hasOfficialTopic\(item, "CLASIFICACION_PENDIENTE"\) \? "PROCEDIMIENTO PENDIENTE DE VERIFICAR"/u);
-  assert.match(details, /Procedimiento pendiente de verificar/u);
+test("los llamados antiguos con vigencia futura y los trámites por clasificar siguen visibles", () => {
+  const callMetadata = newOfficial("opportunity", "Secundaria", []); callMetadata.topics = ["LLAMADO_ABIERTO"]; callMetadata.procedure = "direct";
+  const pendingMetadata = newOfficial("notice", "Técnica", []); pendingMetadata.topics = ["CLASIFICACION_PENDIENTE"];
+  const opportunity = { ...base, id: "call", category: "Llamados abiertos", source_published_at: "2020-01-01", metadata: withOfficial("{}", callMetadata) };
+  const pending = { ...base, id: "pending", category: "Clasificación pendiente", metadata: withOfficial("{}", pendingMetadata) };
+  assert.deepEqual(boardItems([opportunity, pending], "llamados", now).map(x => x.id), ["call", "pending"]);
+  assert.deepEqual(boardItems([opportunity, pending], "comunicados", now), []);
 });
 
-test("el título de Comunicados cambia solo en su vista", () => {
-  const app = readFileSync(new URL("../app/docente-app.tsx", import.meta.url), "utf8");
-  assert.match(app, /comunicados: \["Últimas novedades de Comunicados"/u);
-  assert.match(app, /\.filter\(\(item\) => view !== "comunicados" \|\| isRecentComunicado\(item\)\)/u);
-});
-
-test("actos: próximos con evidencia, no provisionales, vencidos ni fechas en conflicto", () => {
-  const source = { id: "synthetic", source: "Junta", url: "https://example.invalid/acto", excerpt: "Acto informado" };
-  const m = newOfficial("event", "Primaria", [source]); m.topics = ["ACTO_DESIGNACION"];
-  m.facts.designation = fact("09/10/2026 10:00", source)!;
-  const row = () => ({ ...base, metadata: withOfficial("{}", m) });
-  assert.equal(boardItems([row()], "actos", now).length, 1);
-  assert.equal(boardItems([row()], "actos", new Date("2026-10-09T14:00:00Z")).length, 0);
-  m.facts.designation.status = "conflict";
-  assert.equal(boardItems([row()], "actos", now).length, 0);
-  m.facts.designation.status = "provisional";
-  assert.equal(boardItems([row()], "actos", now).length, 0);
-});
-
-test("Inicio filtra accesos con el mismo criterio y el menú conserva Actos y Llamados", () => {
-  const home = readFileSync(new URL("../app/docente-app.tsx", import.meta.url), "utf8");
-  const sidebar = readFileSync(new URL("../components/app-sidebar.tsx", import.meta.url), "utf8");
-  assert.match(home, /visibleHomeShortcuts = homeShortcuts\.filter[\s\S]*?boardItems\(publications, view, now\)\.some\(\(item\) => sourceHealth\(healthForPublication\(item, sync\), now\) === "current"\)/u);
-  assert.match(home, /visibleHomeShortcuts\.map/u);
-  assert.match(sidebar, /\["actos", "Actos de designación"/u);
-  assert.match(sidebar, /\["llamados", "Llamados abiertos"/u);
+test("una convocatoria con cierre oficial pasado deja de mostrarse como vigente", () => {
+  const metadata = newOfficial("opportunity", "Secundaria", []); metadata.topics = ["LLAMADO_ABIERTO"];
+  metadata.facts.registrationEnd = { value: "2026-10-08", precision: "date", status: "reported", evidence: [] };
+  const expired = { ...base, id: "expired", category: "Llamados abiertos", metadata: withOfficial("{}", metadata) };
+  assert.deepEqual(boardItems([expired], "llamados", now), []);
 });

@@ -36,11 +36,14 @@ test("una fuente PARTIAL conservada en D1 aislada no verifica oportunidades para
 test("la advertencia utiliza el último intento real solo desde la API pública", () => {
   const publicRoute = readFileSync(new URL("../app/api/public-app/route.ts", import.meta.url), "utf8");
   const privateRoute = readFileSync(new URL("../app/api/app/route.ts", import.meta.url), "utf8");
-  assert.match(publicRoute, /SELECT source, synced_at, last_attempt_at, last_successful_sync_at, sync_status FROM sync_state/u);
+  const syncHealth = readFileSync(new URL("../lib/sync-health.ts", import.meta.url), "utf8");
+  const publicLib = readFileSync(new URL("../lib/public-app.ts", import.meta.url), "utf8");
+  assert.match(publicLib, /SELECT source, synced_at, last_attempt_at, last_successful_sync_at, sync_status FROM sync_state/u);
+  assert.match(syncHealth, /source,sync_status,last_attempt_at,last_successful_sync_at/u);
   assert.doesNotMatch(privateRoute.split("export async function POST")[0], /FROM sync_state/u);
   assert.match(privateRoute, /SELECT source, sync_status, last_attempt_at, last_successful_sync_at FROM sync_state WHERE source=\?/u);
   const app = readFileSync(new URL("../app/docente-app.tsx", import.meta.url), "utf8");
-  assert.match(app, /data \|\| !loading \? sourceNotices\(view, trainingSource, data\?\.sync \|\| \[\]\)/u);
+  assert.match(app, /const sourceWarnings = data \|\| !loading \? sourceNotices\(view, trainingSource, data\?\.sync \|\| \[\]\)/u);
   assert.match(app, /Último éxito: \{verified\}/u);
   assert.match(app, /href=\{item\.url\}/u);
   assert.match(app, /unverified \? "Vigencia por verificar"/u);

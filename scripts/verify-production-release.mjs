@@ -1,0 +1,67 @@
+// Pre-deployment guard for the consolidated production release.
+// It fails before any deploy when an endpoint or feature disappears, a migration
+// changes, the Worker bindings/DO policy drifts, or a deployment commit is not a
+// descendant of the integration branch.
+//
+// Usage:
+//   node scripts/verify-production-release.mjs [--deploy-sha <sha>] [--integration-ref <ref>] [--json]
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const args = process.argv.slice(2);
+const option = (name, fallback) => {
+  const index = args.indexOf(name);
+  return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
+};
+const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const manifest = JSON.parse(readFileSync(resolve(root, "config/production-release.json"), "utf8"));
+const deploySha = option("--deploy-sha", process.env.DEPLOY_SHA || "");
+const integrationRef = option("--integration-ref", process.env.INTEGRATION_REF || manifest.integrationRef);
+const failures = [];
+const digest = (buffer) => createHash("sha256").update(buffer).digest("hex");
+
+for (const file of [...manifest.requiredEndpoints, ...manifest.requiredFeatures, manifest.webConfig])
+  if (!existsSync(resolve(root, file))) failures.push(`MISSING_FILE:${file}`);
+
+const config = JSON.parse(readFileSync(resolve(root, manifest.webConfig), "utf8"));
+if (config.name !== "docentetuc") failures.push("WEB_NAME_CHANGED");
+if (config.keep_vars !== true) failures.push("WEB_KEEP_VARS_MISSING");
+const database = config.d1_databases?.[0];
+if (database?.database_name !== manifest.expectedDatabaseName || database?.database_id !== manifest.expectedDatabaseId)
+  failures.push("WEB_DATABASE_BINDING_CHANGED");
+if (config.durable_objects) failures.push("DURABLE_OBJECT_BINDING_PRESENT");
+if (config.migrations) failures.push("DURABLE_OBJECT_MIGRATION_PRESENT");
+if (!Array.isArray(config.triggers?.crons) || config.triggers.crons.length < 2) failures.push("WEB_CRONS_INCOMPLETE");
+
+const migrationFiles = readdirSync(resolve(root, "migrations")).filter((name) => name.endsWith(".sql")).sort();
+const migrationDigest = digest(migrationFiles.map((name) => `${name}:${digest(readFileSync(resolve(root, "migrations", name)))}`).join("\n"));
+if (migrationFiles.length !== manifest.migrationCount || migrationDigest !== manifest.migrationDigest)
+  failures.push("UNAUTHORIZED_MIGRATION_CHANGE");
+
+// Any workflow that can deploy must opt into an explicit concurrency group.
+const workflowDir = resolve(root, ".github/workflows");
+for (const name of readdirSync(workflowDir).filter((entry) => /\.ya?ml$/.test(entry))) {
+  const text = readFileSync(resolve(workflowDir, name), "utf8");
+  if (/wrangler\s+deploy|wrangler\.js["']?\s+deploy/.test(text) && !/^concurrency:/m.test(text))
+    failures.push(`DEPLOY_WITHOUT_CONCURRENCY:${name}`);
+}
+
+if (deploySha) {
+  if (!/^[a-f0-9]{40}$/i.test(deploySha)) failures.push("DEPLOY_SHA_INVALID");
+  else {
+    try {
+      execFileSync("git", ["merge-base", "--is-ancestor", integrationRef, deploySha], { cwd: root, stdio: "ignore" });
+    } catch { failures.push(`DEPLOY_SHA_NOT_DESCENDANT:${integrationRef}`); }
+  }
+}
+
+const result = { ok: failures.length === 0, integrationRef, deploySha: deploySha || null,
+  requiredFiles: manifest.requiredEndpoints.length + manifest.requiredFeatures.length,
+  migrations: migrationFiles.length, failures };
+if (args.includes("--json")) console.log(JSON.stringify(result, null, 2));
+else if (result.ok) console.log(`PRODUCTION_RELEASE_OK ${manifest.requiredEndpoints.length + manifest.requiredFeatures.length} files, ${migrationFiles.length} migrations`);
+else console.error(JSON.stringify(result, null, 2));
+if (!result.ok) process.exitCode = 1;

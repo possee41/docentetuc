@@ -3,8 +3,10 @@
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { resolveGatewayConfig, verifyGatewayIdentity, runGatewayImport, fdciSafety, safeImportError } from "./import-via-gateway.mjs";
+import { NEWS_CANARY_ORIGIN, NEWS_CANARY_DATABASE, NEWS_PRODUCTION_GATEWAY_ORIGIN,
+  NEWS_PRODUCTION_DATABASE } from "./news-isolation-config.mjs";
 
-const paths = { fdci: "/api/internal/fdci-import", sime: "/api/internal/sime-import",
+const paths = { news: "/api/internal/news-discovery", fdci: "/api/internal/fdci-import", sime: "/api/internal/sime-import",
   juntas: "/api/internal/public-source-import/juntas", cenet: "/api/internal/public-source-import/cenet",
   infd: "/api/internal/public-source-import/infd" };
 
@@ -17,9 +19,23 @@ export function resolveGateConfig(config) {
   const fdciCanary = source === "fdci" && (config.IMPORT_GATEWAY_TARGET || "canary") === "canary" &&
     config.IMPORT_GATEWAY_DATABASE_NAME === "docentetuc-fdci-functional-canary-1-2" &&
     origin.origin === "https://docentetuc-fdci-functional-canary-1-2.possee41.workers.dev";
+  const newsCanary = source === 'news' && config.IMPORT_GATEWAY_TARGET === 'canary' &&
+    config.IMPORT_GATEWAY_DATABASE_NAME === NEWS_CANARY_DATABASE.name &&
+    config.IMPORT_GATEWAY_DATABASE_ID === NEWS_CANARY_DATABASE.id &&
+    origin.origin === NEWS_CANARY_ORIGIN;
+  // News production has its own gateway; it must never borrow the shared
+  // production receiver or the generic import gateway.
+  const newsProduction = source === 'news' && config.IMPORT_GATEWAY_TARGET === 'production' &&
+    config.IMPORT_GATEWAY_DATABASE_NAME === NEWS_PRODUCTION_DATABASE.name &&
+    config.IMPORT_GATEWAY_DATABASE_ID === NEWS_PRODUCTION_DATABASE.id &&
+    origin.origin === NEWS_PRODUCTION_GATEWAY_ORIGIN;
+  const dailyReceiver = source !== "fdci" && source !== "news" && origin.origin === "https://docentetuc-sources-1-2.possee41.workers.dev";
+  const importOrigin = source !== "news" && origin.protocol === "https:" &&
+    /^docentetuc-import-(?:canary-1-2|1-2)\.[a-z0-9-]+\.workers\.dev$/.test(origin.hostname);
+  const localOrigin = origin.protocol === "http:" && origin.hostname === "127.0.0.1";
   if (origin.pathname !== "/" || origin.search || origin.hash || origin.username || origin.password ||
-      !(fdciCanary || origin.protocol === "https:" && /^docentetuc-import-(?:canary-1-2|1-2)\.[a-z0-9-]+\.workers\.dev$/.test(origin.hostname) ||
-        origin.protocol === "http:" && origin.hostname === "127.0.0.1")) throw new Error("GATE_CONFIG_INVALID");
+      !(newsCanary || newsProduction || fdciCanary || dailyReceiver || importOrigin || localOrigin))
+    throw new Error("GATE_CONFIG_INVALID");
   const secret = config[`${source.toUpperCase()}_IMPORT_SECRET`];
   if (!/^[A-Za-z0-9_-]{32,}$/.test(secret || "")) throw new Error("GATE_SECRET_INVALID");
   const ttlSeconds = Number(config.IMPORT_GATE_TTL_SECONDS || 600);

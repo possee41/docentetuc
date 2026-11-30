@@ -1,4 +1,4 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -15,7 +15,7 @@ test("los cinco importadores siguen manuales y sin calendario activo", () => {
 });
 
 test("FDCI deja preparada la programación acotada sin activarla", () => {
-  const yaml = readFileSync(new URL("../.github/workflows/fdci-import.yml", import.meta.url), "utf8");
+  const yaml = readFileSync(new URL("../.github/workflows/fdci-gateway-import.yml", import.meta.url), "utf8");
   assert.match(yaml, /# schedule: \[\{ cron: '17 \*\/2 \* \* \*' \}\]/);
   assert.match(yaml, /vars\.FDCI_AUTOMATION_ENABLED == 'true'/);
   assert.match(yaml, /github\.event\.repository\.default_branch/);
@@ -25,10 +25,10 @@ test("FDCI deja preparada la programación acotada sin activarla", () => {
 });
 
 test("FDCI abre una compuerta autolimitada y la cierra incluso ante fallos", () => {
-  const yaml = readFileSync(new URL("../.github/workflows/fdci-import.yml", import.meta.url), "utf8");
-  assert.match(yaml, /scripts\/import-gate\.mjs preflight/);
-  assert.match(yaml, /scripts\/import-gate\.mjs run/);
-  assert.match(yaml, /scripts\/import-gate\.mjs close/);
+  const yaml = readFileSync(new URL("../.github/workflows/fdci-gateway-import.yml", import.meta.url), "utf8");
+  assert.match(yaml, /scripts\/fdci-release\/import-gate\.mjs preflight/);
+  assert.match(yaml, /scripts\/fdci-release\/import-gate\.mjs run/);
+  assert.match(yaml, /scripts\/fdci-release\/import-gate\.mjs close/);
   assert.match(yaml, /IMPORT_GATE_TTL_SECONDS: '600'/);
   assert.match(yaml, /if: always\(\)/);
   assert.match(yaml, /set -o pipefail/);
@@ -38,7 +38,7 @@ test("FDCI abre una compuerta autolimitada y la cierra incluso ante fallos", () 
 });
 
 test("FDCI exige destino, SHA separado y límites fijos sin exponer secretos al checkout", () => {
-  const yaml = readFileSync(new URL("../.github/workflows/fdci-import.yml", import.meta.url), "utf8");
+  const yaml = readFileSync(new URL("../.github/workflows/fdci-gateway-import.yml", import.meta.url), "utf8");
   assert.match(yaml, /IMPORT_GATEWAY_TARGET: \$\{\{ vars\.IMPORT_GATEWAY_TARGET \}\}/);
   assert.match(yaml, /IMPORT_GATEWAY_PRODUCTION_ENABLED: \$\{\{ vars\.IMPORT_GATEWAY_PRODUCTION_ENABLED \}\}/);
   assert.match(yaml, /IMPORT_GATEWAY_APPROVED_SHA: \$\{\{ vars\.FDCI_IMPORT_APPROVED_SHA \}\}/);
@@ -47,7 +47,7 @@ test("FDCI exige destino, SHA separado y límites fijos sin exponer secretos al 
   assert.match(yaml, /FDCI_MAX_PUBLICATIONS: '2'/);
   assert.match(yaml, /FDCI_PAUSE_MS: '400'/);
   assert.doesNotMatch(yaml, /options:.*full|d321e722/);
-  assert.ok(yaml.indexOf("scripts/import-gate.mjs preflight") < yaml.indexOf("scripts/import-gate.mjs run"));
+  assert.ok(yaml.indexOf("scripts/fdci-release/import-gate.mjs preflight") < yaml.indexOf("scripts/fdci-release/import-gate.mjs run"));
   const jobEnv = yaml.slice(yaml.indexOf("    env:"), yaml.indexOf("    steps:"));
   assert.doesNotMatch(jobEnv, /secrets\./);
   assert.match(yaml, /persist-credentials: false/);
@@ -65,3 +65,5 @@ test("el build Linux se dispara solo en la rama aislada, sin secretos ni desplie
   assert.match(yaml, /pnpm build/);
   assert.doesNotMatch(yaml, /secrets\.|wrangler deploy|D1_DATABASE_ID/);
 });
+
+
