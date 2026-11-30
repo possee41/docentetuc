@@ -685,7 +685,7 @@ function ComunicadosSection({ query, junta, setJunta, onOpen, sync }: { query: s
   }, [cursor, range, junta, query, retry]);
   useEffect(() => { setCursor(""); setCursorHistory([]); }, [range, query, junta]);
   const matchesBoard = (item: Publication) => junta === "todas" || matchesJunta(item, junta) || (readMetadata(item.metadata).portalPlacements as { junta: string }[] | undefined)?.some((placement) => matchesJunta({ junta: placement.junta, level: "" }, junta));
-  const entries = boardItems(rows, "comunicados").filter((item) => matchesBoard(item) && (!query.trim() || normalizeSearchText(publicationSearchText(item)).includes(normalizeSearchText(query))));
+  const entries = boardItems(rows, "comunicados", new Date(), { allComunicados: true });
   const visibleEntries = entries;
   const sources = rows.filter((item) => item.id.startsWith("padrones:") && item.category === "Comunicados" && matchesBoard(item));
   const syncStatus = sync.find((item) => item.source === "Comunicados");
@@ -712,7 +712,7 @@ function ComunicadosSection({ query, junta, setJunta, onOpen, sync }: { query: s
       <Button variant="outline" onClick={() => { if (nextCursor) { setCursorHistory((value) => [...value, cursor]); setCursor(nextCursor); } }} disabled={!nextCursor} className="min-h-10 rounded-xl">Siguiente</Button>
     </div>}
     {sources.length > 0 && <div><h2 className="mb-2 font-bold text-[var(--text-primary)]">Documentos originales para verificar</h2><div className="flex flex-wrap gap-2">{sources.filter((item) => junta === "todas" || matchesJunta(item, junta)).map((item) => <a key={item.id} href={item.official_url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-[#c8e1f1] bg-white px-3 text-sm font-semibold text-[#075f9b]">{item.junta} <ExternalLink className="size-4" /></a>)}</div></div>}
-    {!visibleEntries.length && !sources.length && !loading && !error && <a href="https://padrones.educaciontuc.gov.ar/" target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 text-sm font-semibold text-[#075f9b] underline">Consultar portal oficial de Juntas <ExternalLink className="size-4" /></a>}
+    {!entries.length && !sources.length && !loading && !error && <a href="https://padrones.educaciontuc.gov.ar/" target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 text-sm font-semibold text-[#075f9b] underline">Consultar portal oficial de Juntas <ExternalLink className="size-4" /></a>}
   </section>;
 }
 

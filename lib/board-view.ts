@@ -13,14 +13,14 @@ export function isRecentTucumanNotice(value: string | null | undefined, now = ne
 }
 
 // Drive folders and undated files are references, not confirmed active calls.
-export function boardItems(publications: Publication[], view: BoardView, now = new Date()): Publication[] {
+export function boardItems(publications: Publication[], view: BoardView, now = new Date(), options?: { allComunicados?: boolean }): Publication[] {
   const category = { padrones: "Padrones", comunicados: "Comunicados", llamados: "Llamados abiertos", actos: "Actos de designación" }[view];
   const topic = { padrones: "PADRON", comunicados: "OTRO_COMUNICADO", llamados: "LLAMADO_ABIERTO", actos: "ACTO_DESIGNACION" } as const;
   const items = publications.filter((item) => {
     const m = officialMetadata(item);
     if (!m) return view !== "comunicados" && item.kind === "junta" && item.category === category;
     if (m.canonicalId) return false;
-    if (view === "comunicados") return m.entity === "notice" && isRecentTucumanNotice(item.source_published_at, now);
+    if (view === "comunicados") return m.entity === "notice" && (options?.allComunicados || isRecentTucumanNotice(item.source_published_at, now));
     if (view === "padrones" && m.entity === "reference") return item.category === "Padrones";
     return (hasOfficialTopic(item, topic[view]) || view === "llamados" && hasOfficialTopic(item, "CLASIFICACION_PENDIENTE")) && (view !== "actos" || m.entity === "event");
   });
