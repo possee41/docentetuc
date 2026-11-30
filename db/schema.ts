@@ -196,3 +196,13 @@ export const newsEvents = sqliteTable("news_events", {
   check("news_events_next_status_check", sql`${table.nextStatus} IS NULL OR ${table.nextStatus} IN ('candidate', 'approved', 'published', 'rejected', 'archived')`),
   check("news_events_details_check", sql`json_valid(${table.details}) AND length(${table.details}) <= 2048`),
 ]);
+
+export const newsAutomationControl = sqliteTable("news_automation_control", {
+  id: integer("id").primaryKey(),
+  autoPublishEnabled: integer("auto_publish_enabled", { mode: "boolean" }).notNull().default(false),
+  policyVersion: text("policy_version").notNull().default("news-auto-v1"),
+  updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedByUserId: text("updated_by_user_id"),
+}, (table) => [
+  check("news_automation_control_id_check", sql`${table.id} = 1`),
+]);

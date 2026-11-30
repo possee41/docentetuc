@@ -76,10 +76,13 @@ export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch
         headers: { Authorization: `Bearer ${target.secret}`, "Content-Type": "application/json", 'X-Import-Gate-Owner': owner },
         body: JSON.stringify({ articles: [payload.items[0].article], maxCandidates: 1 }), signal: AbortSignal.timeout(20_000) });
       if (!r.ok) throw Error(`NEWS_RECEIVER_HTTP_${r.status}`);
-      const ack = await r.json(), result = ack.result;
-      if (ack.status !== "OK" || ack.autoPublish !== false || ack.notifications !== false || ack.totalReceived !== 1 ||
-          !result || result.skipped !== 0) throw Error("NEWS_RECEIVER_ACK_INVALID");
-      return { ok: true, received: 1, created: result.created, updated: result.updated, unchanged: result.unchanged };
+      const ack = await r.json(), result = ack.result, published = Number(result?.published ?? 0);
+      if (ack.status !== "OK" || typeof ack.autoPublish !== "boolean" || ack.notifications !== false || ack.totalReceived !== 1 ||
+          !result || result.skipped !== 0 || !Number.isSafeInteger(published) || published < 0 || published > 1 ||
+          result.created + result.updated + result.unchanged !== 1 || published > result.created ||
+          !ack.autoPublish && published !== 0 || published > 0 && result.created !== 1)
+        throw Error("NEWS_RECEIVER_ACK_INVALID");
+      return { ok: true, received: 1, created: result.created, updated: result.updated, unchanged: result.unchanged, published };
     } }), snapshot);
   let attempted = false;
   try { attempted = true; await callGate('open', gate, receiverFetch, codeSha); return await operation(); }

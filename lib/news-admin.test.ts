@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { listNewsAdmin, mutateNewsAdmin, newsAdminDetail, searchNewsOrigins } from "./news-admin.ts";
+import { listNewsAdmin, mutateNewsAdmin, newsAdminDetail, searchNewsOrigins, getNewsAutomation, setNewsAutomation, publishEligibleCandidates } from "./news-admin.ts";
 import { listPublicNews, publicNewsDetail } from "./public-news.ts";
 import type { CommunityDatabase } from "./community.ts";
 
@@ -11,6 +11,7 @@ const USER = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
 const ADMIN_B = "77c39c3b-a822-4b0f-b196-9f05209c4079";
 const migration = readFileSync(new URL("../migrations/0021_news_editorial.sql", import.meta.url), "utf8");
 const mediaMigration = readFileSync(new URL("../migrations/0022_news_media_content.sql", import.meta.url), "utf8");
+const automationMigration = readFileSync(new URL("../migrations/0035_news_automation_control.sql", import.meta.url), "utf8");
 type SqlValue = null | number | bigint | string | Uint8Array;
 
 function fixture() {
@@ -28,6 +29,7 @@ function fixture() {
       'https://educaciontuc.gov.ar/aviso/2','2026-10-11',NULL,'2026-10-14');`);
   raw.exec(migration);
   raw.exec(mediaMigration);
+  raw.exec(automationMigration);
   const database = {
     prepare(sql: string) { return { bind(...values: unknown[]) {
       const args = values as SqlValue[];
@@ -329,6 +331,42 @@ test("panel editorial mantiene cola, evidencia, auditoría y confirmaciones dent
   const admin = readFileSync(new URL("../components/admin-panel.tsx", import.meta.url), "utf8");
   assert.match(admin, /section === "news" && <NewsAdminPanel \/>/);
   for (const marker of ["list.counts[value]", "Crear candidata desde publicación", "Ficha editorial", "Evidencia y fuentes",
-    "Historial editorial", "window.confirm", "Recargar noticia"]) assert.ok(panel.includes(marker), marker);
+    "Historial editorial", "window.confirm", "Recargar noticia", "Publicación automática",
+    "Desactivar publicación automática", "Publicar candidatas aptas (máx. 5)"]) assert.ok(panel.includes(marker), marker);
   assert.match(panel, /disabled=\{busy \|\| !\["candidate", "approved", "published"\]\.includes\(detail\.item\.status\) \|\| Boolean\(detail\.item\.status === "published" && entry\.is_primary\)\}/);
+});
+
+test("admin controla la publicación automática y publica solo candidatas aptas", async () => {
+  const { raw, database } = fixture();
+  try {
+    assert.equal((await getNewsAutomation(database)).enabled, false);
+    await assert.rejects(setNewsAutomation(database, USER, true), { status: 403 });
+    assert.equal((await setNewsAutomation(database, ADMIN, true)).enabled, true);
+    assert.equal((await getNewsAutomation(database)).enabled, true);
+
+    const recent = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    const insert = (id: string, title: string, sourceName: string, sourceType: string, url: string) => {
+      raw.prepare(`INSERT INTO news_items(id,status,editorial_title,editorial_summary,topic,relevance,created_at,updated_at)
+        VALUES(?, 'candidate', ?, '', 'Educación', 'informativa', ?, ?)`).run(id, title, recent, recent);
+      raw.prepare(`INSERT INTO news_sources(id,news_item_id,source_name,source_title,url,normalized_url,source_type,is_primary,source_published_at)
+        VALUES(?,?,?,?,?,?,?,1,?)`).run(`src-${id}`, id, sourceName, title, url, url, sourceType, recent);
+    };
+    insert("eligible-auto", "Escuelas tucumanas presentan nuevos materiales educativos",
+      "Comunicación Tucumán", "official", "https://www.comunicaciontucuman.gob.ar/noticia/educacion/999999/materiales");
+    insert("doubtful-auto", "CTERA condena el lesbicidio de Barracas",
+      "CTERA", "union", "https://ctera.org.ar/condena-lesbicidio-barracas/");
+
+    await assert.rejects(publishEligibleCandidates(database, USER), { status: 403 });
+    const result = await publishEligibleCandidates(database, ADMIN);
+    assert.equal(result.examined, 2);
+    assert.equal(result.published, 1);
+    const status = (id: string) => (raw.prepare("SELECT status,editorial_summary FROM news_items WHERE id=?").get(id) as
+      { status: string; editorial_summary: string });
+    assert.equal(status("eligible-auto").status, "published");
+    assert.ok(status("eligible-auto").editorial_summary.length >= 40);
+    assert.equal(status("doubtful-auto").status, "candidate");
+    assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM news_events WHERE action='publish' AND actor_kind='admin'").get() as { n: number }).n, 1);
+    assert.equal((await setNewsAutomation(database, ADMIN, false)).enabled, false);
+    assert.equal((await getNewsAutomation(database)).available, true);
+  } finally { raw.close(); }
 });

@@ -70,7 +70,7 @@ function sourceFetch(input) {
     '<rss><channel><item><title>Old</title><link>https://www.educaciontuc.gov.ar/2020/01/old/</link><pubDate>Wed, 01 Jan 2020 00:00:00 GMT</pubDate></item></channel></rss>',
     { headers: { 'Content-Type': 'application/rss+xml' } }));
 }
-function receiver({ batch = 'ok', autoPublish = false } = {}) {
+function receiver({ batch = 'ok', autoPublish = false, published = 0 } = {}) {
   const gates = []; let sends = 0;
   const fetch = async (url, init = {}) => {
     const path = new URL(url).pathname;
@@ -85,7 +85,7 @@ function receiver({ batch = 'ok', autoPublish = false } = {}) {
     if (batch === 'error') return new Response(null, { status: 500 });
     if (batch === 'throw') throw Error('LOCAL_RECEIVER_DOWN');
     return Response.json({ status: 'OK', autoPublish, notifications: false, totalReceived: 1,
-      result: { created: 1, updated: 0, unchanged: 0, skipped: 0 } });
+      result: { created: 1, updated: 0, unchanged: 0, skipped: 0, published } });
   };
   return { fetch, gates, sends: () => sends };
 }
@@ -135,17 +135,23 @@ test('production run verifies identity, opens/closes its own lease and processes
   assert.equal(Object.keys(store.current().data.confirmed).length, 5);
 });
 
-test('receiver errors close the lease, preserve uncertainty and never auto-publish', async () => {
+test('receiver errors close the lease, preserve uncertainty and accept only coherent auto-publish ACKs', async () => {
   const store = memoryStore('production'), failing = receiver({ batch: 'throw' });
   await assert.rejects(runDailyNews(productionConfig, sha, { store, sourceFetch, receiverFetch: failing.fetch, now }), /LOCAL_RECEIVER_DOWN/);
   assert.deepEqual(failing.gates, ['open', 'close']);
   assert.equal(store.current().data.halted, true);
   assert.equal(store.current().data.inFlight.mode, 'batch');
 
-  const publishStore = memoryStore('production'), publishing = receiver({ autoPublish: true });
-  await assert.rejects(runDailyNews(productionConfig, sha, { store: publishStore, sourceFetch, receiverFetch: publishing.fetch, now }), /NEWS_RECEIVER_ACK_INVALID/);
+  const publishStore = memoryStore('production'), publishing = receiver({ autoPublish: true, published: 1 });
+  const published = await runDailyNews(productionConfig, sha, { store: publishStore, sourceFetch, receiverFetch: publishing.fetch, now });
+  assert.equal(published.published, 5);
   assert.deepEqual(publishing.gates, ['open', 'close']);
-  assert.equal(publishStore.current().data.halted, true);
+  assert.equal(publishStore.current().data.halted, false);
+
+  const mismatchStore = memoryStore('production'), mismatched = receiver({ autoPublish: false, published: 1 });
+  await assert.rejects(runDailyNews(productionConfig, sha, { store: mismatchStore, sourceFetch, receiverFetch: mismatched.fetch, now }), /NEWS_RECEIVER_ACK_INVALID/);
+  assert.deepEqual(mismatched.gates, ['open', 'close']);
+  assert.equal(mismatchStore.current().data.halted, true);
 });
 
 test('production refuses an unapproved SHA and a mismatched D1 identity before any lease or write', async () => {

@@ -195,6 +195,39 @@ test("importNewsCandidates registra candidatos nuevos sin publicarlos", async ()
   } finally { raw.close(); }
 });
 
+test("importNewsCandidates publica automáticamente lo elegible, no republica y deja lo dudoso como candidato", async () => {
+  const { raw, database } = fixture();
+  try {
+    const articles = parseNewsFeed(RSS_FIXTURE, OFFICIAL_FEED, now);
+    const result = await importNewsCandidates(database, articles, now, 20, { autoPublish: true });
+    assert.equal(result.created, 2);
+    assert.equal(result.published, 2);
+    const items = raw.prepare("SELECT status,editorial_summary,approved_at,published_at FROM news_items ORDER BY id").all() as
+      { status: string; editorial_summary: string; approved_at: string | null; published_at: string | null }[];
+    assert.ok(items.every((item) => item.status === "published"));
+    assert.ok(items.every((item) => item.editorial_summary.length >= 40));
+    assert.ok(items.every((item) => item.approved_at && item.published_at));
+    const events = raw.prepare("SELECT action,actor_kind,next_status FROM news_events").all() as
+      { action: string; actor_kind: string; next_status: string }[];
+    assert.equal(events.length, 2);
+    assert.ok(events.every((event) => event.action === "publish" && event.actor_kind === "system" && event.next_status === "published"));
+
+    const replay = await importNewsCandidates(database, articles, now, 20, { autoPublish: true });
+    assert.equal(replay.created, 0);
+    assert.equal(replay.published, 0);
+    assert.equal(replay.unchanged, 2);
+
+    const stale = [{ feed: OFFICIAL_FEED, title: "Comunicado oficial con fecha vencida para prueba",
+      url: "https://www.educaciontuc.gov.ar/comunicado-vencido-auto", publishedAt: "2026-01-01T12:00:00.000Z",
+      updatedAt: "2026-01-01T12:00:00.000Z", fingerprint: "b".repeat(64) }];
+    const doubtful = await importNewsCandidates(database, stale, now, 20, { autoPublish: true });
+    assert.equal(doubtful.created, 1);
+    assert.equal(doubtful.published, 0);
+    assert.equal((raw.prepare("SELECT status FROM news_items WHERE editorial_title LIKE 'Comunicado oficial con fecha vencida%'")
+      .get() as { status: string }).status, "candidate");
+  } finally { raw.close(); }
+});
+
 test("importNewsCandidates evita duplicados por URL normalizada", async () => {
   const { raw, database } = fixture();
   try {

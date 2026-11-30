@@ -99,7 +99,8 @@ export async function runDailyBatch({ store, source, codeSha, owner, collect, se
     await persist({ inFlight: { mode: payload.mode, id: payload.items?.[0]?.id ?? null } });
     const ack = await send(payload);
     if (ack?.ok !== true || payload.mode === "batch" && (ack.received !== 1 ||
-        ![ack.created, ack.updated, ack.unchanged].every(n => Number.isSafeInteger(n) && n >= 0) || ack.created + ack.updated + ack.unchanged !== 1))
+        ![ack.created, ack.updated, ack.unchanged, ack.published ?? 0].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        ack.created + ack.updated + ack.unchanged !== 1 || (ack.published ?? 0) > ack.created))
       throw Error("DAILY_RECEIVER_ACK_INVALID");
     return ack;
   };
@@ -125,7 +126,7 @@ export async function runDailyBatch({ store, source, codeSha, owner, collect, se
     const health = snapshot.health ? { health: snapshot.health } : {};
     await persist({ queue: backlog, pending: pending.length });
     await write({ mode: "start", ...health }); await persist({ inFlight: null, pending: pending.length });
-    const totals = { created: 0, updated: 0, unchanged: 0 };
+    const totals = { created: 0, updated: 0, unchanged: 0, published: 0 };
     for (const row of queue.slice(0, limit)) {
       const ack = await write({ mode: "batch", items: [row] });
       for (const key of Object.keys(totals)) totals[key] += ack[key];

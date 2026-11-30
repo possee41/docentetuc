@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CommunityDatabase } from "./community.ts";
 import { isPrivateOrLoopbackHost, normalizeNewsSourceUrl } from "./news-editorial.ts";
+import { NEWS_AUTO_POLICY_VERSION, newsAutoPublishDecision } from "./news-auto-publish.ts";
 
 export const NEWS_FEEDS = [
   { key: "ministry", name: "Ministerio de Educación de Tucumán", type: "official", topic: "Educación", url: "https://www.educaciontuc.gov.ar/feed/", host: "www.educaciontuc.gov.ar", format: "rss" },
@@ -24,7 +25,7 @@ export type HtmlFeed = typeof NEWS_HTML_FEEDS[number];
 export type NewsSource = Feed | HtmlFeed;
 export const NEWS_SOURCES: readonly NewsSource[] = [...NEWS_FEEDS, ...NEWS_HTML_FEEDS];
 
-export type DiscoveredArticle = { feed: NewsSource; title: string; url: string; publishedAt: string; updatedAt: string; fingerprint: string };
+export type DiscoveredArticle = { feed: NewsSource; title: string; url: string; publishedAt: string; updatedAt: string; fingerprint: string; summary?: string };
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const uuid = (text: string) => {
@@ -41,6 +42,7 @@ const decode = (text: string) => text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1
   });
 const tag = (xml: string, name: string) => new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${name}>`, "i").exec(xml)?.[1] ?? "";
 const cleanTitle = (value: string) => decode(value).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+const cleanExcerpt = (value: string) => decode(value).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 600);
 const canonical = (value: string, host: string, pathPrefix?: string) => {
   const normalized = normalizeNewsSourceUrl(decode(value).trim());
   if (!normalized) return null;
@@ -82,7 +84,9 @@ export function parseNewsFeed(xml: string, feed: Feed, now = new Date(), maxArti
     if (published.getTime() > now.getTime() + 86_400_000 || published.getTime() < now.getTime() - 45 * 86_400_000) continue;
     seen.add(url);
     const excerpt = tag(block, feed.format === "rss" ? "description" : "content");
+    const summary = cleanExcerpt(excerpt);
     articles.push({ feed, title, url, publishedAt: published.toISOString(), updatedAt: updated.toISOString(),
+      ...(summary.length >= 40 ? { summary } : {}),
       fingerprint: hash(`${title}|${published.toISOString()}|${updated.toISOString()}|${excerpt}`) });
   }
   return articles;
@@ -174,9 +178,10 @@ function concatBytes(chunks: Uint8Array[]): Uint8Array {
   return result;
 }
 
-export async function importNewsCandidates(database: CommunityDatabase, articles: DiscoveredArticle[], now = new Date(), maxCandidates = 20) {
+export async function importNewsCandidates(database: CommunityDatabase, articles: DiscoveredArticle[], now = new Date(), maxCandidates = 20,
+  { autoPublish = false }: { autoPublish?: boolean } = {}) {
   if (articles.length > 100) throw new Error("NEWS_TOO_MANY_ARTICLES");
-  let created = 0, updated = 0, unchanged = 0, skipped = 0;
+  let created = 0, updated = 0, unchanged = 0, skipped = 0, published = 0;
   const statements: unknown[] = [];
   const stamp = now.toISOString();
 
@@ -196,9 +201,21 @@ export async function importNewsCandidates(database: CommunityDatabase, articles
     // Limit new candidates: if we've already created maxCandidates, skip new ones
     // (already-registered articles are still processed for updates).
     if (!item && created >= maxCandidates) { skipped++; continue; }
+    const decision = !item && autoPublish ? newsAutoPublishDecision({
+      title: article.title, url, summary: article.summary, publishedAt: article.publishedAt,
+      updatedAt: article.updatedAt, sourceName: article.feed.name, sourceType: article.feed.type,
+      host: article.feed.host, pathPrefix }, now) : null;
+    const publish = Boolean(decision?.publish);
     if (!item) {
-      statements.push(database.prepare(`INSERT OR IGNORE INTO news_items(id,status,editorial_title,editorial_summary,topic,relevance,created_at,updated_at)
-        VALUES(?,'candidate',?,'',?,'informativa',?,?)`).bind(itemId, article.title, article.feed.topic, stamp, stamp));
+      if (publish) {
+        statements.push(database.prepare(`INSERT OR IGNORE INTO news_items
+          (id,status,editorial_title,editorial_summary,topic,relevance,approved_at,published_at,created_at,updated_at)
+          VALUES(?,'published',?,?,?,'informativa',?,?,?,?)`)
+          .bind(itemId, article.title, decision!.summary, article.feed.topic, stamp, stamp, stamp, stamp));
+      } else {
+        statements.push(database.prepare(`INSERT OR IGNORE INTO news_items(id,status,editorial_title,editorial_summary,topic,relevance,created_at,updated_at)
+          VALUES(?,'candidate',?,'',?,'informativa',?,?)`).bind(itemId, article.title, article.feed.topic, stamp, stamp));
+      }
     }
     const source = await database.prepare("SELECT source_title,source_published_at,source_type,source_name FROM news_sources WHERE id=?")
       .bind(sourceId).first<{ source_title: string; source_published_at: string | null; source_type: string; source_name: string }>();
@@ -223,13 +240,18 @@ export async function importNewsCandidates(database: CommunityDatabase, articles
     const evidence = { feed: article.feed.url, url, publishedAt: article.publishedAt, updatedAt: article.updatedAt,
       title: article.title, digest: article.fingerprint };
     const previousDigest = previousEvidence?.digest ?? null;
-    if (previousDigest !== evidence.digest || repairCategory) {
+    if (!item && publish) {
+      const eventId = uuid(`event:publish:${itemId}:${evidence.digest}`);
+      statements.push(database.prepare(`INSERT OR IGNORE INTO news_events(id,news_item_id,actor_kind,action,previous_status,next_status,details,created_at)
+        VALUES(?,?,'system','publish','candidate','published',?,?)`)
+        .bind(eventId, itemId, JSON.stringify({ ...evidence, automatic: true, policy: NEWS_AUTO_POLICY_VERSION }), stamp));
+    } else if (previousDigest !== evidence.digest || repairCategory) {
       const eventId = uuid(previous ? `event:update:${itemId}:${evidence.digest}${repairCategory ? ':category:'+article.feed.type : ''}` : `event:create:${itemId}`);
       statements.push(database.prepare(`INSERT OR IGNORE INTO news_events(id,news_item_id,actor_kind,action,previous_status,next_status,details,created_at)
         VALUES(?,?,'system',?,?,?,?,?)`).bind(eventId, itemId, previous ? "edit" : "create_candidate", previous ? item?.status ?? "candidate" : null, item?.status ?? "candidate",
           JSON.stringify({ ...evidence, ...(repairCategory ? { categoryCorrection: { from: source!.source_type, to: article.feed.type } } : {}) }), stamp));
     }
-    if (!item) created++; else if (changed || previousDigest !== evidence.digest) updated++; else unchanged++;
+    if (!item) { created++; if (publish) published++; } else if (changed || previousDigest !== evidence.digest) updated++; else unchanged++;
   }
 
   // Execute all writes atomically via batch (single transaction).
@@ -241,4 +263,4 @@ export async function importNewsCandidates(database: CommunityDatabase, articles
       throw error;
     }
   }
-  return { created, updated, unchanged, skipped };}
+  return { created, updated, unchanged, skipped, published };}

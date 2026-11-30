@@ -53,12 +53,15 @@ function stats(values) {
 function assertAck(result, cycle) {
   const body = result.body;
   if (result.status !== 200 || !body) throw new Error(`ACK_HTTP_${result.status}`);
-  if (body.status !== 'OK' || body.autoPublish !== false || body.notifications !== false || body.totalReceived !== 1)
+  if (body.status !== 'OK' || typeof body.autoPublish !== 'boolean' || body.notifications !== false || body.totalReceived !== 1)
     throw new Error('ACK_INVALID');
-  const resultCounts = body.result;
-  if (!resultCounts || resultCounts.skipped !== 0 ||
-      resultCounts.created + resultCounts.updated + resultCounts.unchanged !== 1)
+  const resultCounts = body.result, published = Number(resultCounts?.published ?? 0);
+  if (!resultCounts || resultCounts.skipped !== 0 || !Number.isSafeInteger(published) || published < 0 || published > 1 ||
+      resultCounts.created + resultCounts.updated + resultCounts.unchanged !== 1 || published > resultCounts.created ||
+      (!body.autoPublish && published !== 0) || (published > 0 && resultCounts.created !== 1))
     throw new Error('ACK_COUNTS_INVALID');
+  // The probe article is explicitly fictional; it must never be auto-published.
+  if (published !== 0) throw new Error('ACK_FICTIONAL_PUBLISHED');
   if (cycle === 0 ? resultCounts.created !== 1 || resultCounts.unchanged !== 0
     : resultCounts.created !== 0 || resultCounts.unchanged !== 1)
     throw new Error(`ACK_DEDUPE_INVALID_C${cycle}`);

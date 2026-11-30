@@ -1,6 +1,7 @@
 // Called only after the shared gateway verifies authentication, identity and lease owner.
 import { importNewsCandidates, NEWS_SOURCES } from '../lib/news-discovery.ts';
 import { normalizeNewsSourceUrl } from '../lib/news-editorial.ts';
+import { readNewsAutomation } from '../lib/news-auto-publish.ts';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 const newsReceiver = {async fetch(request,env){
  if(request.method!=='POST')return reply({error:'METHOD_NOT_ALLOWED'},405);
@@ -18,10 +19,14 @@ const newsReceiver = {async fetch(request,env){
   const feed=NEWS_SOURCES.find(f=>f.key===input?.feedKey),url=normalizeNewsSourceUrl(input?.url);
   if(!feed||!url||new URL(url).hostname!==feed.host||typeof input.title!=='string'||!input.title.trim()||input.title.length>160||
    typeof input.fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(input.fingerprint)||
+   input.summary!=null&&typeof input.summary!=='string'||typeof input.summary==='string'&&input.summary.length>600||
    !['publishedAt','updatedAt'].every(k=>typeof input[k]==='string'&&Number.isFinite(Date.parse(input[k]))))return reply({error:'ARTICLE_INVALID'},400);
-  articles.push({feed,url,title:input.title.trim(),fingerprint:input.fingerprint,publishedAt:new Date(input.publishedAt).toISOString(),updatedAt:new Date(input.updatedAt).toISOString()});
+  articles.push({feed,url,title:input.title.trim(),fingerprint:input.fingerprint,publishedAt:new Date(input.publishedAt).toISOString(),updatedAt:new Date(input.updatedAt).toISOString(),
+    ...(typeof input.summary==='string'&&input.summary.trim()?{summary:input.summary.trim().slice(0,600)}:{})});
  }
- try{const result=await importNewsCandidates(env.DB,articles,new Date(),1);return reply({status:'OK',result,totalReceived:articles.length,autoPublish:false,notifications:false});}
+ const automation=await readNewsAutomation(env.DB);
+ try{const result=await importNewsCandidates(env.DB,articles,new Date(),1,{autoPublish:automation.enabled});
+   return reply({status:'OK',result,totalReceived:articles.length,autoPublish:automation.enabled,notifications:false});}
  catch{return reply({error:'NEWS_PERSISTENCE_FAILED'},503);}
 }};
 

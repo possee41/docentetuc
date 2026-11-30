@@ -14,7 +14,7 @@ test('exact release runner imports helpers, isolates TLS, confirms ACK and close
  const receiverFetch=async(url,init)=>{const path=new URL(url).pathname;
  if(path.endsWith('import-identity'))return Response.json({id:config.IMPORT_GATEWAY_DATABASE_ID,name:config.IMPORT_GATEWAY_DATABASE_NAME});
  if(path.endsWith('import-gate')){const body=JSON.parse(init.body);gates.push(body.action);return Response.json({ok:true,source:'news',owner:'123456-1',closed:true,expiresAt:new Date(Date.now()+600000).toISOString()});}
- writes++;assert.equal(init.headers['X-Import-Gate-Owner'],'123456-1');return Response.json({status:'OK',autoPublish:false,notifications:false,totalReceived:1,result:{created:1,updated:0,unchanged:0,skipped:0}});};
+ writes++;assert.equal(init.headers['X-Import-Gate-Owner'],'123456-1');return Response.json({status:'OK',autoPublish:false,notifications:false,totalReceived:1,result:{created:1,updated:0,unchanged:0,skipped:0,published:0}});};
  const result=await runDailyNews(config,sha,{store,sourceFetch,receiverFetch,now:new Date('2026-11-08T20:00:00Z')});
  assert.equal(requests,NEWS_SOURCES.length);assert.equal(writes,1);assert.deepEqual(gates,['open','close']);assert.equal(result.status,'PARTIAL');assert.equal(result.completed,false);
  assert.equal(state.data.pending,0);assert.equal(state.data.halted,false);assert.equal(state.data.inFlight,null);assert.equal(Object.keys(state.data.confirmed).length,1);assert.equal(state.data.lastSuccessAt,null);

@@ -33,6 +33,7 @@ export function NewsAdminPanel() {
   const [status, setStatus] = useState("candidate"), [query, setQuery] = useState(""), [page, setPage] = useState(0);
   const [list, setList] = useState<{ counts: Record<string, number>; items: NewsItem[] }>({ counts: {}, items: [] });
   const [sources, setSources] = useState<{ type: string; total: number; distinctNames: number; names: { name: string; count: number }[] }[]>([]);
+  const [automation, setAutomation] = useState<{ enabled: boolean; policyVersion: string; updatedAt: string | null; available: boolean } | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null), [draft, setDraft] = useState<Draft | null>(null);
   const [originQuery, setOriginQuery] = useState(""), [origins, setOrigins] = useState<Origin[]>([]);
   const [source, setSource] = useState({ sourceName: "", sourceTitle: "", url: "", sourceType: "official", isPrimary: false });
@@ -47,6 +48,7 @@ export function NewsAdminPanel() {
   }, [status, query, page]);
   useEffect(() => { queueMicrotask(() => { void loadList(); }); }, [loadList]);
   useEffect(() => { let active = true; void api("?sources=1").then((rows) => { if (active) setSources(rows as unknown as typeof sources); }).catch(() => { if (active) setSources([]); }); return () => { active = false; }; }, []);
+  useEffect(() => { let active = true; void api("?automation=1").then((value) => { if (active) setAutomation(value as unknown as typeof automation); }).catch(() => { if (active) setAutomation(null); }); return () => { active = false; }; }, []);
   useEffect(() => {
     if (originQuery.trim().length < 2) { queueMicrotask(() => setOrigins([])); return; }
     let active = true;
@@ -75,6 +77,17 @@ export function NewsAdminPanel() {
     setBusy(true); setError(""); setNotice("");
     try {
       const result = await api("", body);
+      if (body.action === "automation") {
+        if (result.automation) setAutomation(result.automation as unknown as typeof automation);
+        setNotice(result.automation && (result.automation as { enabled?: boolean }).enabled
+          ? "Publicación automática activada." : "Publicación automática desactivada; las nuevas se guardarán como candidatas.");
+        return;
+      }
+      if (body.action === "publish_eligible_candidates") {
+        setNotice(`Candidatas examinadas: ${result.examined ?? 0} · publicadas: ${result.published ?? 0}.`);
+        await loadList();
+        return;
+      }
       if (typeof result.warning === "string") setNotice(result.warning);
       await loadList();
       await open(String(result.id));
@@ -103,7 +116,21 @@ export function NewsAdminPanel() {
   };
 
   return <section className="space-y-5" aria-label="Noticias editoriales">
-    <div><h2 className="text-xl font-black">Noticias · revisión editorial</h2><p className="text-sm text-slate-600">Ninguna publicación sincronizada se convierte automáticamente en noticia.</p></div>
+    <div><h2 className="text-xl font-black">Noticias · revisión editorial</h2><p className="text-sm text-slate-600">Las fuentes autorizadas se publican automáticamente si cumplen la política. Las dudosas quedan como candidatas para revisión manual.</p></div>
+    <section className="rounded-2xl bg-[var(--surface-primary)] p-4 shadow-sm" aria-label="Publicación automática">
+      <h3 className="font-bold text-[var(--text-primary)]">Publicación automática</h3>
+      {!automation ? <p className="mt-2 text-sm text-[var(--text-secondary)]">Cargando estado…</p> : <>
+        <p className="mt-2 text-sm text-[var(--text-primary)]">Estado: <strong>{automation.enabled ? "Activada" : "Desactivada"}</strong> · Política {automation.policyVersion}{automation.updatedAt ? ` · ${new Date(automation.updatedAt).toLocaleString("es-AR")}` : ""}</p>
+        {!automation.available && <p className="mt-2 text-sm text-amber-800">Falta aplicar la migración de control (0035) en esta base. Mientras tanto no se publica nada automáticamente.</p>}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" disabled={busy || !automation.available} onClick={() => { if (automation.enabled && !window.confirm("¿Desactivar la publicación automática? Las próximas noticias quedarán como candidatas.")) return; void submit({ action: "automation", enabled: !automation.enabled }); }}
+            className="min-h-11 rounded-xl border border-sky-300 px-4 text-sm font-bold disabled:opacity-50">{automation.enabled ? "Desactivar publicación automática" : "Activar publicación automática"}</button>
+          <button type="button" disabled={busy} onClick={() => { if (!window.confirm("Se publicarán hasta 5 candidatas existentes que cumplan la política. ¿Continuar?")) return; void submit({ action: "publish_eligible_candidates" }); }}
+            className="min-h-11 rounded-xl border border-sky-300 px-4 text-sm font-bold disabled:opacity-50">Publicar candidatas aptas (máx. 5)</button>
+        </div>
+        <p className="mt-2 text-xs text-[var(--text-muted)]">La publicación automática solo aplica a fuentes autorizadas, con URL y fecha válidas, sin duplicados y con pertinencia educativa. No genera notificaciones. El panel conserva edición, retiro, archivo y destacados.</p>
+      </>}
+    </section>
     <section className="rounded-2xl bg-[var(--surface-primary)] p-4 shadow-sm" aria-label="Fuentes registradas">
       <h3 className="font-bold text-[var(--text-primary)]">Fuentes registradas</h3>
       {sources.length === 0 ? <p className="mt-2 text-sm text-[var(--text-secondary)]">No hay fuentes registradas todavía.</p> : <div className="mt-2 grid gap-2 sm:grid-cols-2">

@@ -1,6 +1,8 @@
 import { aiSourceType } from "./ai.ts";
 import { requireCommunityAdmin } from "./community-admin.ts";
 import { CommunityError, type CommunityDatabase } from "./community.ts";
+import { NEWS_SOURCES } from "./news-discovery.ts";
+import { NEWS_AUTO_POLICY_VERSION, cleanAutoSummary, newsAutoPublishDecision, readNewsAutomation, writeNewsAutomation } from "./news-auto-publish.ts";
 import { isNewsRelevance, isNewsSourceType, isNewsStatus, isNewsWindow, normalizeNewsImage, normalizeNewsSourceUrl } from "./news-editorial.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -277,4 +279,58 @@ export async function listNewsSources(database: CommunityDatabase) {
     if (error instanceof Error && /no such table/i.test(error.message)) return [];
     throw error;
   }
+}
+
+export async function getNewsAutomation(database: CommunityDatabase) {
+  return readNewsAutomation(database);
+}
+
+export async function setNewsAutomation(database: CommunityDatabase, actorId: string, enabled: unknown) {
+  await requireCommunityAdmin(database, actorId);
+  if (typeof enabled !== "boolean") fail();
+  try {
+    return await writeNewsAutomation(database, enabled, actorId);
+  } catch (error) {
+    if (error instanceof Error && error.message === "NEWS_AUTOMATION_UNAVAILABLE") fail("NEWS_AUTOMATION_UNAVAILABLE", 503);
+    throw error;
+  }
+}
+
+// Controlled one-time promotion of existing candidates. It applies the same
+// conservative policy as the importer and never publishes more than five.
+export async function publishEligibleCandidates(database: CommunityDatabase, actorId: string) {
+  await requireCommunityAdmin(database, actorId);
+  const rows = await database.prepare(`SELECT n.id,n.editorial_title,n.editorial_summary,n.created_at,n.updated_at,
+    s.source_name,s.source_type,s.url,s.source_published_at
+    FROM news_items n JOIN news_sources s ON s.news_item_id=n.id AND s.is_primary=1
+    WHERE n.status='candidate' ORDER BY n.created_at LIMIT 50`).bind().all<Row>();
+  const publishedIds: string[] = [];
+  for (const row of rows.results || []) {
+    if (publishedIds.length >= 5) break;
+    const feed = NEWS_SOURCES.find((candidate) => candidate.name === row.source_name && candidate.type === row.source_type);
+    if (!feed) continue;
+    const decision = newsAutoPublishDecision({
+      title: String(row.editorial_title ?? ""), url: String(row.url ?? ""),
+      summary: String(row.editorial_summary ?? ""), publishedAt: row.source_published_at ? String(row.source_published_at) : null,
+      sourceName: String(row.source_name ?? ""), sourceType: row.source_type as "official" | "public" | "union" | "media",
+      host: feed.host, pathPrefix: "pathPrefix" in feed ? feed.pathPrefix : undefined,
+    });
+    if (!decision.publish) continue;
+    const now = nextTimestamp(String(row.updated_at));
+    const summary = cleanAutoSummary(row.editorial_summary) || decision.summary;
+    const eventId = crypto.randomUUID();
+    const result = await database.batch([
+      database.prepare(`UPDATE news_items SET status='published',editorial_summary=?,approved_at=?,approved_by_user_id=?,
+        published_at=?,updated_at=? WHERE id=? AND status='candidate' AND updated_at=?`)
+        .bind(summary, now, actorId, now, now, row.id, row.updated_at),
+      database.prepare(`INSERT INTO news_events(id,news_item_id,actor_user_id,actor_kind,action,previous_status,next_status,details,created_at)
+        SELECT ?,id,?,'admin','publish','candidate','published',?,? FROM news_items
+        WHERE id=? AND status='published' AND updated_at=?`)
+        .bind(eventId, actorId, JSON.stringify({ automatic: true, bulk: true, policy: NEWS_AUTO_POLICY_VERSION,
+          sourceUrl: String(row.url ?? "").slice(0, 500) }), now, row.id, now),
+    ]);
+    if (Number(result?.[0]?.meta?.changes || 0) === 1) publishedIds.push(String(row.id));
+  }
+  return { examined: (rows.results || []).length, published: publishedIds.length, publishedIds,
+    policyVersion: NEWS_AUTO_POLICY_VERSION };
 }
