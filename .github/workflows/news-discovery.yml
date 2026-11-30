@@ -1,12 +1,11 @@
-# Production daily collection is prepared but NOT active. The schedule stays
-# commented until a separate activation authorization backed by a
-# Cloudflare-Free-compatible CPU dictamen. Manual dispatch is the only trigger
-# and dry_run defaults to true. This single file is the minimal addition to the
-# current default branch; no other file and no branch merge is required.
-name: News discovery (manual, disabled by default)
+# Production daily collection runs once a day at 08:47 Tucuman. Manual dispatch
+# remains available and dry_run defaults to true. Scheduled runs use the
+# news-production-daily environment; manual runs use the reviewed news-production
+# environment. Runtime and ledger stay pinned by NEWS_PRODUCTION_APPROVED_SHA.
+name: News discovery
 on:
-  # schedule:
-  #   - cron: '47 11 * * *' # 08:47 Tucuman: one daily production batch, max 5 candidates
+  schedule:
+    - cron: '47 11 * * *' # 08:47 Tucuman: one daily production batch, max 5 candidates
   workflow_dispatch:
     inputs:
       target:
