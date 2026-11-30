@@ -1,7 +1,8 @@
 # Consolidación productiva única — 30/11/2026
 
-**Estado: preparada y publicada para revisión. No desplegada, sin escrituras D1,
-sin migraciones y sin cambios de Durable Objects.**
+**Estado: desplegada en producción el 30/11/2026 a las 22:14 UTC.
+Commit desplegado `3b55490`; versión `d3afb2c1-a22e-436b-817c-9914a44157a4`.
+Sin migraciones aplicadas, sin Durable Objects nuevos y sin reactivar Noticias.**
 
 ## 1. Base y estrategia
 
@@ -53,7 +54,9 @@ Consulta de solo lectura a `docentetuc-db`:
 | Clasificación pendiente | 6 |
 | Resoluciones | 2 |
 
-Los 48 son los Comunicados efectivamente almacenados y accesibles. Los 232
+Los 48 son los Comunicados efectivamente almacenados y accesibles. De ellos, 44
+tienen fecha y se muestran como avisos; los otros 4 son filas contenedoras legacy
+`padrones:com-*` sin fecha que el tablero omite por diseño. Los 232
 informados no están materializados en `publications`: corresponden al listado
 upstream (archivos/carpetas, duplicados o entradas sin entidad de aviso
 reconocida). El importador solo persiste avisos oficiales parseables.
@@ -144,8 +147,9 @@ con la implementación avanzada de `lib/junta-notices.ts`: se conservaron títul
 clave estable y compatibilidad de IDs, agregando la extracción de fecha inline
 solo como fallback. No se reemplazó el archivo.
 
-Verificación: `/api/boards/comunicados?range=all` pagina de 20 en 20 y recorre los
-48 históricos; las pruebas usan la consulta real y el cursor.
+Verificación: `/api/boards/comunicados?range=all` pagina de 20 en 20 y recorre las
+48 filas; la UI muestra 44 avisos con fecha (mínimo 28/10/2026) y omite las 4
+filas contenedoras legacy sin fecha. Las pruebas usan la consulta real y el cursor.
 
 ## 9. Auditoría de workflows
 
@@ -165,17 +169,18 @@ Workflows incorporados por el merge, sin activar ninguno nuevo:
 | `build/lint/official-source-check` | Solo push a rama aislada; sin deploy |
 | `news-candidates.yml` | **Eliminado**: flujo legacy con D1 directo, ausente en producción |
 
-No se activó ni alteró ningún horario. Los crons activos son los mismos de
-producción más el mantenimiento restaurado (`1 * * * *` + `2-57/5 * * * *`).
+No se activó ni alteró ningún horario. El único cron activo es el transicional
+`*/5 * * * *` que ya tenía producción; con `LEGACY_SYNC_PAUSED=true` y
+`PUSH_DISPATCH_MODE=disabled` se resuelve como `push-disabled`, sin retención ni
+despacho real. No se agregaron `1 * * * *` ni `2-57/5 * * * *`.
 
 ## 10. Variables de IA, push y mantenimiento
 
-La versión activa `d3bba697` expone `AI_PROVIDER=gemini` y
-`AI_MODEL=gemini-3.5-flash-lite`; los secretos de IA/push no se tocan. La
-configuración consolidada conserva exactamente esas variables y usa
-`keep_vars: true`, por lo que no sobrescribe secretos ni variables existentes.
-No se agregan `AI_WEB_SEARCH_ENABLED`, `PUSH_DISPATCH_MODE` ni
-`LEGACY_SYNC_PAUSED`: no están en la versión activa.
+La versión desplegada expone `AI_PROVIDER=gemini`,
+`AI_MODEL=gemini-3.5-flash-lite`, `AI_WEB_SEARCH_ENABLED=0`,
+`LEGACY_SYNC_PAUSED=true` y `PUSH_DISPATCH_MODE=disabled`; los secretos de
+IA/push no se tocaron. La configuración usa `keep_vars: true` para no sobrescribir
+secretos ni variables ajenas al release.
 
 El config conserva el cron transicional `*/5 * * * *` de producción, con
 `LEGACY_SYNC_PAUSED=true` y `PUSH_DISPATCH_MODE=disabled`. `runScheduledTask` lo
@@ -196,24 +201,108 @@ crons `1 * * * *` ni `2-57/5 * * * *` para no alterar automatizaciones.
 - ausencia de workflows de deploy sin `concurrency`;
 - SHA de deploy descendiente de la rama de integración.
 
-## 13. Despliegue seguro previsto
+## 13. Despliegue ejecutado
+
+- Fecha: 30/11/2026, 22:14 UTC (19:14 ART).
+- Commit desplegado: `3b554900e2289d20804b2d193f2438994f2ade78`.
+- Etiqueta: `production-web-2026-11-30`.
+- Versión: `d3afb2c1-a22e-436b-817c-9914a44157a4`.
+- Config: `wrangler.cloudflare.jsonc`, solo web; sin Durable Objects ni migraciones.
+- Guard: `HEAD = SHA autorizado = SHA de deploy = 3b55490`; artefacto no vacío;
+  34 migraciones inventariadas; pruebas funcionales OK.
+
+Artefacto construido y desplegado:
+
+| Archivo | Bytes | SHA-256 |
+|---|---:|---|
+| `dist/server/worker-entry.mjs` | 1.264 | `4cf910bbce2246ad54acacd9af69aaf39625abb1860bdcdba93384d2e57f80c1` |
+| `dist/server/index.js` | 258.837 | `56b09c216d6bd71ca7182d2b309d4bcd2bf15802b7ea8749e888b00d2bf1c27f` |
+| `dist/client/_next/static` (28 archivos) | 1.411.059 | `6e41023ea9baf9d85f4cef7c94cba6fc6d25cc65c1fac5e523caa83a74895731` |
+
+Paridad remota comprobada: dos chunks descargados desde
+`https://docentetuc.com.ar` coinciden byte a byte con el artefacto local
+(`index-UQGRNbke.js` → `b6489a96…`; `app-elements-H_Dr48wG.js` → `d8ccfb80…`).
+
+Comandos ejecutados:
 
 ```powershell
 node scripts/run-framework.mjs build
 node scripts/prepare-worker.mjs
-node scripts/verify-production-release.mjs --authorized-sha <SHA> --deploy-sha <SHA> --fetch
-Get-FileHash dist/server/worker-entry.mjs, dist/server/index.js -Algorithm SHA256
+node scripts/verify-production-release.mjs --authorized-sha 3b55490 --deploy-sha 3b55490 --fetch
 node node_modules/wrangler/bin/wrangler.js deploy -c wrangler.cloudflare.jsonc
 ```
 
-Antes de desplegar: confirmar que `docentetuc` sigue en `d3bba697…` y que no hay
-ejecuciones activas. Después: verificar `/`, `/api/news` (13), `/api/admin/news`
-(401), `/api/boards/comunicados?range=all` (20 por página, 48 históricos),
-`/api/public-app`, `/comunidad`, CPU/errores/1102 y D1. Rollback: versión
-`d3bba697…`; no restaurar D1.
+### Incidente controlado del primer intento
 
-## 14. Estado final
+El primer despliegue (22:06 UTC) usó una versión intermedia del config que
+agregaba los crons `1 * * * *` y `2-57/5 * * * *`. Se detectó de inmediato y se
+reemplazó a las 22:14 UTC por la configuración definitiva, que conserva solo el
+cron transicional `*/5 * * * *` con `LEGACY_SYNC_PAUSED=true` y
+`PUSH_DISPATCH_MODE=disabled`. No se ejecutó retención (su próxima ventana era
+23:01). El cron de push de las 22:10 produjo una excepción
+(`scriptThrewException`), sin crear notificaciones ni entregas: `notifications`
+siguió en 4.712, `push_deliveries` en 92 y la última entrega registrada es del
+28/09/2026. Después de las 22:14 no hubo errores ni `exceededResources`.
 
-No se desplegó, no se escribió D1, no se aplicaron migraciones y no se tocaron
-Durable Objects ni automatizaciones. PublicSnapshot sigue pendiente de una
-ventana independiente.
+## 14. Verificación productiva
+
+| Comprobación | Resultado |
+|---|---|
+| Inicio `/` | 200; bloque “Últimas noticias” con 3 tarjetas |
+| Noticias | 13 publicadas; página 0 = 12, página 1 = 1 |
+| Panel admin | `/api/admin/news` = 401; `/admin` = 404 sin sesión (protegido) |
+| Comunicados API | 20 + 20 + 8 = 48; cursor real |
+| Comunicados UI | 20 + 20 + 4 = 44 avisos con fecha; mínimo 28/10/2026; 21 anteriores al 20/11 |
+| Padrones | 200; 50 por página con cursor; 3.454 en D1 |
+| SIME / Capacitaciones | Cargan con aviso de fuente desactualizada y 0 resultados actuales; es estado de datos, no fallo de deploy |
+| Comunidad | 200; sin conversaciones todavía |
+| IA | Panel abre; `/api/ai` = `configured:true`; `/api/ai/chat` = 401 sin sesión |
+| Búsqueda | `/api/search?q=docente` = 200, 20 resultados |
+| App pública | `/api/public-app` = 200, 400 publicaciones |
+| Errores post-deploy | 0 en la ventana 22:29–22:44 UTC |
+| CPU post-deploy | 93 solicitudes; p50 3,7 ms; p99 171,9 ms; sin 1102 |
+| Noticias automáticas | `NEWS_PRODUCTION_ENABLED=false`, `auto_publish_enabled=0`, gateway 503 |
+| D1 | 34 migraciones; `juntas_import_applied=0`; `import_gate_lease=0`; snapshots=1 |
+
+Uso diario y cuotas Free (30/11/2026):
+
+| Métrica | Uso | Límite Free |
+|---|---:|---:|
+| Solicitudes Worker | 2.878 | 100.000/día |
+| Filas D1 leídas | 1.448.355 | 5.000.000/día |
+| Filas D1 escritas | 683 | 100.000/día |
+| Almacenamiento D1 | 19,3 MB | 5 GB |
+| Errores | 6, todos antes de las 22:14 | — |
+
+Los 6 errores diarios fueron 5 `exceededResources` a las :00 entre 17:00 y 21:00
+(comportamiento previo al release) y 1 `scriptThrewException` a las 22:10 durante
+el primer intento. La ventana posterior al deploy no registra errores. El p99 de
+CPU es alto y conviene vigilarlo, aunque no produjo 1102 ni `exceededResources`
+después de las 22:14.
+
+## 15. Rollback y continuidad
+
+Rollback de código, sin tocar D1:
+
+```powershell
+node node_modules/wrangler/bin/wrangler.js rollback d3bba697-4634-4ee0-b3b6-6696511d7ab9 --name docentetuc
+```
+
+La versión anterior es `d3bba697-4634-4ee0-b3b6-6696511d7ab9` (commit `200533a`).
+El rollback restaura el código, no los datos. Mantener el cron `*/5` con
+`PUSH_DISPATCH_MODE=disabled` y `LEGACY_SYNC_PAUSED=true`; no restaurar D1 ni
+aplicar migraciones.
+
+Estado para el siguiente LLM:
+
+- Rama: `release/production-consolidated-20261130`.
+- Commit desplegado: `3b55490` (etiqueta `production-web-2026-11-30`).
+- Versión activa: `d3afb2c1-a22e-436b-817c-9914a44157a4`.
+- Documento posterior al deploy: el commit que contiene esta sección; no cambia
+  el código desplegado.
+- Pendientes independientes: mejora SIME `d120885`; recuperación de
+  PublicSnapshot con migración explícita; reparación de sincronización de
+  Comunicados; decisión sobre reactivar Noticias (hoy bloqueada).
+- No hacer: migraciones, importaciones masivas, cambios de Durable Objects,
+  activar `1 * * * *`/`2-57/5 * * * *`, ni desplegar sin repetir el guard con
+  `HEAD = SHA autorizado = SHA de deploy`.
