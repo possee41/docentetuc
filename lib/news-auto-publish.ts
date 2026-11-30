@@ -8,7 +8,7 @@ import { isPrivateOrLoopbackHost, normalizeNewsSourceUrl } from "./news-editoria
 
 export const NEWS_AUTO_POLICY_VERSION = "news-auto-v1";
 export const NEWS_AUTO_MAX_AGE_DAYS = 30;
-export const NEWS_AUTO_MAX_FUTURE_MS = 86_400_000;
+export const NEWS_AUTO_MAX_FUTURE_MS = 0;
 export const NEWS_AUTO_MAX_SUMMARY = 600;
 
 export type NewsAutomationSetting = {

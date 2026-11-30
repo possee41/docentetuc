@@ -129,7 +129,9 @@ export async function runDailyBatch({ store, source, codeSha, owner, collect, se
     const totals = { created: 0, updated: 0, unchanged: 0, published: 0 };
     for (const row of queue.slice(0, limit)) {
       const ack = await write({ mode: "batch", items: [row] });
-      for (const key of Object.keys(totals)) totals[key] += ack[key];
+      // Older synchronizers do not return `published`; treat a missing or invalid
+      // counter as zero so the shared batch stays backward compatible.
+      for (const key of Object.keys(totals)) totals[key] += Number.isSafeInteger(ack[key]) ? ack[key] : 0;
       const remaining = { ...d.queue }; delete remaining[row.id];
       await persist({ inFlight: null, confirmed: { ...d.confirmed, [row.id]: row.contentHash }, queue: remaining, cursor: row.id, pending: d.pending - 1 });
     }
