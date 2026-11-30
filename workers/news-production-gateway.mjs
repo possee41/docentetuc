@@ -1,8 +1,9 @@
-// News production-only entry: the shared gate retains authentication, D1
-// identity, lease ownership and automatic expiry. This wrapper never touches the
+// News production-only entry: the News-only gate retains authentication, D1
+// identity, lease ownership and automatic expiry. It imports no FDCI, SIME,
+// public-source, Juntas, checkpoint or web runtime. This wrapper never touches the
 // shared production receiver used by SIME, INFoD or CeNET, and it is closed by
 // default through NEWS_PRODUCTION_ENABLED=false.
-import gateway from './source-import-gateway.mjs';
+import gateway from './news-only-gateway.mjs';
 const worker = 'docentetuc-news-production-1-2';
 const database = 'baaf5886-0123-4948-96da-aa7106424549';
 const newsProductionGateway = { async fetch(request, env) {
@@ -31,7 +32,7 @@ const newsProductionGateway = { async fetch(request, env) {
       request = new Request(request.url, { method: request.method, headers: request.headers, body: text });
     } catch { return new Response(null, { status: 400 }); }
   }
-  return gateway.fetch(request, { ...env, FDCI_EXTERNAL_ENABLED: 'false', FDCI_AUTOMATION_ENABLED: 'false', FDCI_DELTA_ENABLED: 'false' });
+  return gateway.fetch(request, env);
 } };
 
 export default newsProductionGateway;

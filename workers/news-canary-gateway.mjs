@@ -1,5 +1,6 @@
-// News-only entry: the shared gate retains authentication, identity and lease ownership.
-import gateway from './source-import-gateway.mjs';
+// News-only entry: the News-only gate retains authentication, identity and lease
+// ownership without importing any other source runtime.
+import gateway from './news-only-gateway.mjs';
 const worker = 'docentetuc-news-canary-1-2';
 const database = '853e2f5d-89b1-46a3-9c1c-5cbd46784756';
 const newsCanaryGateway = { async fetch(request, env) {
