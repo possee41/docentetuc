@@ -177,9 +177,10 @@ configuración consolidada conserva exactamente esas variables y usa
 No se agregan `AI_WEB_SEARCH_ENABLED`, `PUSH_DISPATCH_MODE` ni
 `LEGACY_SYNC_PAUSED`: no están en la versión activa.
 
-Los dos crons de mantenimiento se conservan porque `SCHEDULED_TASKS` usa
-`1 * * * *` (retención) y `2-57/5 * * * *` (push); el config productivo anterior
-solo tenía `*/5`, lo que impedía el despacho de retención.
+El config conserva el cron transicional `*/5 * * * *` de producción, con
+`LEGACY_SYNC_PAUSED=true` y `PUSH_DISPATCH_MODE=disabled`. `runScheduledTask` lo
+mapea a `push-disabled`; no activa retención ni despacho real. No se agregaron los
+crons `1 * * * *` ni `2-57/5 * * * *` para no alterar automatizaciones.
 
 ## 11. Control previo reforzado
 

@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runScheduledTask, SCHEDULED_TASKS } from "../scripts/scheduled-task.mjs";
+import { runScheduledTask } from "../scripts/scheduled-task.mjs";
 
 test("retención y push tienen invocaciones distintas; el disparador de sync retirado no escribe", async () => {
   const config = JSON.parse(readFileSync(new URL("../wrangler.cloudflare.jsonc", import.meta.url), "utf8"));
-  assert.deepEqual(config.triggers.crons, Object.keys(SCHEDULED_TASKS));
+  assert.deepEqual(config.triggers.crons, ["*/5 * * * *"]);
   const paths: string[] = [];
-  for (const cron of config.triggers.crons) {
-    const name = await runScheduledTask(cron, "synthetic-secret", async (request: Request) => {
-      assert.equal(request.headers.get("x-docentetuc-cron"), "synthetic-secret");
-      paths.push(new URL(request.url).pathname);
-      return Response.json({ ok: true });
-    });
-    assert.ok(["retention", "push"].includes(name));
-  }
+  assert.equal(await runScheduledTask("1 * * * *", "synthetic-secret", async (request: Request) => {
+    assert.equal(request.headers.get("x-docentetuc-cron"), "synthetic-secret");
+    paths.push(new URL(request.url).pathname);
+    return Response.json({ ok: true });
+  }), "retention");
+  assert.equal(await runScheduledTask("2-57/5 * * * *", "synthetic-secret", async (request: Request) => {
+    assert.equal(request.headers.get("x-docentetuc-cron"), "synthetic-secret");
+    paths.push(new URL(request.url).pathname);
+    return Response.json({ ok: true });
+  }), "push");
   assert.deepEqual(paths, ["/api/community/retention", "/api/push/dispatch"]);
   assert.equal(new Set(paths).size, 2);
   assert.equal(await runScheduledTask("0 * * * *", "synthetic-secret", async () => {
