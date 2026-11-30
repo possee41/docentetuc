@@ -517,7 +517,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
         : view === "informacion" ? <InformationHub items={items} query={query} onQuery={setQuery} savedMap={savedMap} onOpen={openPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} onAskAI={() => openAI({ type: "informacion", title: viewTitles.informacion[0] })} />
         : view === "junta" ? <OfficialConsultations onView={navigateToView} />
         : view === "padrones" ? <PadronSection query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} />
-        : ["comunicados", "actos", "llamados"].includes(view) ? <OfficialBoardSection view={view as BoardView} publications={data?.publications || []} query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} /> : <>
+        : view === "comunicados" ? <ComunicadosSection query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} sync={data?.sync || []} /> : ["actos", "llamados"].includes(view) ? <OfficialBoardSection view={view as BoardView} publications={data?.publications || []} query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} /> : <>
             <PageHeader view={view} count={items.length} filter={filter} query={query} syncing={syncing} onSync={() => void syncSources()} onAskAI={() => openAI({ type: view, title: viewTitles[view][0] })} />
             <Filters filter={filter} setFilter={setFilter} junta={juntaFilter} setJunta={setJuntaFilter} character={character} setCharacter={setCharacter} query={designationQuery} setQuery={setDesignationQuery} kind={view} date={trainingDate} setDate={setTrainingDate} source={trainingSource} setSource={setTrainingSource} compatibility={trainingCompatibility} setCompatibility={setTrainingCompatibility} sort={trainingSort} setSort={setTrainingSort} hasTrainingTerritoryData={hasTrainingTerritoryData} circuit={view === "vacantes" ? designationCircuit : trainingCircuit} setCircuit={view === "vacantes" ? setDesignationCircuit : setTrainingCircuit} />
             {view === "vacantes" && items.some(item => hasOfficialTopic(item, "CLASIFICACION_PENDIENTE")) && <p role="note" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Los registros con «Procedimiento pendiente de verificar» no están confirmados como inscripciones online. Consultá el detalle oficial antes de actuar.</p>}
@@ -644,6 +644,103 @@ function PadronSection({ query, junta, setJunta, onOpen }: { query: string; junt
         </Card>;
       })}</div> : <div role="status" className="rounded-2xl border border-dashed border-[var(--border)] bg-white p-5">No hay padrones verificados para esta selección. Consultá el historial o el portal oficial.</div>}
     <a href="https://padrones.educaciontuc.gov.ar/" target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 text-sm font-semibold text-[#075f9b] underline">Consultar portal oficial de Juntas <ExternalLink className="size-4" /></a>
+  </section>;
+}
+
+function ComunicadosSection({ query, junta, setJunta, onOpen, sync }: { query: string; junta: (typeof OFFICIAL_JUNTAS)[number]["id"] | "todas"; setJunta: (value: (typeof OFFICIAL_JUNTAS)[number]["id"] | "todas") => void; onOpen: (item: Publication) => void; sync: SyncStatus[] }) {
+  const [rows, setRows] = useState<Publication[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [range, setRange] = useState<"7" | "30" | "all">("7");
+  const [page, setPage] = useState(1);
+  const autoRangeSet = useRef(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      setLoading(true); setError("");
+      try {
+        const found: Publication[] = [];
+        let cursor = "";
+        for (let currentPage = 0; currentPage < 100; currentPage++) {
+          const response = await fetch(`/api/boards/comunicados?cursor=${encodeURIComponent(cursor)}`, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]) });
+          if (!response.ok) throw new Error("No pudimos consultar los comunicados.");
+          const result = await response.json() as { items: Publication[]; nextCursor: string | null };
+          if (!Array.isArray(result.items) || (result.nextCursor && result.nextCursor === cursor)) throw new Error("La consulta de comunicados devolvió una página inválida.");
+          found.push(...result.items);
+          if (!result.nextCursor) { if (!controller.signal.aborted) setRows(found); return; }
+          cursor = result.nextCursor;
+        }
+        throw new Error("La consulta de comunicados requiere más páginas de las previstas.");
+      } catch {
+        if (!controller.signal.aborted) setError("No pudimos consultar todos los comunicados en este momento.");
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [retry]);
+  useEffect(() => { setPage(1); }, [range, query, junta]);
+  const matchesBoard = (item: Publication) => junta === "todas" || matchesJunta(item, junta) || (readMetadata(item.metadata).portalPlacements as { junta: string }[] | undefined)?.some((placement) => matchesJunta({ junta: placement.junta, level: "" }, junta));
+  useEffect(() => {
+    if (autoRangeSet.current || loading || !rows.length) return;
+    autoRangeSet.current = true;
+    const candidates = boardItems(rows, "comunicados").filter(matchesBoard);
+    const hasRecent = (days: number) => candidates.some((item) => {
+      const published = item.source_published_at;
+      if (!published) return false;
+      const timestamp = Date.parse(published.length === 10 ? `${published}T00:00:00` : published);
+      if (!Number.isFinite(timestamp)) return false;
+      const now = Date.now();
+      return timestamp <= now && now - timestamp <= days * 24 * 60 * 60 * 1000;
+    });
+    if (hasRecent(7)) setRange("7");
+    else if (hasRecent(30)) setRange("30");
+    else setRange("all");
+  }, [rows, loading, matchesBoard]);
+  const entries = boardItems(rows, "comunicados").filter((item) => matchesBoard(item) && (!query.trim() || normalizeSearchText(publicationSearchText(item)).includes(normalizeSearchText(query))));
+  const cutoffDays = range === "7" ? 7 : range === "30" ? 30 : null;
+  const inRange = (item: Publication) => {
+    if (cutoffDays === null) return true;
+    const published = item.source_published_at;
+    if (!published) return false;
+    const timestamp = Date.parse(published.length === 10 ? `${published}T00:00:00` : published);
+    if (!Number.isFinite(timestamp)) return false;
+    const now = Date.now();
+    return timestamp <= now && now - timestamp <= cutoffDays * 24 * 60 * 60 * 1000;
+  };
+  const rangedEntries = entries.filter(inRange);
+  const pageSize = 20;
+  const totalPages = Math.max(1, Math.ceil(rangedEntries.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const visibleEntries = rangedEntries.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const sources = rows.filter((item) => item.id.startsWith("padrones:") && item.category === "Comunicados" && matchesBoard(item));
+  const syncStatus = sync.find((item) => item.source === "Comunicados");
+  const incomplete = !syncStatus || (syncStatus.sync_status && syncStatus.sync_status !== "OK") || !syncStatus.last_successful_sync_at;
+  const emptyMessage = incomplete
+    ? "No pudimos confirmar comunicados en este momento. La sincronización de Comunicados está incompleta o pendiente; consultá el portal oficial."
+    : range !== "all" && entries.length > 0
+      ? `No hay comunicados en los últimos ${range === "7" ? "7" : "30"} días. Probá con ${range === "7" ? "30 días o Todos" : "Todos"}.`
+      : "No hay comunicados indexados para esta selección.";
+  return <section className="space-y-4 pb-16 md:pb-0">
+    <VisualSectionBanner kind="novedades" title="Comunicados" description="Novedades y avisos oficiales de las Juntas, con prioridad a lo más reciente." />
+    <div className="flex flex-wrap gap-2" role="group" aria-label="Período de comunicados">
+      {([["7", "Últimos 7 días"], ["30", "Últimos 30 días"], ["all", "Todos"]] as const).map(([key, label]) =>
+        <Button key={key} variant={range === key ? "default" : "outline"} onClick={() => setRange(key)} className="min-h-10 rounded-xl" aria-pressed={range === key}>{label}</Button>)}
+    </div>
+    <div className="max-w-lg"><Label htmlFor="comunicados-junta">Junta</Label><Select value={junta} onValueChange={(value) => setJunta((value || "todas") as typeof junta)}><SelectTrigger id="comunicados-junta" className="mt-1 h-11 rounded-xl border-[#c8e1f1] bg-white"><SelectValue placeholder="Todas las juntas" /></SelectTrigger><SelectContent><SelectItem value="todas">Todas las juntas</SelectItem>{OFFICIAL_JUNTAS.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>
+    {query.trim() && <p className="text-sm text-[var(--text-secondary)]">Filtrando por búsqueda: {query}</p>}
+    {loading ? <p role="status" className="rounded-xl bg-white p-4">Consultando comunicados publicados…</p> : error ? <div role="alert" className="rounded-xl border border-amber-200 bg-white p-4"><p>{error}</p><Button variant="outline" onClick={() => setRetry((value) => value + 1)} className="mt-3 min-h-10 rounded-xl">Reintentar</Button></div>
+      : visibleEntries.length ? <div className="grid gap-3 md:grid-cols-2">{visibleEntries.map((item) => <Card as="article" key={item.id} className="rounded-2xl p-4"><p className="text-xs font-bold text-[var(--accent-text)]">{item.junta || "Junta no informada"}{item.source_published_at ? ` · ${item.source_published_at}` : ""}</p><h2 className="mt-1 font-bold text-[var(--text-primary)]">{item.title}</h2><OfficialPublicationSummary item={item} />{!officialMetadata(item) && <p className="mt-1 text-sm text-[var(--text-secondary)]">{dateLabel(item.starts_at, true)}{item.location ? ` · ${item.location}` : ""}</p>}<div className="mt-3 flex flex-wrap gap-2"><Button variant="outline" onClick={() => onOpen(item)} className="min-h-10 rounded-xl">Ver detalle</Button><a href={item.official_url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 rounded-xl bg-[#0878be] px-3 text-sm font-bold text-white">Fuente oficial <ExternalLink className="size-4" /></a></div></Card>)}</div>
+      : <div role="status" className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface-primary)] p-5"><h2 className="font-bold text-[var(--text-primary)]">{emptyMessage}</h2><p className="mt-1 text-sm text-[var(--text-secondary)]">{incomplete ? "La última sincronización de Comunicados no fue exitosa; se conservaron los datos anteriores cuando estaban disponibles." : "Esto no significa que la Junta no haya publicado novedades. Consultá las fuentes originales mientras se completa la clasificación."}</p></div>}
+    {totalPages > 1 && !loading && !error && <div className="flex items-center justify-center gap-2" role="navigation" aria-label="Paginación de comunicados">
+      <Button variant="outline" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={safePage <= 1} className="min-h-10 rounded-xl">Anterior</Button>
+      <span className="text-sm font-semibold text-[var(--text-secondary)]">Página {safePage} de {totalPages}</span>
+      <Button variant="outline" onClick={() => setPage((value) => Math.min(totalPages, value + 1))} disabled={safePage >= totalPages} className="min-h-10 rounded-xl">Siguiente</Button>
+    </div>}
+    {sources.length > 0 && <div><h2 className="mb-2 font-bold text-[var(--text-primary)]">Documentos originales para verificar</h2><div className="flex flex-wrap gap-2">{sources.filter((item) => junta === "todas" || matchesJunta(item, junta)).map((item) => <a key={item.id} href={item.official_url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-[#c8e1f1] bg-white px-3 text-sm font-semibold text-[#075f9b]">{item.junta} <ExternalLink className="size-4" /></a>)}</div></div>}
+    {!visibleEntries.length && !sources.length && !loading && !error && <a href="https://padrones.educaciontuc.gov.ar/" target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 text-sm font-semibold text-[#075f9b] underline">Consultar portal oficial de Juntas <ExternalLink className="size-4" /></a>}
   </section>;
 }
 

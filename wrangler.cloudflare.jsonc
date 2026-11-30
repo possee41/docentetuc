@@ -9,6 +9,7 @@
   },
   "no_bundle": true,
   "rules": [{ "type": "ESModule", "globs": ["**/*.js", "**/*.mjs"] }],
+  "migrations": [{ "tag": "remove-public-snapshot-20261130", "deleted_classes": ["PublicSnapshot"] }],
   "assets": { "directory": "dist/client" },
   "triggers": { "crons": ["*/5 * * * *"] },
   "d1_databases": [{
