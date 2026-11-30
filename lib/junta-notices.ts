@@ -134,8 +134,6 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
     const exact = previous.find(x => x.id === legacyId || x.noticeKey === anchor || officialMetadata(x)?.noticeKey === anchor);
     const prefix = normalizeOfficialText(block.text).slice(0, 240);
     const similar = previous.filter(x => x.sourcePublishedAt === published && normalizeOfficialText(x.summary || "").slice(0, 240) === prefix);
-    // The previous parser dropped a date written before COMUNICADO. Match its
-    // undated row only when the remaining notice text identifies one row.
     const contentPrefix = withoutHeading(block.text);
     const legacyUndated = published ? previous.filter(x => !x.sourcePublishedAt && (() => {
       const oldPrefix = withoutHeading(x.summary || "");
@@ -150,7 +148,7 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
     usedIds.add(id);
     const source = { id, source: "Junta", url: root.officialUrl, publishedAt: published,
       excerpt: block.text.length > 500 ? `${block.text.slice(0, 499)}…` : block.text };
-    const m = classifyJuntaBlock(block, root.junta, source); m.noticeKey = anchor; m.sourceRootId = root.id; m.sourceCategory = root.category; m.section = block.section;
+    const m = classifyJuntaBlock(block, root.junta, source); m.noticeKey = anchor; m.textFingerprint = noticeAnchor(block.text); m.sourceRootId = root.id; m.sourceCategory = root.category; m.section = block.section;
     m.bodyHash = noticeAnchor(block.text);
     if (block.text.length > 500) m.issues.push("Extracto de evidencia abreviado; el texto completo está en la síntesis y la fuente original.");
     const category = m.entity === "event" ? "Actos de designación" : m.entity === "opportunity" ? "Llamados abiertos" : m.topics.includes("CLASIFICACION_PENDIENTE") ? "Clasificación pendiente" : "Comunicados";
