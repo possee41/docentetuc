@@ -284,10 +284,12 @@ test('workflow diario preparado a las 08:07 permanece inactivo y cierra siempre'
   assert.match(workflow, /# schedule: \[\{ cron: '7 11 \* \* \*' \}\]/);
   assert.match(workflow, /github\.event_name == 'schedule'/);
   assert.match(workflow, /COMUNICADOS_DAILY_ENABLED == 'true'/);
-  assert.match(workflow, /if: always\(\)/);
+  assert.match(workflow, /always\(\)/);
   assert.match(workflow, /scripts\/comunicados-production\.mjs --close/);
   assert.match(workflow, /environment: juntas-production/);
   assert.doesNotMatch(workflow, /vars\.COMUNICADOS_DAILY_ENABLED != 'true'/);
   assert.match(workflow, /COMUNICADOS_MANUAL_RUN:.*inputs\.approved_sha == vars\.COMUNICADOS_APPROVED_SHA.*'true'/);
   assert.match(workflow, /Preflight identity \(no writes\)/);
+  assert.match(workflow, /preflight_only/);
+  assert.match(workflow, /!inputs\.preflight_only/);
 });
