@@ -107,6 +107,16 @@ function useTucumanDay() {
   return day;
 }
 const publicationLabel = (item: Publication) => hasOfficialTopic(item, "CLASIFICACION_PENDIENTE") ? "PROCEDIMIENTO PENDIENTE DE VERIFICAR" : officialMetadata(item)?.entity === "event" ? "ACTO DE DESIGNACIÓN" : hasOfficialTopic(item, "LLAMADO_ABIERTO") ? "LLAMADO ABIERTO" : hasOfficialTopic(item, "INSCRIPCION_SIME") ? "INSCRIPCIÓN SIME" : item.kind === "capacitacion" ? "CAPACITACIÓN" : item.category.toUpperCase();
+const isSimeVacancyAction = (item: Publication) => item.kind === "vacante" || officialMetadata(item)?.entity === "event" || hasOfficialTopic(item, "ACTO_DESIGNACION");
+const simeActionLabel = (item: Publication, unverified = false) => {
+  const lifecycle = publicationLifecycleForUI(item);
+  const finalizada = item.status === "finalizada" || lifecycle === "CLOSED" || lifecycle === "EXPIRED" || lifecycle === "REMOVED_FROM_SOURCE";
+  if (officialMetadata(item)?.entity === "event" || hasOfficialTopic(item, "ACTO_DESIGNACION")) return "Consultar designación";
+  if (hasOfficialTopic(item, "LLAMADO_ABIERTO")) return "Consultar llamado oficial";
+  if (hasOfficialTopic(item, "INSCRIPCION_SIME")) return finalizada ? "Ver detalle oficial" : !unverified && lifecycle === "ACTIVE" ? "Inscribirme en SIME" : "Consultar vacante en SIME";
+  if (hasOfficialTopic(item, "CLASIFICACION_PENDIENTE")) return "Consultar vacante en SIME";
+  return finalizada ? "Ver detalle oficial" : "Consultar vacante en SIME";
+};
 const simeCodeForPublication = (item?: Pick<Publication, "metadata"> | null) => {
   if (!item?.metadata) return "";
   try { const parsed = JSON.parse(item.metadata) as { simeCode?: unknown }; return typeof parsed.simeCode === "string" ? parsed.simeCode.trim() : ""; } catch { return ""; }
@@ -1081,7 +1091,8 @@ function PublicationList({ items, sync, loading, savedMap, reminderMap, matchRes
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[#e7eee9] pt-3">
         {training && !isFdciCatalogOnly(item) && sourceCurrent && canScheduleTrainingReminder(metadata, item.status, item.normalized_status) && <button onClick={() => onRemind(item)} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#fff4d6] px-3 text-sm font-bold text-[#7b5500]"><Bell className="size-4" />{reminded ? "Aviso activo" : "Recordarme"}</button>}
         {training && !isFdciCatalogOnly(item) && <button onClick={() => onSave(item, !saved)} className={`flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold ${saved ? "bg-[#fff3dd] text-[#8b5b00]" : "bg-[#edf6fc] text-[#0878be]"}`}><Star className={`size-4 ${saved ? "fill-current" : ""}`} />{saved ? "Guardada" : "Guardar"}</button>}
-        <button onClick={() => onOpen(item)} className="flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold text-[#1f5f4e] hover:bg-[#edf4ef]">Ver <ChevronRight className="size-4" /></button>
+        {item.kind === "vacante" && <a href={item.official_url} target="_blank" rel="noreferrer" onClick={() => { if (hasOfficialTopic(item, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", item.id); }} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#17362d] px-3 text-sm font-black text-white">{simeActionLabel(item, unverified)} <ExternalLink className="size-4" /></a>}
+<button onClick={() => onOpen(item)} className="flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold text-[#1f5f4e] hover:bg-[#edf4ef]">Ver <ChevronRight className="size-4" /></button>
         {training && !isFdciCatalogOnly(item) && trainingState === "ABIERTA" && metadata?.commissionId && <a href={item.official_url} target="_blank" rel="noreferrer" className="flex min-h-10 items-center gap-2 rounded-xl bg-[#0878be] px-4 text-sm font-black text-white">{unverified ? "Verificar en fuente" : "INSCRIBIRME"} <ExternalLink className="size-4" /></a>}
       </div>
     </Card>;
@@ -1472,7 +1483,9 @@ function PublicationSheet({ publication, sync, saved, tracking, match, onClose, 
           <SheetDescription className="text-left">Fuente oficial: {publication?.source || ""}</SheetDescription>
         </SheetHeader>
         {publication && <div className="space-y-5 p-5 pb-24 md:p-6 md:pb-24">
-          {!isFdciCatalogOnly(publication) && <Button onClick={() => onAskAI(publication)} className="h-11 w-full rounded-xl bg-[#0878be] text-white"><Sparkles className="size-4" />Preguntar a IA sobre esta información</Button>}
+          {publication && isSimeVacancyAction(publication) && <Button type="button" onClick={() => onExternal(publication)} className="h-11 w-full rounded-xl bg-[#17362d] text-white"><ExternalLink className="size-4" />{simeActionLabel(publication, unverified)}</Button>}
+{publication && isSimeVacancyAction(publication) && <p className="text-xs text-[#5f756d]">La inscripción se realiza exclusivamente en el sistema oficial SIME. Ingresá a SIME con tu CUIL y clave y seleccioná Vacantes y Designaciones para completar la inscripción.</p>}
+{!isFdciCatalogOnly(publication) && <Button onClick={() => onAskAI(publication)} className="h-11 w-full rounded-xl bg-[#0878be] text-white"><Sparkles className="size-4" />Preguntar a IA sobre esta información</Button>}
           <div className="grid grid-cols-2 gap-3">{facts.filter(([, value]) => value !== undefined && value !== null && value !== "").map(([label, value]) => <div key={label} className="rounded-2xl border border-[#dce8e1] bg-white p-4"><p className="text-xs font-bold uppercase tracking-wide text-[#80938c]">{label}</p><p className="mt-1 font-semibold">{value}</p></div>)}</div>
           <OfficialPublicationDetails item={publication} />
           <div className="rounded-2xl border border-[#dce8e1] bg-white p-5">
@@ -1506,8 +1519,7 @@ function PublicationSheet({ publication, sync, saved, tracking, match, onClose, 
             {(publication.kind === "junta" || publication.kind === "vacante") && <Button variant={Boolean(saved?.followed) ? "default" : "outline"} onClick={() => onFollow(publication, !Boolean(saved?.followed))} className="h-11 rounded-xl"><Bell className="size-4" />{Boolean(saved?.followed) ? "Dejar de seguir" : "Seguir"}</Button>}
             {publication.kind === "vacante" && tracking && <Button variant="outline" onClick={() => onEditDesignation(publication)} className="h-11 rounded-xl">Editar seguimiento</Button>}
           </div>}
-          {padronAccess(publication).unavailable ? <PadronSourceLink item={publication} /> : publication.kind === "vacante"
-            ? <Button type="button" onClick={() => onExternal(publication)} className="min-h-12 w-full rounded-xl bg-[#17362d] px-5 text-white">{!unverified && lifecycle === "ACTIVE" && hasOfficialTopic(publication, "INSCRIPCION_SIME") ? "Inscribirme en sitio oficial" : "Ver procedimiento en fuente oficial"} <ExternalLink className="size-4" /></Button>
+          {padronAccess(publication).unavailable ? <PadronSourceLink item={publication} /> : publication.kind === "vacante" ? null
             : info?.wordUrl
               ? <div className="flex flex-wrap gap-2">
                   <a href={publication.official_url} target="_blank" rel="noreferrer" download className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#17362d] px-5 text-center font-bold text-white">Descargar PDF <Download className="size-4" /></a>
