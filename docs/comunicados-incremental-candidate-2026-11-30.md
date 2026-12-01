@@ -5,6 +5,10 @@ probado, pero la sincronización completa se bloquea con avisos que superan el
 límite de tamaño del importador y el workflow manual no queda habilitado con la
 variable actual.
 
+> **Superado:** los bloqueos de esta etapa se resolvieron en
+> `docs/comunicados-incremental-resolution-2026-12-01.md` con el candidato
+> `a637afe6e6fd502a68b74f1da131c5871b0a6869`.
+
 ## 1. Base y worktree
 
 | Dato | Valor |
