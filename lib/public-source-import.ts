@@ -2,6 +2,7 @@ import { officialMetadata, readMetadata, type CollectedPublication } from "./off
 import { publicationLifecycle } from "./publication-lifecycle.ts";
 import { trainingCourseFinished } from "./training.ts";
 import { hashSourceSnapshot } from "./sync-diff.ts";
+import { abbreviateNoticeSummary } from "./notice-summary.ts";
 import type { PublicTraining } from "./external-trainings.ts";
 
 export async function prepareJuntaImport(item: CollectedPublication, now = new Date()) {
@@ -13,7 +14,7 @@ export async function prepareJuntaImport(item: CollectedPublication, now = new D
   const contentHash = await hashSourceSnapshot(item.id, { title: item.title, summary: item.summary, status: item.status,
     startsAt: item.startsAt, endsAt: item.endsAt, sourceUpdatedAt: item.sourceUpdatedAt, metadata: readMetadata(item.metadata) });
   return { id: item.id, source: item.source, externalId: item.externalId, kind: "junta", category: item.category,
-    title: item.title, summary: item.summary, level: item.level, area: item.area, junta: item.junta,
+    title: item.title, summary: abbreviateNoticeSummary(item.summary), level: item.level, area: item.area, junta: item.junta,
     location: item.location, shift: item.shift, character: item.character, startsAt: item.startsAt,
     endsAt: item.endsAt, status: item.status, officialUrl: item.officialUrl, metadata: item.metadata || "{}",
     contentHash, sourceUpdatedAt: item.sourceUpdatedAt, sourcePublishedAt: item.sourcePublishedAt || null,

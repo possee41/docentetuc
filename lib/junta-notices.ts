@@ -137,7 +137,11 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
     // The previous parser dropped a date written before COMUNICADO. Match its
     // undated row only when the remaining notice text identifies one row.
     const contentPrefix = withoutHeading(block.text);
-    const legacyUndated = published ? previous.filter(x => !x.sourcePublishedAt && (() => {
+    // Container rows (padrones:com-*) hold the whole document export, not a
+    // single notice. Matching them as undated legacy notices makes the
+    // reconciliation ambiguous and aborts the whole document extraction.
+    const legacyNotices = previous.filter(x => !x.id.startsWith("padrones:") && officialMetadata(x)?.entity !== "reference");
+    const legacyUndated = published ? legacyNotices.filter(x => !x.sourcePublishedAt && (() => {
       const oldPrefix = withoutHeading(x.summary || "");
       const matches = (value: string) => oldPrefix.length >= 40 ? value.startsWith(oldPrefix) : value === oldPrefix;
       if (!oldPrefix || !matches(contentPrefix)) return false;
