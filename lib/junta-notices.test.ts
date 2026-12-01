@@ -32,3 +32,29 @@ test("instrucciones de llamados no son convocatoria; padrón de llamado no es ll
   assert.deepEqual(officialMetadata(file)?.topics, ["PADRON"]);
   assert.equal(officialMetadata(classifyDriveReference(file, "application/vnd.google-apps.folder"))?.entity, "reference");
 });
+test("conserva el ID al corregir la fecha y guarda una huella estable", () => {
+  const raw = "COMUNICADO\n09/10/2026\nAviso de prueba para conciliación\nInscripción docente en la sede central.";
+  const first = extractJuntaNotices(root, raw)[0];
+  const firstMeta = officialMetadata(first)!;
+  assert.ok(firstMeta.textFingerprint);
+  const same = extractJuntaNotices(root, raw, [first])[0];
+  assert.equal(same.id, first.id);
+  assert.equal(officialMetadata(same)?.textFingerprint, firstMeta.textFingerprint);
+  const corrected = extractJuntaNotices(root, raw.replace("09/10/2026", "10/10/2026"), [first])[0];
+  assert.equal(corrected.id, first.id);
+  assert.equal(corrected.sourcePublishedAt, "2026-10-10");
+  assert.equal(officialMetadata(corrected)?.textFingerprint, firstMeta.textFingerprint);
+});
+test("conserva IDs históricos sin noticeKey y detecta conciliaciones ambiguas", () => {
+  const raw = "COMUNICADO\n09/10/2026\nAviso histórico de prueba\nDocumentación para la Junta.";
+  const first = extractJuntaNotices(root, raw)[0];
+  const meta = officialMetadata(first)!;
+  const legacy = { ...first, metadata: JSON.stringify({ official: { ...meta, noticeKey: undefined, textFingerprint: undefined } }) };
+  assert.equal(extractJuntaNotices(root, raw, [legacy])[0].id, first.id);
+  const undated = { ...legacy, sourcePublishedAt: null };
+  assert.equal(extractJuntaNotices(root, raw, [undated])[0].id, first.id);
+  const fingerprinted = { ...first, metadata: JSON.stringify({ official: { ...meta, noticeKey: undefined } }) };
+  const other = { ...fingerprinted, id: "notice:padrones:com-tecnica:ambiguous" };
+  assert.throws(() => extractJuntaNotices(root, raw.replace("09/10/2026", "10/10/2026"), [fingerprinted, other]),
+    /JUNTAS_NOTICE_LEGACY_AMBIGUOUS/);
+});

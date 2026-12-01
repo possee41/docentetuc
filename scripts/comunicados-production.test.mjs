@@ -84,3 +84,53 @@ test('workflow diario preparado a las 08:07 permanece inactivo y cierra siempre'
   assert.match(workflow, /scripts\/comunicados-production\.mjs --close/);
   assert.match(workflow, /environment: juntas-production/);
 });
+
+test('dos ciclos locales de Comunicados conservan IDs y no duplican registros', async () => {
+  const sql = new DatabaseSync(':memory:');
+  try {
+    sql.exec(readFileSync(new URL('../lib/fixtures/juntas-production-schema-20261121.sql', import.meta.url), 'utf8'));
+    const wrap = (query, args = []) => ({ bind: (...values) => wrap(query, values),
+      all: async () => ({ results: sql.prepare(query).all(...args) }),
+      first: async () => sql.prepare(query).get(...args) || null,
+      run: async () => { const result = sql.prepare(query).run(...args); return { meta: { changes: Number(result.changes), rows_written: Number(result.changes) } }; } });
+    const insert = item => sql.prepare(`INSERT INTO publications
+      (id,source,external_id,kind,category,title,summary,level,area,junta,location,shift,character,starts_at,ends_at,status,official_url,metadata,content_hash,source_updated_at,source_published_at,registration_open_at,registration_close_at,expires_at,normalized_status)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(item.id,item.source,item.externalId,item.kind,item.category,item.title,item.summary,item.level,item.area,item.junta,item.location,item.shift,item.character,item.startsAt,item.endsAt,item.status,item.officialUrl,item.metadata,item.contentHash,item.sourceUpdatedAt,item.sourcePublishedAt,item.registrationOpenAt,item.registrationCloseAt,item.expiresAt,item.normalizedStatus);
+    const update = item => sql.prepare(`UPDATE publications SET title=?,summary=?,metadata=?,content_hash=?,source_published_at=?,normalized_status=? WHERE id=?`).run(item.title,item.summary,item.metadata,item.contentHash,item.sourcePublishedAt,item.normalizedStatus,item.id);
+    const receiverFetch = async (_, init) => {
+      const item = JSON.parse(init.body).items[0];
+      const prior = sql.prepare('SELECT content_hash,summary,metadata FROM publications WHERE id=?').get(item.id);
+      if (!prior) { insert(item); return Response.json({ ok: true, received: 1, created: 1, updated: 0, unchanged: 0, queries: 1, rowsRead: 0, rowsWritten: 1 }); }
+      if (prior.content_hash === item.contentHash && prior.summary === item.summary && prior.metadata === item.metadata)
+        return Response.json({ ok: true, received: 1, created: 0, updated: 0, unchanged: 1, queries: 1, rowsRead: 0, rowsWritten: 0 });
+      update(item); return Response.json({ ok: true, received: 1, created: 0, updated: 1, unchanged: 0, queries: 1, rowsRead: 0, rowsWritten: 1 });
+    };
+    const raw = Array.from({ length: 25 }, (_, index) => `COMUNICADO\n${String(index + 1).padStart(2, '0')}/11/2026\nAviso sintético ${index}\nTexto de prueba ${index}.`).join('\n');
+    const source = ['com-test', 'Comunicados', 'Inicial y Primaria', 'https://docs.google.com/document/d/synthetic123/edit'];
+    const options = { db: { prepare: wrap }, sources: [source], comunicadosOnlyFair: true,
+      now: new Date('2026-11-27T11:07:00Z'), maxRequests: 25, maxPublicationWrites: 20,
+      sourceFetch: async () => new Response(raw, { status: 200 }),
+      receiverOverride: { token: 'synthetic', endpoint: path => 'https://local.invalid' + path, receiverFetch } };
+    const runCycle = async () => { let result, totals = { created: 0, updated: 0, unchanged: 0 };
+      for (let i = 0; i < 12; i++) { result = await runJuntasMaintenance(options);
+        totals.created += result.created; totals.updated += result.updated; totals.unchanged += result.unchanged;
+        if (result.coverage.every(entry => entry.status === 'OK')) break; }
+      return { ...result, ...totals }; };
+    const first = await runCycle();
+    assert.equal(first.created + first.updated, 26);
+    assert.equal(sql.prepare("SELECT count(*) n FROM publications WHERE id LIKE 'notice:%'").get().n, 25);
+    assert.equal(sql.prepare("SELECT count(*) n FROM publications WHERE id LIKE 'notice:%' AND json_extract(metadata,'$.official.textFingerprint') IS NOT NULL").get().n, 25);
+    const ids = sql.prepare("SELECT id FROM publications ORDER BY id").all().map(row => row.id);
+    sql.prepare("UPDATE juntas_import_checkpoint SET status='PARTIAL',last_success_at=NULL").run();
+    for (const row of sql.prepare("SELECT root_id,state_json FROM juntas_import_checkpoint").all()) {
+      const state = JSON.parse(row.state_json); state.lastDocHash = null; state.docProcessingHash = null; state.docIndex = 0;
+      sql.prepare("UPDATE juntas_import_checkpoint SET state_json=? WHERE root_id=?").run(JSON.stringify(state), row.root_id);
+    }
+    const second = await runCycle();
+    assert.equal(second.created, 0);
+    assert.equal(second.updated, 0);
+    assert.equal(second.unchanged, 26);
+    assert.equal(sql.prepare("SELECT count(*) n FROM publications").get().n, 26);
+    assert.deepEqual(sql.prepare("SELECT id FROM publications ORDER BY id").all().map(row => row.id), ids);
+  } finally { sql.close(); }
+});
