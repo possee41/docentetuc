@@ -8,6 +8,11 @@ on:
         description: Must match repository variable COMUNICADOS_APPROVED_SHA
         required: true
         type: string
+      preflight_only:
+        description: Validate identity/gateway only; do not import
+        required: false
+        default: true
+        type: boolean
 permissions:
   contents: read
   actions: read
@@ -73,6 +78,6 @@ jobs:
         if: ${{ !inputs.preflight_only }}
         run: node --experimental-strip-types scripts/comunicados-production.mjs
       - name: Close the Juntas grant after failure or cancellation
-        if: always()
+        if: ${{ always() && !inputs.preflight_only }}
         run: node --experimental-strip-types scripts/comunicados-production.mjs --close
 
