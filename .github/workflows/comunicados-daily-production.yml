@@ -62,7 +62,7 @@ jobs:
           node-version: '24'
       - name: Verify approved immutable revision
         run: test "$(git rev-parse HEAD)" = "$COMUNICADOS_APPROVED_SHA"
-      - name: Preflight identity and seven checkpoints
+      - name: Preflight identity (no writes)
         run: node --experimental-strip-types scripts/comunicados-production.mjs --preflight-only
       - name: One incremental Comunicados check after successful preflight
         run: node --experimental-strip-types scripts/comunicados-production.mjs
