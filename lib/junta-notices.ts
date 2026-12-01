@@ -129,13 +129,15 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
     const key = `${root.externalId}|${block.section}|${published || ""}|${lead.slice(0, 240)}`;
     const anchor = noticeAnchor(key);
     if (seen.has(anchor)) continue; seen.add(anchor);
+    const stableText = normalizeOfficialText(block.text)
+      .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, "@date")
+      .replace(/\b\d{1,2}:\d{2}\b/g, "@time");
+    const textFingerprint = noticeAnchor(stableText);
     const legacyKey = `${root.externalId}|${block.section}|${published || ""}|${extractCodes(block.text).join(",")}|${normalizeOfficialText(block.text).replace(/\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}:\d{2}/g, "@date")}`;
     const legacyId = `notice:${root.externalId}:${noticeAnchor(legacyKey)}`;
     const exact = previous.find(x => x.id === legacyId || x.noticeKey === anchor || officialMetadata(x)?.noticeKey === anchor);
     const prefix = normalizeOfficialText(block.text).slice(0, 240);
     const similar = previous.filter(x => x.sourcePublishedAt === published && normalizeOfficialText(x.summary || "").slice(0, 240) === prefix);
-    // The previous parser dropped a date written before COMUNICADO. Match its
-    // undated row only when the remaining notice text identifies one row.
     const contentPrefix = withoutHeading(block.text);
     // Container rows (padrones:com-*) hold the whole document export, not a
     // single notice. Matching them as undated legacy notices makes the
@@ -149,12 +151,24 @@ export function extractJuntaNotices(root: CollectedPublication, raw: string, pre
       return true;
     })()) : [];
     if (legacyUndated.length > 1) throw new Error("JUNTAS_NOTICE_LEGACY_AMBIGUOUS");
-    const existing = exact || (similar.length === 1 ? similar[0] : undefined) || (legacyUndated.length === 1 ? legacyUndated[0] : undefined);
+    let existing = exact || (similar.length === 1 ? similar[0] : undefined) || (legacyUndated.length === 1 ? legacyUndated[0] : undefined);
+    if (!existing) {
+      const fingerprintMatches = previous.filter(x => {
+        try {
+          const official = officialMetadata(x);
+          if (official?.sourceRootId !== root.id) return false;
+          return official?.textFingerprint === textFingerprint
+            || normalizeOfficialText(x.summary || "") === normalizeOfficialText(block.text);
+        } catch { return false; }
+      });
+      if (fingerprintMatches.length > 1) throw new Error("JUNTAS_NOTICE_LEGACY_AMBIGUOUS");
+      existing = fingerprintMatches[0];
+    }
     const id = existing && !usedIds.has(existing.id) ? existing.id : `notice:${root.externalId}:${anchor}`;
     usedIds.add(id);
     const source = { id, source: "Junta", url: root.officialUrl, publishedAt: published,
       excerpt: block.text.length > 500 ? `${block.text.slice(0, 499)}…` : block.text };
-    const m = classifyJuntaBlock(block, root.junta, source); m.noticeKey = anchor; m.sourceRootId = root.id; m.sourceCategory = root.category; m.section = block.section;
+    const m = classifyJuntaBlock(block, root.junta, source); m.noticeKey = anchor; m.textFingerprint = textFingerprint; m.sourceRootId = root.id; m.sourceCategory = root.category; m.section = block.section;
     m.bodyHash = noticeAnchor(block.text);
     if (block.text.length > 500) m.issues.push("Extracto de evidencia abreviado; el texto completo está en la síntesis y la fuente original.");
     const category = m.entity === "event" ? "Actos de designación" : m.entity === "opportunity" ? "Llamados abiertos" : m.topics.includes("CLASIFICACION_PENDIENTE") ? "Clasificación pendiente" : "Comunicados";

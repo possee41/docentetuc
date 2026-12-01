@@ -21,6 +21,7 @@ export type OfficialMetadata = {
   sourceCategory?: string;
   noticeKey?: string;
   bodyHash?: string;
+  textFingerprint?: string;
   detailCheckedAt?: string;
   detailAttemptedAt?: string;
   detailStatus?: "OK" | "STALE" | "PENDING";
