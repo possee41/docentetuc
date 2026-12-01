@@ -18,7 +18,7 @@ export async function runJuntasMaintenance(options){
   const extraBoard=boards[Math.floor(now.getTime()/day)%boards.length];
   const boardRequests=new Map(boards.map(board=>[board,0]));
   const boardWrites=new Map(boards.map(board=>[board,0]));
-  const boardLimit=board=>fairBoards?6+Number(board===extraBoard):25;
+  const boardLimit=board=>fairBoards?8+Number(board===extraBoard):25;
   const boardForRoot=new Map(sources.map(source=>[source[0],source[2]]));
   const dailyWindow=now.getTime()-Date.parse(today+'T00:00:00-03:00')+1,weeklyWindow=dailyWindow+6*day;
   const rotate=rows=>{if(!rows.length)return rows;const offset=Math.floor(now.getTime()/day)%rows.length;return [...rows.slice(offset),...rows.slice(0,offset)];};
@@ -75,7 +75,7 @@ export async function runJuntasMaintenance(options){
   // on their first slot; the four existing roots keep their index slot.
   // Preserve a probe and a deep slot per Padrón plus one slot per Llamado.
   for(const source of comunicados)
-    await run(source,{maxRequests:1,maxPublicationWrites:source[0].startsWith('com-superior')?1:2,refreshAfterMs:dailyWindow});
+    await run(source,{maxRequests:2,maxPublicationWrites:source[0].startsWith('com-superior')?1:2,refreshAfterMs:dailyWindow});
   for(const source of padrones)
     probes.set(source[0],await run(source,{maxRequests:1,maxPublicationWrites:1,refreshAfterMs:dailyWindow,rootOnly:true}));
   for(const [index,source] of padrones.entries()) {

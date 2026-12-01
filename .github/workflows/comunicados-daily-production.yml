@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   preflight:
-    if: github.repository == 'possee41/docentetuc' && ((github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.COMUNICADOS_DAILY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/comunicados-automaticos-20261127' && vars.COMUNICADOS_DAILY_ENABLED != 'true' && inputs.approved_sha == vars.COMUNICADOS_APPROVED_SHA)) && github.run_attempt == 1
+    if: github.repository == 'possee41/docentetuc' && ((github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.COMUNICADOS_DAILY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/comunicados-automaticos-20261127' && inputs.approved_sha == vars.COMUNICADOS_APPROVED_SHA)) && github.run_attempt == 1
     runs-on: ubuntu-latest
     outputs:
       runtime_sha: ${{ steps.validate.outputs.runtime_sha }}
@@ -46,7 +46,7 @@ jobs:
     env:
       COMUNICADOS_APPROVED_SHA: ${{ needs.preflight.outputs.runtime_sha }}
       COMUNICADOS_DAILY_ENABLED: ${{ vars.COMUNICADOS_DAILY_ENABLED }}
-      COMUNICADOS_MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.approved_sha == vars.COMUNICADOS_APPROVED_SHA && vars.COMUNICADOS_DAILY_ENABLED != 'true' && 'true' || 'false' }}
+      COMUNICADOS_MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.approved_sha == vars.COMUNICADOS_APPROVED_SHA && 'true' || 'false' }}
       GITHUB_REF: ${{ github.ref }}
       JUNTAS_RECEIVER_ORIGIN: https://docentetuc-sources-1-2.possee41.workers.dev
       JUNTAS_DATABASE_ID: baaf5886-0123-4948-96da-aa7106424549

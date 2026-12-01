@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runComunicadosProduction, COMUNICADOS_RECEIVER } from './comunicados-production.mjs';
+import { runComunicadosProduction, comunicadosConfig, COMUNICADOS_RECEIVER } from './comunicados-production.mjs';
 import { runJuntasMaintenance } from './juntas-maintenance.mjs';
 import { JUNTA_EXTERNAL_SOURCES } from '../lib/junta-external-sources.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,7 +16,7 @@ function transport(actions) {
   return async (input, init) => {
     const url = new URL(input);
     if (url.pathname.endsWith('/import-identity')) {
-      assert.equal(init.headers.Authorization, `Bearer ${env.JUNTAS_IMPORT_SECRET}`);
+      assert.equal(new Headers(init.headers).get('authorization'), `Bearer ${env.JUNTAS_IMPORT_SECRET}`);
       return Response.json({ id: env.JUNTAS_DATABASE_ID, name: env.JUNTAS_DATABASE_NAME });
     }
     assert.equal(url.pathname, '/api/internal/import-gate');
@@ -49,6 +49,27 @@ test('rechazo de identidad impide abrir concesión; error de importación la cie
   await assert.rejects(runComunicadosProduction({ ...env, COMUNICADOS_APPROVED_SHA: 'b'.repeat(40) }, sha, { fetcher: transport([]) }), /COMUNICADOS_IDENTITY_INVALID/);
 });
 
+test('el receptor recibe una sola cabecera Authorization', async () => {  let received = null;
+  const fetcher = async (input, init = {}) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/import-identity')) return Response.json({ id: env.JUNTAS_DATABASE_ID, name: env.JUNTAS_DATABASE_NAME });
+    if (url.pathname === '/api/internal/import-gate') return Response.json({ ok: true, source: 'juntas', owner: 'juntas-123',
+      closed: JSON.parse(init.body).action === 'close', expiresAt: new Date(Date.now() + 600000).toISOString() });
+    if (url.pathname === '/api/internal/public-source-import/juntas') {
+      received = new Headers(init.headers).get('authorization');
+      return Response.json({ ok: true, received: 1, created: 1, updated: 0, unchanged: 0, queries: 1, rowsRead: 0, rowsWritten: 1 });
+    }
+    throw Error('UNEXPECTED_FETCH');
+  };
+  const result = await runComunicadosProduction(env, sha, { fetcher, maintenance: async options => {
+    await options.receiverOverride.receiverFetch(options.receiverOverride.endpoint('/api/internal/public-source-import/juntas'),
+      { method: 'POST', headers: { Authorization: `Bearer ${env.JUNTAS_IMPORT_SECRET}`, 'Content-Type': 'application/json' }, body: '{}' });
+    return { sourceRequests: 1, publicationAttempts: 1, created: 1, updated: 0, unchanged: 0, coverage: [], failures: [] };
+  } });
+  assert.equal(received, `Bearer ${env.JUNTAS_IMPORT_SECRET}`);
+  assert.equal(result.closed, true);
+});
+
 test('coordinador real reparte solicitudes y escrituras entre cuatro Juntas y guarda checkpoints', async () => {
   const sql = new DatabaseSync(':memory:');
   try {
@@ -68,11 +89,28 @@ test('coordinador real reparte solicitudes y escrituras entre cuatro Juntas y gu
     assert.ok(result.sourceRequests <= 25);
     assert.ok(result.publicationAttempts <= 20);
     assert.equal(Object.keys(result.boardRequests).length, 4);
-    assert.ok(Object.values(result.boardRequests).every(count => count <= 7));
+    assert.ok(Object.values(result.boardRequests).every(count => count <= 9));
     assert.ok(Object.values(result.boardWrites).every(count => count <= 5));
     assert.equal(sql.prepare("SELECT count(*) AS n FROM juntas_import_checkpoint WHERE category='Comunicados'").get().n, 7);
     assert.equal(imported[0].sourcePublishedAt, '2026-11-27');
   } finally { sql.close(); }
+});
+
+test('la ejecución manual autorizada no depende de la variable diaria y el preflight no abre concesión', async () => {
+  const manual = { ...env, COMUNICADOS_DAILY_ENABLED: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch',
+    COMUNICADOS_MANUAL_RUN: 'true', GITHUB_REF: 'refs/heads/release/comunicados-automaticos-20261127' };
+  assert.doesNotThrow(() => comunicadosConfig(manual, sha));
+  assert.doesNotThrow(() => comunicadosConfig({ ...manual, COMUNICADOS_DAILY_ENABLED: 'false' }, sha));
+  assert.throws(() => comunicadosConfig({ ...manual, GITHUB_REF: 'refs/heads/main' }, sha), /COMUNICADOS_DISABLED/);
+  assert.throws(() => comunicadosConfig({ ...manual, COMUNICADOS_MANUAL_RUN: 'false' }, sha), /COMUNICADOS_DISABLED/);
+  assert.throws(() => comunicadosConfig({ ...env, COMUNICADOS_DAILY_ENABLED: 'false' }, sha), /COMUNICADOS_DISABLED/);
+  const paths = [];
+  const result = await runComunicadosProduction(manual, sha, { preflight: true, fetcher: async input => {
+    paths.push(new URL(String(input)).pathname);
+    return Response.json({ id: manual.JUNTAS_DATABASE_ID, name: manual.JUNTAS_DATABASE_NAME });
+  } });
+  assert.deepEqual(paths, ['/api/internal/import-identity']);
+  assert.equal(result.preflight, true);
 });
 
 test('workflow diario preparado a las 08:07 permanece inactivo y cierra siempre', () => {
@@ -83,6 +121,36 @@ test('workflow diario preparado a las 08:07 permanece inactivo y cierra siempre'
   assert.match(workflow, /if: always\(\)/);
   assert.match(workflow, /scripts\/comunicados-production\.mjs --close/);
   assert.match(workflow, /environment: juntas-production/);
+  assert.doesNotMatch(workflow, /vars\.COMUNICADOS_DAILY_ENABLED != 'true'/);
+  assert.match(workflow, /COMUNICADOS_MANUAL_RUN:.*inputs\.approved_sha == vars\.COMUNICADOS_APPROVED_SHA.*'true'/);
+  assert.match(workflow, /scripts\/comunicados-production\.mjs --preflight-only/);
+});
+
+test('una redirección de Google no agota el presupuesto del primer chequeo', async () => {
+  const sql = new DatabaseSync(':memory:');
+  try {
+    sql.exec(readFileSync(new URL('../lib/fixtures/juntas-production-schema-20261121.sql', import.meta.url), 'utf8'));
+    const wrap = (query, args = []) => ({ bind: (...values) => wrap(query, values),
+      all: async () => ({ results: sql.prepare(query).all(...args) }),
+      first: async () => sql.prepare(query).get(...args) || null,
+      run: async () => { const result = sql.prepare(query).run(...args); return { meta: { changes: Number(result.changes), rows_written: Number(result.changes) } }; } });
+    const docUrl = 'https://docs.google.com/document/d/redirect-test/edit';
+    let redirected = 0;
+    const sourceFetch = async input => {
+      const url = String(input);
+      if (url.startsWith('https://docs.google.com/')) { redirected++; return new Response(null, { status: 307, headers: { location: 'https://doc-test.googleusercontent.com/export' } }); }
+      return new Response('COMUNICADO\n27/11/2026\nAviso con redirección\nInscripción docente.', { status: 200 });
+    };
+    const result = await runJuntasMaintenance({ db: { prepare: wrap },
+      sources: [['com-redirect', 'Comunicados', 'Inicial y Primaria', docUrl]], comunicadosOnlyFair: true,
+      now: new Date('2026-11-27T11:07:00Z'), maxRequests: 25, maxPublicationWrites: 20, sourceFetch,
+      receiverOverride: { token: 'synthetic', endpoint: path => 'https://local.invalid' + path,
+        receiverFetch: async () => Response.json({ ok: true, received: 1, created: 1, updated: 0, unchanged: 0, queries: 1, rowsRead: 0, rowsWritten: 1 }) } });
+    assert.ok(redirected >= 1);
+    assert.equal(result.failures.length, 0);
+    assert.ok(result.created >= 1);
+    assert.ok(result.sourceRequests >= 2);
+  } finally { sql.close(); }
 });
 
 test('dos ciclos locales de Comunicados conservan IDs y no duplican registros', async () => {

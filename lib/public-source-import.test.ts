@@ -165,7 +165,7 @@ test("Juntas: timeout en Comunicados deja PARTIAL y permite Padrones y Llamados"
   assert.equal(h.sqlite.prepare("SELECT count(*) AS n FROM publications").get()?.n, count);
 });
 
-test("Juntas: documento extenso se mide y rechaza sin frenar Padrones ni Llamados", async () => {
+test("Juntas: documento extenso se normaliza sin frenar Padrones ni Llamados", async () => {
   const longText = `${noticeText}\n${"Condiciones de inscripción y documentación a presentar. ".repeat(500)}`;
   const sourceFetch = (async (input: RequestInfo | URL) => {
     if (String(input).includes("/export?format=txt")) return new Response(longText);
@@ -178,23 +178,20 @@ test("Juntas: documento extenso se mide y rechaza sin frenar Padrones ni Llamado
     ["pad-test", "Padrones", "Inicial y Primaria", folderUrl],
     ["llam-test", "Llamados abiertos", "Inicial y Primaria", "https://drive.google.com/drive/folders/234567890123456789012345678901"],
   ] as const;
-  await assert.rejects(h.run("juntas", { driveKey: "synthetic_drive_api_key_123456", juntaSources: sources }),
-    (error: Error & { failures?: { category: string; code: string; summaryBytes?: number; metadataBytes?: number; bodyBytes?: number }[] }) => {
-      assert.equal(error.message, "JUNTAS_PARTIAL_SOURCE");
-      const oversized = error.failures?.find((item) => item.code === "JUNTAS_ITEM_TOO_LARGE");
-      assert.equal(oversized?.category, "Comunicados");
-      assert.ok((oversized?.summaryBytes || 0) > 8000);
-      assert.ok((oversized?.metadataBytes || 0) < 16000, "la evidencia redundante se normaliza");
-      assert.ok((oversized?.bodyBytes || 0) < 100000, "el contenido completo se rechaza por el límite de campo");
-      return true;
-    });
-  assert.equal(h.sqlite.prepare("SELECT sync_status FROM sync_state WHERE source='Comunicados'").get()?.sync_status, "PARTIAL");
+  const first = await h.run("juntas", { driveKey: "synthetic_drive_api_key_123456", juntaSources: sources });
+  assert.ok(first.created >= 3);
+  assert.equal(h.sqlite.prepare("SELECT sync_status FROM sync_state WHERE source='Comunicados'").get()?.sync_status, "OK");
   assert.equal(h.sqlite.prepare("SELECT sync_status FROM sync_state WHERE source='Padrones'").get()?.sync_status, "OK");
   assert.equal(h.sqlite.prepare("SELECT sync_status FROM sync_state WHERE source='Llamados abiertos'").get()?.sync_status, "OK");
   assert.equal(h.sqlite.prepare("SELECT COUNT(*) AS n FROM publications WHERE id LIKE '%padron_pdf_2%'").get()?.n, 1);
   assert.equal(h.sqlite.prepare("SELECT COUNT(*) AS n FROM publications WHERE id LIKE '%llamado_pdf_2%'").get()?.n, 1);
+  const summary = h.sqlite.prepare("SELECT summary FROM publications WHERE id LIKE 'notice:%' ORDER BY length(summary) DESC LIMIT 1").get() as { summary?: string } | undefined;
+  assert.ok(summary?.summary);
+  assert.ok(summary.summary.length <= 8000);
+  assert.ok(summary.summary.includes("Contenido abreviado. Consultá el documento oficial"));
   const stored = h.sqlite.prepare("SELECT COUNT(*) AS n FROM publications").get()?.n;
-  await assert.rejects(h.run("juntas", { driveKey: "synthetic_drive_api_key_123456", juntaSources: sources }), /JUNTAS_PARTIAL_SOURCE/);
+  const second = await h.run("juntas", { driveKey: "synthetic_drive_api_key_123456", juntaSources: sources });
+  assert.equal(second.rowsWritten, 0);
   assert.equal(h.sqlite.prepare("SELECT COUNT(*) AS n FROM publications").get()?.n, stored);
 });
 

@@ -58,3 +58,16 @@ test("conserva IDs históricos sin noticeKey y detecta conciliaciones ambiguas",
   assert.throws(() => extractJuntaNotices(root, raw.replace("09/10/2026", "10/10/2026"), [fingerprinted, other]),
     /JUNTAS_NOTICE_LEGACY_AMBIGUOUS/);
 });
+test("las referencias contenedoras no se confunden con avisos sin fecha", () => {
+  const raw = `COMUNICADO
+27/11/2026
+3° Instancia Evaluativa del Concurso
+COMUNICADO
+26/11/2026
+3° Instancia Evaluativa del Concurso`;
+  const container = { ...root, id: "padrones:com-primaria", externalId: "com-primaria",
+    summary: raw.replace(/^\s+/gm, ""), sourcePublishedAt: null, metadata: "{}" } as unknown as CollectedPublication & { sourcePublishedAt: string | null };
+  const rows = extractJuntaNotices(root, raw, [container]);
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((row) => officialMetadata(row)?.entity !== "reference"));
+});
