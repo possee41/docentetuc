@@ -16,9 +16,37 @@ jobs:
       d1_run_rows_written: 0
       worker_run_requests: 1
     secrets: inherit
+  turso-quota:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db'
+    runs-on: ubuntu-latest
+    environment: TURSO_INIT_AUTH_TOKEN
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify platform token presence without printing it
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+        run: |
+          if [ -z "$TURSO_PLATFORM_READ_TOKEN" ]; then
+            echo "Turso Platform API token is unavailable."
+            exit 1
+          fi
+          echo "Turso Platform API token is available."
+      - name: Require organization-wide Turso quota headroom
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+          TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_DATABASE_NAME: docentetuc-public-test
+          TURSO_USAGE_MAX_PERCENT: '75'
+        run: node scripts/check-turso-free-usage.mjs
   synthetic-validation:
     if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db'
-    needs: cloudflare-quota
+    needs: [cloudflare-quota, turso-quota]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

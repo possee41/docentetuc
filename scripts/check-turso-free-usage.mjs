@@ -22,9 +22,8 @@ let scope = "organization";
 let payload;
 if (response.status === 403 && database) {
   scope = "database-only";
-  const from = new Date();
-  from.setUTCDate(1);
-  from.setUTCHours(0, 0, 0, 0);
+  const now = new Date();
+  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   const url = new URL(`https://api.turso.tech/v1/organizations/${organization}/databases/${encodeURIComponent(database)}/usage`);
   url.searchParams.set("from", from.toISOString());
   url.searchParams.set("to", new Date().toISOString());
@@ -33,7 +32,12 @@ if (response.status === 403 && database) {
 if (!response.ok) throw new Error(`TURSO_USAGE_API_HTTP_${response.status}`);
 payload = await response.json();
 const usage = scope === "organization" ? payload?.organization?.usage : payload?.database?.total;
-if (!usage || typeof usage !== "object") throw new Error("TURSO_USAGE_RESPONSE_INVALID");
+if (!usage || typeof usage !== "object") {
+  const safeShape = { topLevel: Object.keys(payload || {}), database: Object.keys(payload?.database || {}),
+    total: Object.keys(payload?.database?.total || {}), usage: Object.keys(payload?.database?.usage || {}) };
+  console.error(`TURSO_USAGE_RESPONSE_SHAPE ${JSON.stringify(safeShape)}`);
+  throw new Error("TURSO_USAGE_RESPONSE_INVALID");
+}
 
 const metrics = Object.entries(limits).map(([name, limit]) => {
   const value = Number(usage[name]);
