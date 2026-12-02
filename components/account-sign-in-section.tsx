@@ -59,7 +59,6 @@ export function AccountSignInSection({ headers, installationSecurity, onLinked, 
       setStatus({ configured: Boolean(value.configured), authenticated: Boolean(value.authenticated), image: typeof value.image === "string" ? value.image : null, name: typeof value.name === "string" ? value.name : null, isAdmin: value.isAdmin === true });
       if (value.authenticated) void refreshLinkPreview();
     } catch {
-      setStatus({ configured: false, authenticated: false, image: null, name: null, isAdmin: false });
       setStatusError(true);
     } finally { setChecking(false); }
   };
@@ -78,7 +77,7 @@ export function AccountSignInSection({ headers, installationSecurity, onLinked, 
           if (value.authenticated) void refreshLinkPreview();
         }
       })
-      .catch(() => { if (!cancelled) { setStatus({ configured: false, authenticated: false, image: null, name: null, isAdmin: false }); setStatusError(true); } })
+      .catch(() => { if (!cancelled) setStatusError(true); })
       .finally(() => { if (!cancelled) setChecking(false); });
     return () => { cancelled = true; };
   }, [refreshLinkPreview]);

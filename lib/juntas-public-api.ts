@@ -7,6 +7,8 @@ import { PUBLICATION_VISIBILITY_SQL, isPublicPublication } from "./publication-v
 import { officialMetadata } from "./official-publication.ts";
 import { JUNTA_EXTERNAL_SOURCES } from "./junta-external-sources.ts";
 import { recentComunicadoDays } from "./recent-comunicados.ts";
+import { getPublicReadDatabase } from "./turso-public-catalog.ts";
+import type { PublicAppSettings } from "./public-app.ts";
 
 // Public documents only; no installation, profile, session or saved-data lookup.
 export async function padronesPage(request: Request, getD1: () => D1Database) {
@@ -90,11 +92,12 @@ export async function boardRevisions(request: Request, getD1: () => D1Database) 
 }
 
 // Native Worker path for existing public reads; no new API or authorization.
-export function juntasPublicApi(request: Request, getD1: () => D1Database) {
+export function juntasPublicApi(request: Request, getD1: () => D1Database, settings: PublicAppSettings = {}) {
   if (request.method !== 'GET') return null;
   const url = new URL(request.url);
-  if (url.pathname === '/api/boards/padrones') return padronesPage(request, getD1);
-  if (url.pathname === '/api/boards/revisions') return boardRevisions(request, getD1);
-  if (url.pathname === '/api/boards' && ['padrones', 'comunicados'].includes(url.searchParams.get('view') || '')) return boardPage(request, getD1);
+  const getPublicDb = () => getPublicReadDatabase(getD1, settings);
+  if (url.pathname === '/api/boards/padrones') return padronesPage(request, getPublicDb);
+  if (url.pathname === '/api/boards/revisions') return boardRevisions(request, getPublicDb);
+  if (url.pathname === '/api/boards' && ['padrones', 'comunicados'].includes(url.searchParams.get('view') || '')) return boardPage(request, getPublicDb);
   return null;
 }

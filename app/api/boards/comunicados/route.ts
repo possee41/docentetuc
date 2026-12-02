@@ -1,6 +1,9 @@
 import { getD1 } from "@/db";
 import type { Publication } from "@/lib/types";
 import { buildComunicadoPageQuery, COMUNICADO_PAGE_SIZE } from "@/lib/comunicado-documents";
+import { getPublicReadDatabase } from "@/lib/turso-public-catalog";
+import type { PublicAppSettings } from "@/lib/public-app";
+import { env } from "cloudflare:workers";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +21,7 @@ export async function GET(request: Request) {
   const { sql, params } = buildComunicadoPageQuery({ cursor, range: range as "7" | "30" | "all", junta, q });
 
   try {
-    const rows = await getD1().prepare(sql).bind(...params).all<Publication>();
+    const rows = await getPublicReadDatabase(getD1, env as PublicAppSettings).prepare(sql).bind(...params).all<Publication>();
     const items = rows.results.slice(0, COMUNICADO_PAGE_SIZE);
     const last = items[items.length - 1];
     const nextCursor = rows.results.length > COMUNICADO_PAGE_SIZE && last ? `${last.source_published_at || ""}|${last.id}` : null;

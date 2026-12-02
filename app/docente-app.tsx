@@ -247,7 +247,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
       const status = await response.json() as { authenticated?: unknown; image?: unknown };
       setAccountPhoto({ authenticated: Boolean(status.authenticated), image: typeof status.image === "string" ? status.image : null });
     } catch {
-      setAccountPhoto({ authenticated: false, image: null });
+      // A transient auth/D1 outage must not visually sign the user out.
     }
   }, []);
   useEffect(() => { const openProfile = () => setView("perfil"); window.addEventListener("docentetuc:open-profile", openProfile); return () => window.removeEventListener("docentetuc:open-profile", openProfile); }, [setView]);

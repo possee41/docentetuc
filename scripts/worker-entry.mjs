@@ -15,7 +15,7 @@ const worker = {
         if (!environment.DB) throw new Error("La base de datos no está disponible.");
         return environment.DB;
       };
-    return publicSnapshotApi(request, environment) || publicAppApi(request, database, environment) || juntasPublicApi(request, database)
+    return publicSnapshotApi(request, environment) || publicAppApi(request, database, environment) || juntasPublicApi(request, database, environment)
       || application.fetch(request, environment, context);
   },
   async scheduled(controller, environment, context) {

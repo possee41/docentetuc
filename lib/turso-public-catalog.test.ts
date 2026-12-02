@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { getPublicApp } from "./public-app.ts";
-import { TURSO_PUBLIC_APP_QUERY, validateTursoSettings } from "./turso-public-catalog.ts";
+import { getPublicReadDatabase, TURSO_PUBLIC_APP_QUERY, validateTursoSettings } from "./turso-public-catalog.ts";
 import { validatePayload } from "../scripts/initialize-turso-public-catalog.mjs";
 import { syncPublicCatalog } from "../workers/turso-public-catalog-sync.mjs";
 
@@ -32,9 +32,17 @@ test("Turso settings require a secure URL and an auth token", () => {
   });
 });
 
+test("Turso read selection never falls back to D1 when credentials are absent", async () => {
+  let d1Opened = false;
+  const db = getPublicReadDatabase(() => { d1Opened = true; throw new Error("D1 opened"); }, { PUBLIC_APP_BACKEND: "turso" });
+  await assert.rejects(db.prepare("SELECT 1").bind().all(), /NOT_CONFIGURED/);
+  assert.equal(d1Opened, false);
+});
+
 test("public catalog projection schema runs the production query against synthetic data", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(new URL("../turso/migrations/0001_public_catalog.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../turso/migrations/0002_full_public_catalog.sql", import.meta.url), "utf8"));
   db.exec(`INSERT INTO publications (id,source,external_id,kind,category,title,summary,official_url,content_hash,metadata)
     VALUES ('fixture:1','Fixture','1','informacion','Aviso','Dato público','','https://example.test','hash','{}')`);
   db.exec(`INSERT INTO sync_state (source,synced_at,last_attempt_at,last_successful_sync_at,sync_status)
@@ -49,6 +57,8 @@ test("public catalog projection schema runs the production query against synthet
   assert.equal(publication.circuit, "UNKNOWN");
   assert.equal("user_id" in publication, false);
   assert.equal(JSON.parse(rows.find((row) => row.row_type === "sync")!.row_json).sync_status, "OK");
+  assert.equal((db.prepare("PRAGMA table_info(news_items)").all() as { name: string }[]).some(row => row.name === "created_by_user_id"), false);
+  assert.equal((db.prepare("PRAGMA table_info(news_sources)").all() as { name: string }[]).some(row => row.name === "created_at"), true);
   db.close();
 });
 
@@ -59,9 +69,9 @@ test("snapshot initializer rejects private fields and suspicious metadata", () =
   assert.throws(() => validatePayload({ schemaVersion: 1, sync: [], publications: [publicRow({ removed_at: "2026-01-01" })] }), /REMOVED_PUBLICATION/);
 });
 
-test("synthetic catalog initialization accepts more than the 440-row home preview", () => {
-  const publications = Array.from({ length: 441 }, (_, index) => publicRow({ id: `fixture:${index + 1}` }));
-  assert.equal(validatePayload({ schemaVersion: 1, sync: [], publications }).publications.length, 441);
+test("synthetic catalog initialization accepts 10,000 rows beyond the 440-row home preview", () => {
+  const publications = Array.from({ length: 10_000 }, (_, index) => publicRow({ id: `fixture:${index + 1}` }));
+  assert.equal(validatePayload({ schemaVersion: 1, sync: [], publications }).publications.length, 10_000);
 });
 
 test("public app serves the Turso catalog without opening D1", async () => {
@@ -123,10 +133,11 @@ test("isolated sync worker upserts only the public projection and skips unchange
   const rowHex = Buffer.from(JSON.stringify(row), "utf8").toString("hex");
   const db = { prepare(sql: string) {
     return {
-      all: async () => sql.includes("row_hex")
-        ? { results: [{ row_hex: rowHex }], meta: { rows_read: 1 } }
-        : { results: [{ source: "Fixture", synced_at: "2026-12-02T00:00:00Z",
-          last_attempt_at: "2026-12-02T00:00:00Z", last_successful_sync_at: "2026-12-02T00:00:00Z", sync_status: "OK" }], meta: { rows_read: 1 } },
+      all: async () => sql.includes("FROM publications p") ? { results: [], meta: { rows_read: 0 } }
+        : sql.includes("FROM publications") && sql.includes("row_hex") ? { results: [{ row_hex: rowHex }], meta: { rows_read: 1 } }
+        : sql.includes("FROM sync_state") ? { results: [{ source: "Fixture", synced_at: "2026-12-02T00:00:00Z",
+          last_attempt_at: "2026-12-02T00:00:00Z", last_successful_sync_at: "2026-12-02T00:00:00Z", sync_status: "OK" }], meta: { rows_read: 1 } }
+        : { results: [], meta: { rows_read: 0 } },
     };
   } };
   const publications = new Map<string, string>();
@@ -139,7 +150,8 @@ test("isolated sync worker upserts only the public projection and skips unchange
         lockHeld = true;
         return { rows: [{ owner: "test-owner" }] };
       }
-      if (sql.startsWith("SELECT id,projection_hash")) return { rows: [...publications].map(([id, projection_hash]) => ({ id, projection_hash })) };
+      if (sql.startsWith("SELECT id,projection_hash FROM publications")) return { rows: [...publications].map(([id, projection_hash]) => ({ id, projection_hash })) };
+      if (sql.startsWith("SELECT id,projection_hash FROM")) return { rows: [] };
       if (sql.startsWith("UPDATE turso_catalog_sync_lock SET owner=''")) lockHeld = false;
       return { rows: [] };
     },
@@ -156,8 +168,10 @@ test("isolated sync worker upserts only the public projection and skips unchange
   const env = { TURSO_SYNC_ENABLED: "true", TURSO_DATABASE_URL: "libsql://test.turso.io", TURSO_SYNC_AUTH_TOKEN: "secret", DB: db };
   const first = await syncPublicCatalog(env, { createClient, now: () => Date.parse("2026-12-02T00:00:00Z") });
   const second = await syncPublicCatalog(env, { createClient, now: () => Date.parse("2026-12-02T00:15:00Z") });
-  assert.deepEqual(first, { status: "ok", publications: 1, d1RowsRead: 2, changed: 1, deleted: 0, syncSources: 1 });
-  assert.deepEqual(second, { status: "ok", publications: 1, d1RowsRead: 2, changed: 0, deleted: 0, syncSources: 1 });
+  assert.deepEqual(first, { status: "ok", publications: 1, d1RowsRead: 2, changed: 1, deleted: 0, syncSources: 1,
+    publicNews: 0, publicNewsSources: 0, publicRevisions: 0, sourceCoverage: 0 });
+  assert.deepEqual(second, { status: "ok", publications: 1, d1RowsRead: 2, changed: 0, deleted: 0, syncSources: 1,
+    publicNews: 0, publicNewsSources: 0, publicRevisions: 0, sourceCoverage: 0 });
   assert.equal(publicationWrites, 1);
   assert.equal(publications.size, 1);
   assert.equal(lockHeld, false);

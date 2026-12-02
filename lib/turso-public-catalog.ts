@@ -26,6 +26,47 @@ export type TursoPublicCatalog = {
   sync: Record<string, unknown>[];
 };
 
+type BoundStatement = {
+  sql: string;
+  args: unknown[];
+  bind(...args: unknown[]): BoundStatement;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  raw<T = unknown[]>(): Promise<T[]>;
+};
+
+/** Read-only D1-shaped adapter so public SQL, filters and cursors stay identical. */
+export function getPublicReadDatabase(getD1: () => D1Database, settings: PublicAppSettings = {}): D1Database {
+  if (settings.PUBLIC_APP_BACKEND !== "turso") return getD1();
+  const prepare = (sql: string): BoundStatement => {
+    const statement: BoundStatement = {
+      sql, args: [],
+      bind(...args) { statement.args = args; return statement; },
+      async all<T>() {
+        const { databaseUrl, authToken } = validateTursoSettings(settings);
+        const client = createClient({ url: databaseUrl, authToken });
+        try { const result = await client.execute({ sql: statement.sql, args: statement.args as never[] }); return { results: result.rows as T[] }; }
+        finally { client.close(); }
+      },
+      async first<T>() {
+        const result = await statement.all<T>();
+        return result.results[0] ?? null;
+      },
+      async raw<T>() {
+        const { databaseUrl, authToken } = validateTursoSettings(settings);
+        const client = createClient({ url: databaseUrl, authToken });
+        try {
+          const result = await client.execute({ sql: statement.sql, args: statement.args as never[] });
+          return result.rows.map(row => result.columns.map(column => row[column])) as T[];
+        } finally { client.close(); }
+      },
+    };
+    return statement;
+  };
+  // Public call sites only use prepare/bind/all/first/raw; write methods are intentionally absent.
+  return { prepare } as unknown as D1Database;
+}
+
 export function validateTursoSettings(settings: PublicAppSettings) {
   const databaseUrl = settings.TURSO_DATABASE_URL?.trim();
   const authToken = settings.TURSO_READ_AUTH_TOKEN?.trim();
@@ -62,4 +103,16 @@ export async function readTursoPublicCatalog(settings: PublicAppSettings): Promi
   } finally {
     client.close();
   }
+}
+
+export async function readTursoTrainingCatalog(settings: PublicAppSettings): Promise<string[]> {
+  const { databaseUrl, authToken } = validateTursoSettings(settings);
+  const client = createClient({ url: databaseUrl, authToken });
+  try {
+    const result = await client.execute(`SELECT json_object(${PUBLIC_COLUMNS.map(column => `'${column}',${column}`).join(",")}) AS row_json
+      FROM (SELECT * FROM publications WHERE kind='capacitacion'
+        AND (CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.canonicalId') IS NULL ELSE 1 END)
+        ORDER BY id)`);
+    return result.rows.map(row => String(row.row_json ?? ""));
+  } finally { client.close(); }
 }

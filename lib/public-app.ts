@@ -1,6 +1,6 @@
 import { APP_PUBLICATIONS_QUERY } from "./app-publications-query.ts";
 import { Buffer } from 'node:buffer';
-import { readTursoPublicCatalog } from "./turso-public-catalog.ts";
+import { readTursoPublicCatalog, readTursoTrainingCatalog } from "./turso-public-catalog.ts";
 import { PUBLIC_COLUMNS } from "./public-app-columns.ts";
 export { PUBLIC_COLUMNS } from "./public-app-columns.ts";
 export type PublicAppSettings = {
@@ -111,13 +111,15 @@ export async function getPublicApp(request: Request, getD1: () => D1Database, se
   }
 }
 
-export async function getPublicAppTrainings(request: Request, getD1: () => D1Database, settings: PublicAppSettings = {}) {
+export async function getPublicAppTrainings(request: Request, getD1: () => D1Database, settings: PublicAppSettings = {},
+  readTrainings: typeof readTursoTrainingCatalog = readTursoTrainingCatalog) {
   const url = new URL(request.url);
   const eligible = request.method === "GET" && url.pathname === "/api/public-app/trainings" && !url.search
     && !["0", "false"].includes(settings.PUBLIC_APP_CACHE_ENABLED || "");
   const cache = eligible && typeof caches !== "undefined"
     ? (caches as CacheStorage & { default?: Cache }).default : undefined;
-  const key = new Request(`${url.origin}/api/public-app/trainings?__cache=${encodeURIComponent(settings.PUBLIC_APP_CACHE_VERSION || "v1")}`);
+  const backend = settings.PUBLIC_APP_BACKEND === "turso" ? "turso" : "d1";
+  const key = new Request(`${url.origin}/api/public-app/trainings?__cache=${encodeURIComponent(`${settings.PUBLIC_APP_CACHE_VERSION || "v1"}:${backend}:${settings.TURSO_PUBLIC_APP_VERSION || "catalog-v1"}`)}`);
   if (cache) {
     try {
       const hit = await cache.match(key);
@@ -129,7 +131,9 @@ export async function getPublicAppTrainings(request: Request, getD1: () => D1Dat
   }
   const expires = Date.now() + TTL_MS;
   try {
-    const rows = await getD1().prepare(PUBLIC_APP_TRAINING_TRANSPORT_QUERY).raw<[string]>();
+    const rows = backend === "turso"
+      ? (await readTrainings(settings)).map(row => [Buffer.from(row, "utf8").toString("hex")] as [string])
+      : await getD1().prepare(PUBLIC_APP_TRAINING_TRANSPORT_QUERY).raw<[string]>();
     const parts: BlobPart[] = ['{"items":['];
     for (let index = 0; index < rows.length; index++) {
       if (index) parts.push(',');
@@ -148,7 +152,11 @@ export async function getPublicAppTrainings(request: Request, getD1: () => D1Dat
     return new Response(prepared, { headers: { 'Content-Type': 'application/json',
       'Cache-Control': 'no-store', 'X-Public-App-Cache': cache ? 'MISS' : 'BYPASS' } });
   } catch (error) {
-    console.error("[api/public-app/trainings] GET failed", error);
+    if (backend === "turso") {
+      const rawCode = error instanceof Error ? error.message : "";
+      const code = /^[A-Z0-9_:-]{1,80}$/.test(rawCode) ? rawCode : "TURSO_PUBLIC_CATALOG_ERROR";
+      console.error("[api/public-app/trainings] Turso read failed", code);
+    } else console.error("[api/public-app/trainings] GET failed", error);
     return clientResponse(Response.json({ error: "No se pudo cargar el catálogo de capacitaciones." }, { status: 503 }), "BYPASS");
   }
 }

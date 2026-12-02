@@ -4,12 +4,16 @@ import { boardItems } from "@/lib/board-view";
 import { boardPageQuery, BOARD_PAGE_SIZE, type BoardPageMode, type BoardPageView } from "@/lib/board-page";
 import type { JuntaId } from "@/lib/juntas";
 import type { Publication } from "@/lib/types";
+import { getPublicReadDatabase } from "@/lib/turso-public-catalog";
+import type { PublicAppSettings } from "@/lib/public-app";
+import { env } from "cloudflare:workers";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
+  const getPublicDb = () => getPublicReadDatabase(getD1, env as PublicAppSettings);
   const params = new URL(request.url).searchParams;
-  if (["padrones", "comunicados"].includes(params.get("view") || "")) return boardPage(request, getD1);
+  if (["padrones", "comunicados"].includes(params.get("view") || "")) return boardPage(request, getPublicDb);
   const view = params.get("view") as BoardPageView;
   const junta = (params.get("junta") || "todas") as JuntaId | "todas";
   const mode = (params.get("mode") || "current") as BoardPageMode;
@@ -24,7 +28,7 @@ export async function GET(request: Request) {
     const now = new Date();
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Tucuman", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
     const binds = [cursor, ...(query.needsNow ? [today, today] : []), ...query.binds];
-    const rows = (await getD1().prepare(query.sql).bind(...binds).all<Publication>()).results;
+    const rows = (await getPublicDb().prepare(query.sql).bind(...binds).all<Publication>()).results;
     const page = rows.slice(0, BOARD_PAGE_SIZE);
     const items = view === "llamados" && mode === "current" ? boardItems(page, "llamados", now) : page;
     return Response.json({ items, nextCursor: rows.length > BOARD_PAGE_SIZE ? page.at(-1)?.id : null },

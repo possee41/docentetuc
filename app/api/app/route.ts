@@ -1,5 +1,5 @@
 import { getD1 } from "@/db";
-import { authError, currentUser } from "@/lib/current-user";
+import { authBackendUnavailable, authError, currentUser } from "@/lib/current-user";
 import { canScheduleTrainingReminder, CONFIRMED_TRAINING_REMINDER_SQL, parseTrainingMetadata, trainingReminderKey } from "@/lib/training";
 import { hydrateProfile, profileStorage, PROFILE_BOOTSTRAP_SQL } from "@/lib/profile";
 import { DESIGNATION_STATUSES } from "@/lib/designations";
@@ -39,7 +39,8 @@ export async function GET(request: Request) {
     return Response.json({ profile: profile ? hydrateProfile(profile as Record<string, unknown>) : null, publicProfile: publicProfileForClient(publicProfile as Record<string, unknown> | null), saved: saved.results, notifications: notifications.results, reminders: reminders.results, designations: designations.results, manualEvents: manualEvents.results, personalPublications: personalPublications.results });
   } catch (error) {
     console.error("[api/app] GET failed", error);
-    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudieron cargar los datos." }, { status: authError(error) ? 401 : 500 });
+    const status = authError(error) ? 401 : authBackendUnavailable(error) ? 503 : 500;
+    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudieron cargar los datos temporalmente." }, { status });
   }
 }
 
@@ -149,6 +150,7 @@ export async function POST(request: Request) {
     } else return Response.json({ error: "Acción no admitida." }, { status: 400 });
     return Response.json({ ok: true });
   } catch (error) {
-    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo guardar el cambio." }, { status: authError(error) ? 401 : 500 });
+    const status = authError(error) ? 401 : authBackendUnavailable(error) ? 503 : 500;
+    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo guardar el cambio." }, { status });
   }
 }

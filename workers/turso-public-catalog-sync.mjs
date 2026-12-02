@@ -9,6 +9,10 @@ const MAX_D1_READS_PER_UTC_DAY = 200_000;
 const LEASE_MS = 10 * 60_000;
 const PUBLIC_COLUMNS = `id source external_id kind category title summary level area junta location shift character starts_at ends_at status official_url content_hash source_updated_at first_seen_at updated_at metadata circuit source_circuit_raw circuit_inference_source last_seen_at last_changed_at source_published_at registration_open_at registration_close_at expires_at source_status normalized_status removed_at circuit_confidence`.split(" ");
 const SYNC_COLUMNS = `source synced_at last_attempt_at last_successful_sync_at sync_status`.split(" ");
+const NEWS_COLUMNS = `id origin_publication_id status editorial_title editorial_summary editorial_body topic relevance featured valid_from valid_until published_at replaced_by_news_id hero_image_url hero_image_alt hero_image_credit hero_image_source_url hero_image_rights_note hero_image_rights_url created_at updated_at`.split(" ");
+const NEWS_SOURCE_COLUMNS = `id news_item_id publication_id source_name source_title url normalized_url source_type is_primary position source_published_at created_at`.split(" ");
+const REVISION_COLUMNS = `revision_id publication_id content_hash recorded_at snapshot_json`.split(" ");
+const CHECKPOINT_COLUMNS = `root_id category status last_attempt_at last_success_at`.split(" ");
 const SENSITIVE_KEY = /(user|account|profile|email|phone|dni|password|token|cookie|session|saved|agenda|notification|reminder|designation|private|teacher|person)/i;
 const SENSITIVE_TEXT = /\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b|\b(?:dni|cuil|cuit|tel(?:éfono)?|celular)\s*(?:n[º°o]?\s*)?[:#-]?\s*\d{7,}\b/i;
 const APP_PUBLICATIONS_QUERY = `SELECT * FROM publications WHERE kind IN ('informacion','vacante','capacitacion','junta')
@@ -18,6 +22,18 @@ const APP_PUBLICATIONS_QUERY = `SELECT * FROM publications WHERE kind IN ('infor
 const D1_PUBLICATION_QUERY = `SELECT hex(json_object(${PUBLIC_COLUMNS.map(column => `'${column}',${column}`).join(",")})) AS row_hex FROM (${APP_PUBLICATIONS_QUERY})`;
 const D1_SYNC_QUERY = `SELECT source,synced_at,last_attempt_at,last_successful_sync_at,sync_status
   FROM sync_state ORDER BY source LIMIT ${MAX_SYNC_SOURCES}`;
+const D1_NEWS_QUERY = `SELECT hex(json_object(${NEWS_COLUMNS.map(column => `'${column}',${column}`).join(",")})) AS row_hex
+  FROM news_items WHERE status='published' AND published_at IS NOT NULL ORDER BY id`;
+const D1_NEWS_SOURCES_QUERY = `SELECT hex(json_object(${NEWS_SOURCE_COLUMNS.map(column => `'${column}',s.${column}`).join(",")})) AS row_hex
+  FROM news_sources s JOIN news_items n ON n.id=s.news_item_id WHERE n.status='published' AND n.published_at IS NOT NULL ORDER BY s.news_item_id,s.is_primary DESC,s.position,s.created_at`;
+const D1_REVISIONS_QUERY = `SELECT hex(json_object(${REVISION_COLUMNS.map(column => `'${column}',r.${column}`).join(",")})) AS row_hex
+  FROM juntas_document_revisions r JOIN publications p ON p.id=r.publication_id
+  WHERE p.source='Padrones y Comunicados' AND p.kind='junta' AND p.removed_at IS NULL
+    AND (CASE WHEN json_valid(p.metadata) THEN json_extract(p.metadata,'$.official.canonicalId') IS NULL ELSE 1 END)
+  ORDER BY r.revision_id`;
+const D1_CHECKPOINT_QUERY = `SELECT hex(json_object(${CHECKPOINT_COLUMNS.map(column => `'${column}',c.${column}`).join(",")})) AS row_hex
+  FROM juntas_import_checkpoint c WHERE c.root_id IN ('pad-primaria','pad-secundaria','pad-tecnica','pad-superior',
+    'probe:pad-primaria','probe:pad-secundaria','probe:pad-tecnica','probe:pad-superior') ORDER BY c.root_id`;
 
 function textFromHex(hex) {
   if (typeof hex !== "string" || hex.length % 2 || !/^[0-9a-f]*$/i.test(hex)) throw new Error("D1_PUBLIC_PROJECTION_INVALID_HEX");
@@ -50,15 +66,25 @@ async function sha256(text) {
 }
 
 async function readProjection(db) {
-  const [publicationResult, syncResult] = await Promise.all([
+  const [publicationResult, syncResult, newsResult, newsSourcesResult, revisionsResult, checkpointResult] = await Promise.all([
     db.prepare(D1_PUBLICATION_QUERY).all(),
     db.prepare(D1_SYNC_QUERY).all(),
+    db.prepare(D1_NEWS_QUERY).all(),
+    db.prepare(D1_NEWS_SOURCES_QUERY).all(),
+    db.prepare(D1_REVISIONS_QUERY).all(),
+    db.prepare(D1_CHECKPOINT_QUERY).all(),
   ]);
-  const d1RowsRead = Number(publicationResult.meta?.rows_read) + Number(syncResult.meta?.rows_read);
+  const results = [publicationResult,syncResult,newsResult,newsSourcesResult,revisionsResult,checkpointResult];
+  const d1RowsRead = results.reduce((total, result) => total + Number(result.meta?.rows_read), 0);
   if (!Number.isSafeInteger(d1RowsRead) || d1RowsRead < 0) throw new Error("D1_READ_METRICS_UNAVAILABLE");
   if (d1RowsRead > MAX_D1_READS_PER_RUN) return { d1RowsRead, overBudget: true };
   const publicationHex = publicationResult.results.map(row => row.row_hex);
-  if (publicationHex.length > MAX_PUBLICATIONS || syncResult.results.length > MAX_SYNC_SOURCES) {
+  const news = newsResult.results.map(row => textFromHex(row.row_hex));
+  const newsSources = newsSourcesResult.results.map(row => textFromHex(row.row_hex));
+  const revisions = revisionsResult.results.map(row => textFromHex(row.row_hex));
+  const checkpoints = checkpointResult.results.map(row => textFromHex(row.row_hex));
+  const catalogRows = publicationHex.length + news.length + newsSources.length + revisions.length + checkpoints.length;
+  if (catalogRows > MAX_PUBLICATIONS || syncResult.results.length > MAX_SYNC_SOURCES) {
     throw new Error("D1_PUBLIC_PROJECTION_ROW_LIMIT");
   }
   const publications = await Promise.all(publicationHex.map(async hex => {
@@ -72,7 +98,25 @@ async function readProjection(db) {
     if (seen.has(row.id)) throw new Error("D1_PUBLIC_PROJECTION_DUPLICATE_ID");
     seen.add(row.id);
   }
-  return { publications, sync: syncResult.results, d1RowsRead, overBudget: false };
+  for (const rowJson of [...news, ...newsSources, ...revisions, ...checkpoints]) {
+    const row = JSON.parse(rowJson);
+    const inspect = value => {
+      if (!value || typeof value !== "object") return;
+      for (const [key, child] of Object.entries(value)) {
+        if (SENSITIVE_KEY.test(key)) throw new Error("D1_PUBLIC_AUX_PROJECTION_SENSITIVE_FIELD");
+        if (key === "snapshot_json" && typeof child === "string") {
+          let snapshot;
+          try { snapshot = JSON.parse(child); } catch { throw new Error("D1_PUBLIC_AUX_PROJECTION_INVALID_SNAPSHOT"); }
+          inspect(snapshot);
+        } else inspect(child);
+      }
+    };
+    if (!row || typeof row !== "object") throw new Error("D1_PUBLIC_AUX_PROJECTION_INVALID_ROW");
+    inspect(row);
+  }
+  return { publications, sync: syncResult.results, news: news.map(rowJson => JSON.parse(rowJson)),
+    newsSources: newsSources.map(rowJson => JSON.parse(rowJson)), revisions: revisions.map(rowJson => JSON.parse(rowJson)),
+    checkpoints: checkpoints.map(rowJson => JSON.parse(rowJson)), d1RowsRead, overBudget: false };
 }
 
 async function acquireLock(client, owner, now) {
@@ -147,7 +191,42 @@ async function upsertProjection(client, projection) {
     await client.batch(statements.slice(offset, end), "write");
     offset = end;
   }
-  return { changed: statements.length - projection.sync.length, deleted: deletedIds.length, syncSources: projection.sync.length };
+  const auxiliary = await reconcileAuxiliary(client, projection);
+  return { changed: statements.length - projection.sync.length + auxiliary.changed,
+    deleted: deletedIds.length + auxiliary.deleted, syncSources: projection.sync.length,
+    publicNews: projection.news.length, publicNewsSources: projection.newsSources.length,
+    publicRevisions: projection.revisions.length, sourceCoverage: projection.checkpoints.length };
+}
+
+async function reconcileAuxiliary(client, projection) {
+  let changed = 0, deleted = 0;
+  const reconcile = async (table, key, columns, rows, removeMissing = true) => {
+    const oldResult = await client.execute(`SELECT ${key},projection_hash FROM ${table}`);
+    const old = new Map(oldResult.rows.map(row => [String(row[key]), String(row.projection_hash || "")]));
+    const current = new Set();
+    const assignments = [...columns.filter(column => column !== key).map(column => `${column}=excluded.${column}`), "projection_hash=excluded.projection_hash"].join(",");
+    const sql = `INSERT INTO ${table} (${[...columns,"projection_hash"].join(",")}) VALUES (${[...columns,"projection_hash"].map(()=>"?").join(",")})
+      ON CONFLICT(${key}) DO UPDATE SET ${assignments} WHERE ${table}.projection_hash IS NOT excluded.projection_hash`;
+    const statements = [];
+    for (const row of rows) {
+      const rowJson = JSON.stringify(row), hash = await sha256(rowJson), id = String(row[key]);
+      current.add(id);
+      if (old.get(id) !== hash) statements.push({ sql, args: [...columns.map(column => row[column] ?? null), hash] });
+    }
+    for (let offset = 0; offset < statements.length; offset += 100) await client.batch(statements.slice(offset, offset + 100), "write");
+    changed += statements.length;
+    if (removeMissing) {
+      const deletions = [...old.keys()].filter(id => !current.has(id)).map(id => ({ sql: `DELETE FROM ${table} WHERE ${key}=?`, args: [id] }));
+      for (let offset = 0; offset < deletions.length; offset += 100) await client.batch(deletions.slice(offset, offset + 100), "write");
+      deleted += deletions.length;
+    }
+  };
+  // Orphanable public projections avoid foreign keys to private or lagging D1 data.
+  await reconcile("news_items", "id", NEWS_COLUMNS, projection.news);
+  await reconcile("news_sources", "id", NEWS_SOURCE_COLUMNS, projection.newsSources);
+  await reconcile("juntas_document_revisions", "revision_id", REVISION_COLUMNS, projection.revisions, false);
+  await reconcile("juntas_import_checkpoint", "root_id", CHECKPOINT_COLUMNS, projection.checkpoints);
+  return { changed, deleted };
 }
 
 export async function syncPublicCatalog(env, dependencies = {}) {

@@ -99,3 +99,11 @@ test("una instalación vinculada no permite a otra identidad ni a una sesión au
     assert.equal((await resolveCurrentUser(request, resolverDependencies(database, { accountId: ACCOUNT_A }))).userId, ACCOUNT_A);
   } finally { database.close(); }
 });
+
+test("una caída de D1 durante la verificación de instalación se informa como indisponibilidad", async () => {
+  const request = new Request("https://docentetuc.example.com/api/app", { headers: { "X-DocenteTuc-Device": DEVICE } });
+  await assert.rejects(resolveCurrentUser(request, {
+    getDatabase: () => ({ prepare() { throw new Error("D1 unavailable"); } } as never),
+    getAccount: async () => null,
+  }), /DATABASE_UNAVAILABLE/);
+});

@@ -1,0 +1,29 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createClient } from "@libsql/client";
+
+export async function upgradeCatalog({ databaseUrl, authToken }) {
+  if (!databaseUrl || !authToken) throw new Error("TURSO_CREDENTIALS_REQUIRED");
+  const url = new URL(databaseUrl.replace(/^libsql:/, "https:"));
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.search || url.hash)
+    throw new Error("TURSO_DATABASE_URL_INVALID");
+  const client = createClient({ url: databaseUrl, authToken });
+  try {
+    const baseline = await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('publications','sync_state')");
+    if (baseline.rows.length !== 2) throw new Error("TURSO_PUBLIC_CATALOG_BASELINE_MISSING");
+    const migration = await readFile(new URL("../turso/migrations/0002_full_public_catalog.sql", import.meta.url), "utf8");
+    for (const sql of migration.split(";").map(part => part.trim()).filter(Boolean)) await client.execute(sql);
+    const required = ["news_items","news_sources","juntas_document_revisions","juntas_import_checkpoint"];
+    const result = await client.execute(`SELECT name FROM sqlite_master WHERE type='table' AND name IN (${required.map(() => "?").join(",")})`);
+    const actual = new Set(result.rows.map(row => String(row.name)));
+    if (required.some(name => !actual.has(name))) throw new Error("TURSO_PUBLIC_CATALOG_UPGRADE_INCOMPLETE");
+    return { migratedTables: required.length, additive: true };
+  } finally { client.close(); }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  if (!process.argv.slice(2).includes("--apply")) throw new Error("PASS --apply TO APPLY THE ADDITIVE PUBLIC CATALOG MIGRATION");
+  const result = await upgradeCatalog({ databaseUrl: process.env.TURSO_DATABASE_URL, authToken: process.env.TURSO_INIT_AUTH_TOKEN });
+  console.log(JSON.stringify({ ok: true, ...result }));
+}

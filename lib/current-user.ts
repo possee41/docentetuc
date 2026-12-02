@@ -12,3 +12,7 @@ export async function currentUser(request: Request) {
 export function authError(error: unknown) {
   return error instanceof Error && error.message === "UNAUTHENTICATED";
 }
+
+export function authBackendUnavailable(error: unknown) {
+  return error instanceof Error && ["AUTH_BACKEND_UNAVAILABLE", "DATABASE_UNAVAILABLE"].includes(error.message);
+}

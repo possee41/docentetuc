@@ -97,3 +97,12 @@ test("el payload general permanece acotado y la ruta diferida devuelve el catál
     h.sqlite.close();
   }
 });
+
+test("capacitaciones bajo demanda selecciona Turso y no abre D1", async () => {
+  const item = { id: "training:1", kind: "capacitacion", title: "Inscripción inmediata" };
+  const response = await getPublicAppTrainings(new Request("https://local.invalid/api/public-app/trainings"),
+    () => { throw new Error("D1 fallback is forbidden"); },
+    { PUBLIC_APP_BACKEND: "turso", PUBLIC_APP_CACHE_ENABLED: "false" }, async () => [JSON.stringify(item)]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { items: [item] });
+});
