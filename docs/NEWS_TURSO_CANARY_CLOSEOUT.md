@@ -27,7 +27,7 @@ Los reviewers deben inspeccionar que el SHA del run sea exactamente el valor aco
 
 La base productiva debe ser separada de `docentetuc-public-test`: organización `possee41`, nombre propuesto `docentetuc-public-prod`, plan Free, región `sa-east-1` (São Paulo, consistente con la base de prueba), sobrecuotas deshabilitadas. No crearla ni aplicar DDL hasta contar con aprobación operativa y confirmar en el panel que queda dentro de USD 0. Al crearla, preparar un token DB-scoped de escritura para la sincronización inicial/outbox y uno DB-scoped de lectura para el runtime; no reutilizar el token de plataforma org-read como SQL token. Las migraciones Turso de catálogo deben revisarse y aplicarse por el procedimiento remoto separado, nunca desde el canario.
 
-La app debe mantener `PUBLIC_NEWS_BACKEND=d1` hasta completar backfill de todos los registros publicados/fuentes y conciliación de IDs/conteos/hash. El tope de 500 es un canario de traslado, no el tamaño funcional del catálogo. Con ese tope no se habilita lectura Turso pública; se medirá contra una base productiva separada antes de habilitar Turso como lector.
+La app debe mantener `PUBLIC_NEWS_BACKEND=d1` hasta completar backfill de todos los registros publicados/fuentes y conciliación de IDs/conteos/hash. El tope de 500 es un canario de traslado, no el tamaño funcional del catálogo. Con ese tope no se habilita lectura Turso pública; se medirá contra una base productiva separada antes de habilitar Turso como lector. Antes de ese cambio, configurar el Worker con `TURSO_READ_AUTH_TOKEN` DB-scoped de solo lectura y `PUBLIC_NEWS_BACKEND=turso`; el token runtime no se guarda en el environment de backfill.
 
 ## Estado operativo al 2 de diciembre de 2026
 

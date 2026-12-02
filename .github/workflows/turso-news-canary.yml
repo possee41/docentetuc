@@ -167,8 +167,8 @@ jobs:
           TURSO_CANARY_ROLLBACK_APPROVED: ${{ vars.TURSO_CANARY_ROLLBACK_APPROVED }}
           CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
           TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
-          D1_READ_TOKEN: ${{ secrets.D1_READ_TOKEN }}
-          D1_WRITE_TOKEN: ${{ secrets.D1_WRITE_TOKEN }}
+          D1_READ_TOKEN: ${{ inputs.direction == 'd1-to-turso' && secrets.D1_READ_TOKEN || '' }}
+          D1_WRITE_TOKEN: ${{ inputs.direction == 'turso-to-d1' && secrets.D1_WRITE_TOKEN || '' }}
           D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
           TURSO_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
