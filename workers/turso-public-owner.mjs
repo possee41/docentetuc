@@ -1,10 +1,9 @@
-import { createClient } from "@libsql/client/web";
 import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
 
 const PUBLIC_TABLES = new Set(["publications", "sync_state", "news_items", "news_sources",
   "juntas_document_revisions", "juntas_import_checkpoint", "fdci_import_checkpoint_public", "turso_catalog_transfer_state", "turso_catalog_sync_lock"]);
 const SOURCE_NAMES = new Set(["SIME", "Capacitación Docente", "CeNET / INET", "INFoD / AulaS-TIC", "Padrones y Comunicados"]);
-const PRIVATE_KEY = /(user|account|profile|email|phone|dni|password|token|cookie|session|saved|agenda|notification|reminder|teacher|person|designation)/i;
+const PRIVATE_KEY = /(user|account|profile|email|phone|dni|password|token|cookie|session|saved|agenda|notification|reminder|teacher|person)/i;
 const PRIVATE_TEXT = /\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b|\b(?:dni|cuil|cuit|tel(?:éfono)?|celular)\s*(?:n[º°o]?\s*)?[:#-]?\s*\d{7,}\b/i;
 
 function tablesIn(sql) {
@@ -72,7 +71,8 @@ export async function withTursoPublicOwner(env, source, run, dependencies = {}) 
     throw new Error("TURSO_PUBLIC_OWNER_NOT_CONFIGURED");
   const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env, dependencies.fetcher || fetch);
   if (!budget.ok) throw new Error(`TURSO_PUBLIC_OWNER_BUDGET_BLOCKED:${budget.reason}`);
-  const client = (dependencies.createClient || createClient)({ url: env.TURSO_DATABASE_URL, authToken: env.TURSO_SYNC_AUTH_TOKEN });
+  const createClient = dependencies.createClient || (await import("@libsql/client/web")).createClient;
+  const client = createClient({ url: env.TURSO_DATABASE_URL, authToken: env.TURSO_SYNC_AUTH_TOKEN });
   const db = createTursoPublicDatabase(client), now = (dependencies.now || Date.now)(), owner = (dependencies.randomUUID || crypto.randomUUID)();
   let locked = false;
   try {

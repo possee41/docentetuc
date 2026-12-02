@@ -1,4 +1,6 @@
-# Etapa 6 — preparación de propiedad de catálogos públicos
+# Etapa 6 — registro histórico de preparación
+
+> Este documento conserva el estado registrado al cierre de Etapa 6. Para el estado vigente del candidato consolidado, las capacidades nuevas y los bloqueos operativos consultar [Etapa 7](./TURSO_STAGE7_CANDIDATE.md). Los SHA y runs de cuotas citados aquí son evidencia histórica; no autorizan una operación nueva.
 
 ## Estado
 

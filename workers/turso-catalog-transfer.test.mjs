@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createTursoPublicDatabase } from "./turso-public-owner.mjs";
-import { transferPublicCatalog } from "./turso-catalog-transfer.mjs";
+import { runPublicCatalogBootstrap, runPublicCatalogTransfer, transferPublicCatalog } from "./turso-catalog-transfer.mjs";
 
 const migrations = name => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 const columns = `id source external_id kind category title summary level area junta location shift character starts_at ends_at status official_url content_hash source_updated_at first_seen_at updated_at metadata circuit source_circuit_raw circuit_inference_source last_seen_at last_changed_at source_published_at registration_open_at registration_close_at expires_at source_status normalized_status removed_at circuit_confidence`.split(" ");
@@ -45,9 +45,8 @@ test("el backfill usa cursor durable, reanuda tras interrupciÃ³n y conserva IDs 
   try{
     for(const item of [row("sime:1"),row("sime:2")])db.sourceRaw.prepare(`INSERT INTO publications(${columns.join(",")}) VALUES(${columns.map(()=>"?").join(",")})`).run(...columns.map(key=>item[key]));
     const args={direction:"d1-to-turso",entityType:"publication",source:"SIME",operationId:"stage7-bootstrap-sime",sourceDb:db.source,targetDb:db.remote,pageSize:1,maxRows:10,maxBytes:100000,checkSourceBudget:allow,checkTargetBudget:allow};
-    const first=await transferPublicCatalog(args);assert.equal(first.status,"running");assert.equal(first.rowsCopied,1);
-    const resumed=await transferPublicCatalog(args);assert.equal(resumed.status,"running");assert.equal(resumed.rowsCopied,2);
-    const final=await transferPublicCatalog(args);assert.equal(final.status,"complete");
+    const first=await runPublicCatalogTransfer({...args,maxPagesPerRun:1});assert.equal(first.runStatus,"yielded");assert.equal(first.rowsCopied,1);
+    const resumed=await runPublicCatalogTransfer({...args,maxPagesPerRun:10});assert.equal(resumed.runStatus,"complete");assert.equal(resumed.rowsCopied,2);
     assert.equal(db.remoteRaw.prepare("SELECT COUNT(*) AS n FROM publications WHERE source='SIME'").get().n,2);
     assert.equal(db.remoteRaw.prepare("SELECT rows_copied FROM turso_catalog_transfer_state WHERE operation_id=?").get("stage7-bootstrap-sime").rows_copied,2);
   }finally{db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
@@ -65,10 +64,10 @@ test("el bootstrap recorre News, fuentes, revisiones, checkpoints y estado ademÃ
     db.sourceRaw.prepare("INSERT INTO sync_state VALUES('SIME','now','now','now','OK')").run();
     db.sourceRaw.prepare("INSERT INTO fdci_import_checkpoint VALUES(1,2,1,'OK','now')").run();
     assert.equal(db.sourceRaw.prepare("SELECT COUNT(*) AS n FROM juntas_document_revisions r JOIN publications p ON p.id=r.publication_id WHERE p.kind='junta' AND p.removed_at IS NULL").get().n,1);
-    for(const entityType of ["news_item","news_source","junta_revision","junta_checkpoint","sync_state","fdci_checkpoint"]){
-      const result=await transferPublicCatalog({direction:"d1-to-turso",entityType,source:"",operationId:`stage7-copy-${entityType}`,sourceDb:db.source,targetDb:db.remote,pageSize:10,checkSourceBudget:allow,checkTargetBudget:allow});
-      assert.equal(result.status,"complete",entityType);assert.equal(result.rowsCopied,1,entityType);
-    }
+    const result=await runPublicCatalogBootstrap({direction:"d1-to-turso",operationId:"stage7-complete-bootstrap",sourceDb:db.source,targetDb:db.remote,
+      pageSize:10,maxPagesPerRun:100,checkSourceBudget:allow,checkTargetBudget:allow});
+    assert.equal(result.runStatus,"complete");
+    assert.equal(result.entities.find(item=>item.entityType==="publication"&&item.source==="Padrones y Comunicados")?.rowsCopied,1);
     for(const table of ["news_items","news_sources","juntas_document_revisions","juntas_import_checkpoint","sync_state","fdci_import_checkpoint_public"])
       assert.equal(db.remoteRaw.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n,1,table);
   }finally{db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}

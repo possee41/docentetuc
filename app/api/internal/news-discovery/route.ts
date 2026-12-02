@@ -70,7 +70,7 @@ export async function POST(request: Request) {
     const input = body as { mode: "status"; observedAt?: unknown; status?: unknown; sources?: unknown; pendingCandidates?: unknown };
     const observedAt = typeof input.observedAt === "string" && Number.isFinite(Date.parse(input.observedAt)) ? new Date(input.observedAt).toISOString() : null;
     if (!observedAt || !["success", "partial", "failed"].includes(String(input.status)) || !Array.isArray(input.sources) ||
-        !Number.isSafeInteger(input.pendingCandidates) || Number(input.pendingCandidates) < 0 || input.pendingCandidates > 10_000 || input.sources.length > 20)
+        !Number.isSafeInteger(input.pendingCandidates) || Number(input.pendingCandidates) < 0 || Number(input.pendingCandidates) > 10_000 || input.sources.length > 20)
       return Response.json({ error: "Estado de sincronización inválido." }, { status: 400, headers: { "Cache-Control": "no-store" } });
     const sources = [];
     for (const raw of input.sources) {

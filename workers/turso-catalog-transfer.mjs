@@ -12,6 +12,12 @@ const DEFINITIONS = {
 };
 const MAX_PAGE = 100, MAX_ROWS = 50_000, MAX_BYTES = 100_000_000;
 const TRANSFER_LEASE_MS = 10 * 60_000;
+export const PUBLIC_CATALOG_BOOTSTRAP_PLAN = Object.freeze([
+  ...["SIME", "Capacitación Docente", "CeNET / INET", "INFoD / AulaS-TIC", "Padrones y Comunicados"]
+    .map(source => ({entityType:"publication",source})),
+  ...["news_item","news_source","junta_revision","junta_checkpoint","sync_state","fdci_checkpoint"]
+    .map(entityType => ({entityType,source:""})),
+]);
 const checksum = async value => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))].map(byte => byte.toString(16).padStart(2,"0")).join("");
 const all = (db, sql, args=[]) => db.prepare(sql).bind(...args).all();
 const transferTable = (type, table) => type === "fdci_checkpoint" && table === "fdci_import_checkpoint" ? "fdci_import_checkpoint_public" : table;
@@ -113,4 +119,39 @@ export async function transferPublicCatalog(args){
     try{await lockDb.prepare("UPDATE turso_catalog_sync_lock SET owner='',lease_until=0 WHERE id=1 AND owner=?").bind(owner).run();}
     catch{/* Lease expiry is fail-closed; the operation remains resumable. */}
   }
+}
+
+/** Executes bounded pages automatically; repeating the operation resumes its durable cursor. */
+export async function runPublicCatalogTransfer({maxPagesPerRun=10,...args}){
+  if(!Number.isInteger(maxPagesPerRun)||maxPagesPerRun<1||maxPagesPerRun>100)throw new Error("CATALOG_TRANSFER_PAGE_RUN_LIMIT_INVALID");
+  let result,pagesProcessed=0;
+  while(pagesProcessed<maxPagesPerRun){
+    result=await transferPublicCatalog(args);
+    pagesProcessed++;
+    if(result.status==="complete")return{...result,pagesProcessed,runStatus:"complete"};
+  }
+  return{...result,pagesProcessed,runStatus:"yielded"};
+}
+
+/** Runs the complete public entity plan with one global page cap and durable per-entity resume state. */
+export async function runPublicCatalogBootstrap({maxPagesPerRun=10,plan=PUBLIC_CATALOG_BOOTSTRAP_PLAN,...args}){
+  if(!Array.isArray(plan)||!plan.length||plan.some(item=>!DEFINITIONS[item.entityType]||typeof item.source!=="string")||
+    !Number.isInteger(maxPagesPerRun)||maxPagesPerRun<1||maxPagesPerRun>100)throw new Error("CATALOG_BOOTSTRAP_PLAN_INVALID");
+  let pagesProcessed=0;const entities=[];
+  for(const item of plan){
+    const budget=await args.checkTargetBudget();if(!budget.ok)throw new Error("CATALOG_BOOTSTRAP_TARGET_BUDGET_BLOCKED");
+    const state=await args.targetDb.prepare("SELECT status,rows_copied,bytes_copied,rolling_hash,cursor FROM turso_catalog_transfer_state WHERE operation_id=? AND direction=? AND entity_type=? AND source=?")
+      .bind(args.operationId,args.direction||"d1-to-turso",item.entityType,item.source).first();
+    if(state?.status==="complete"){
+      entities.push({entityType:item.entityType,source:item.source,status:"complete",rowsCopied:Number(state.rows_copied),
+        bytesCopied:Number(state.bytes_copied),rollingHash:state.rolling_hash,cursor:state.cursor});
+      continue;
+    }
+    const remaining=maxPagesPerRun-pagesProcessed;
+    if(remaining<=0)return{runStatus:"yielded",pagesProcessed,entities,nextEntity:item};
+    const result=await runPublicCatalogTransfer({...args,...item,maxPagesPerRun:remaining});
+    pagesProcessed+=result.pagesProcessed;entities.push({...result,entityType:item.entityType,source:item.source});
+    if(result.runStatus!=="complete")return{runStatus:"yielded",pagesProcessed,entities,nextEntity:item};
+  }
+  return{runStatus:"complete",pagesProcessed,entities};
 }

@@ -45,5 +45,6 @@ test("el adaptador Turso admite SQL público y rechaza tablas privadas", async (
   assert.throws(() => db.prepare("SELECT 1"), /TABLE_FORBIDDEN/);
   await assert.rejects(db.batch([{ sql: "DELETE FROM accounts", args: [] }]), /TABLE_FORBIDDEN/);
   assert.equal(publicCatalogPayloadIsSafe({ id: "sime:1", metadata: "{}", title: "Vacante" }), true);
+  assert.equal(publicCatalogPayloadIsSafe({ id: "sime:1", metadata: JSON.stringify({ official: { facts: { designation: { value: "2026-12-02" } } } }) }), true);
   assert.equal(publicCatalogPayloadIsSafe({ id: "sime:2", metadata: JSON.stringify({ profile: { email: "x@example.test" } }) }), false);
 });

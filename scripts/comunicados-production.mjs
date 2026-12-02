@@ -33,7 +33,7 @@ export function comunicadosConfig(env, sha, { closing = false } = {}) {
   return { origin: COMUNICADOS_RECEIVER, owner, secret: env.JUNTAS_IMPORT_SECRET };
 }
 
-export async function runComunicadosProduction(env, sha, { fetcher = fetch, maintenance = runJuntasMaintenance, clock = () => Date.now(), closing = false, preflight = false, report = () => {} } = {}) {
+export async function runComunicadosProduction(env, sha, { fetcher = fetch, maintenance = runJuntasMaintenance, clock = () => Date.now(), closing = false, preflightOnly = false, report = () => {} } = {}) {
   const config = comunicadosConfig(env, sha, { closing });
   const maxRowsRead = Number(env.COMUNICADOS_MAX_D1_ROWS_READ || 100_000);
   if (!Number.isInteger(maxRowsRead) || maxRowsRead < 1000 || maxRowsRead > 500_000) throw Error('COMUNICADOS_BUDGET_INVALID');
@@ -94,7 +94,7 @@ export async function runComunicadosProduction(env, sha, { fetcher = fetch, main
     const id = await identity.json();
     if (id.id !== env.JUNTAS_DATABASE_ID || id.name !== env.JUNTAS_DATABASE_NAME) throw Error('COMUNICADOS_IDENTITY_MISMATCH');
     emit('identity_ack', { httpStatus: identity.status });
-    if (preflight) return { preflight: true, identity: { id: id.id, name: id.name } };
+    if (preflightOnly) return { preflight: true, identity: { id: id.id, name: id.name } };
     opened = true;
     const leaseRequestedAt = clock();
     const lease = await gate('open');
@@ -143,7 +143,7 @@ export async function runComunicadosProduction(env, sha, { fetcher = fetch, main
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    console.log(JSON.stringify(await runComunicadosProduction(process.env, sha, { closing: process.argv.includes('--close'), preflight: process.argv.includes('--preflight-only'),
+    console.log(JSON.stringify(await runComunicadosProduction(process.env, sha, { closing: process.argv.includes('--close'), preflightOnly: process.argv.includes('--preflight-only'),
       report: event => console.error(JSON.stringify(event)) })));
   } catch (error) {
     console.error(errorCode(error));
