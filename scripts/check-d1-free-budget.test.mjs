@@ -76,6 +76,8 @@ test("lectura de API usa límite de inicio del día UTC, autentica sin filtrar t
   assert.equal(request.body.variables.since, "2026-12-02T00:00:00.000Z");
   assert.equal(request.body.variables.until, new Date(now).toISOString());
   assert.equal(result.rowsRead, 10);
+  assert.doesNotMatch(d1AccountUsageQuery(), /orderBy:\[datetime_ASC\]/,
+    "D1 GraphQL analytics can't order by its unaggregated fifteen-minute dimension");
   await assert.rejects(readD1AccountUsage({ token: "", account: "acct", now, fetcher: async () => { throw Error("must not fetch"); } }), /CLOUDFLARE_API_TOKEN_REQUIRED/);
 });
 
