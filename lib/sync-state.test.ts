@@ -23,7 +23,7 @@ test("el estado de cada fuente conserva último éxito y parcialidad sin escribi
 
 test("/api/sync solo lee salud y no importa ningún recolector del Worker", () => {
   const route = readFileSync(new URL("../app/api/sync/route.ts", import.meta.url), "utf8");
-  assert.match(route, /readSyncHealth\(getD1\(\)\)/);
+  assert.match(route, /readSyncHealth\(getPublicReadDatabase\(getD1, env as PublicAppSettings\)\)/);
   assert.match(route, /external_importers_only/);
   assert.doesNotMatch(route, /runSync|collectSourcePages|SELECT .* FROM publications|INSERT INTO notifications/);
 });

@@ -2,10 +2,12 @@ import { env } from "cloudflare:workers";
 import { getD1 } from "@/db";
 import { AIProviderError, aiAnswerDisclosure, aiResponseCacheKey, aiSourceIssuesFor, buildAIContext, createAIProvider, detectIntent, publicAISources } from "@/lib/ai";
 import type { AIAgendaEntry, AIContextInput } from "@/lib/ai";
-import { authError, currentUser } from "@/lib/current-user";
+import { authError, authBackendUnavailable, currentUser } from "@/lib/current-user";
 import { hydrateProfile } from "@/lib/profile";
 import type { DesignationTracking, Publication } from "@/lib/types";
 import { APP_PUBLICATIONS_QUERY } from "@/lib/app-publications-query";
+import { getPublicReadDatabase } from "@/lib/turso-public-catalog";
+import type { PublicAppSettings } from "@/lib/public-app";
 import { alternativeOfficialSearch, citedEvidence, composeReasoningInput, mentionsTargetDate, needsCurrentEvidence, planPublicWebSearches, publicWebQuestion, relativeDateContext, shouldSearchWeb, verifyWebEvidence } from "@/lib/ai-web";
 import { dailySearchLimit, extractTavilySource, officialDomains, pauseGrounding, prepareWebCandidates, reserveWebSearch, searchWeb, selectExtractionCandidate } from "@/lib/web-search";
 import type { WebSearchProvider } from "@/lib/web-search";
@@ -39,15 +41,15 @@ export async function POST(request: Request) {
       return Response.json({ error: "DocenteTuc IA se encuentra temporalmente en configuración." }, { status: 503 });
     }
 
-    const db = getD1(), bucket = `${user.userId}:${Math.floor(Date.now() / 900000)}`, expiresAt = new Date(Date.now() + 900000).toISOString();
+    const db = getD1(), publicDb = getPublicReadDatabase(getD1, env as PublicAppSettings), bucket = `${user.userId}:${Math.floor(Date.now() / 900000)}`, expiresAt = new Date(Date.now() + 900000).toISOString();
     await db.prepare("INSERT INTO ai_rate_limits (user_bucket, request_count, expires_at) VALUES (?, 1, ?) ON CONFLICT(user_bucket) DO UPDATE SET request_count=request_count+1").bind(bucket, expiresAt).run();
     const usage = await db.prepare("SELECT request_count FROM ai_rate_limits WHERE user_bucket=?").bind(bucket).first<{ request_count: number }>();
     if ((usage?.request_count || 0) > 10) return Response.json({ error: "Alcanzaste el límite temporal de consultas. Probá nuevamente en unos minutos." }, { status: 429 });
 
     const useProfile = body.useProfile === true, context = validContext(body.context), intent = detectIntent(message);
-    const sourceHealthPromise = db.prepare("SELECT source, error, sync_status FROM sync_state").all<{ source: string; error?: string | null; sync_status?: string | null }>().catch(() => ({ results: [] as { source: string; error?: string | null; sync_status?: string | null }[] }));
+    const sourceHealthPromise = publicDb.prepare("SELECT source, sync_status FROM sync_state").all<{ source: string; sync_status?: string | null }>().catch(() => ({ results: [] as { source: string; sync_status?: string | null }[] }));
     const [publicationRows, profileRow, agendaRows, designationRows, manualAgendaRows, syncRows] = await Promise.all([
-      intent === "conversacion_general" ? Promise.resolve({ results: [] as Publication[] }) : db.prepare(APP_PUBLICATIONS_QUERY).all<Publication>(),
+      intent === "conversacion_general" ? Promise.resolve({ results: [] as Publication[] }) : publicDb.prepare(APP_PUBLICATIONS_QUERY).all<Publication>(),
       useProfile ? db.prepare("SELECT * FROM profiles WHERE user_id=?").bind(user.userId).first<Record<string, unknown>>() : Promise.resolve(null),
       intent === "agenda" ? db.prepare("SELECT publication_id, agenda_at FROM saved_publications WHERE user_id=? AND in_agenda=1").bind(user.userId).all<{ publication_id: string; agenda_at?: string | null }>() : Promise.resolve({ results: [] as { publication_id: string; agenda_at?: string | null }[] }),
       intent === "designaciones" ? db.prepare("SELECT * FROM designation_tracking WHERE user_id=? ORDER BY COALESCE(appointment_at, applied_at, updated_at) DESC LIMIT 100").bind(user.userId).all<DesignationTracking>() : Promise.resolve({ results: [] as DesignationTracking[] }),
@@ -56,7 +58,7 @@ export async function POST(request: Request) {
     ]);
     const publications = [...publicationRows.results];
     if (context?.id && !publications.some((item) => item.id === context.id)) {
-      const focused = await db.prepare("SELECT * FROM publications WHERE id=?").bind(context.id).first<Publication>();
+      const focused = await publicDb.prepare("SELECT * FROM publications WHERE id=?").bind(context.id).first<Publication>();
       if (focused) publications.unshift(focused);
     }
     const profile = profileRow ? hydrateProfile(profileRow) : undefined;
@@ -180,7 +182,7 @@ export async function POST(request: Request) {
     console.log("ai_request_completed", { provider: providerName, model, intent, sources: sources.length, contextType: context?.type || "none" });
     return Response.json({ answer, sources: publicAISources(sources), sourceIssues, disclosure: webUnavailable ? { ...disclosure, detail: `${disclosure.detail} No pude consultar fuentes externas en este momento.` } : disclosure, intent, cached: false });
   } catch (error) {
-    const status = error instanceof AIProviderError ? error.status : authError(error) ? 401 : error instanceof DOMException && error.name === "AbortError" ? 504 : 502;
+    const status = error instanceof AIProviderError ? error.status : authError(error) ? 401 : authBackendUnavailable(error) ? 503 : error instanceof DOMException && error.name === "AbortError" ? 504 : 502;
     console.error("ai_request_failed", { status, type: error instanceof Error ? error.name : "unknown" });
     if (status === 429) return Response.json({ error: "DocenteTuc IA alcanzó temporalmente el límite de consultas. Intentá nuevamente más tarde." }, { status });
     if (status === 401) return Response.json({ error: "Iniciá sesión para consultar." }, { status });

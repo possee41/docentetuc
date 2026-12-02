@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readPersonalPublications } from "./personal-publications-reader.ts";
+
+function db(handler: (sql: string, args: unknown[]) => unknown[]) {
+  return {
+    prepare(sql: string) {
+      let args: unknown[] = [];
+      return { bind(...values: unknown[]) { args = values; return { async all<T>() { return { results: handler(sql, args) as T[] }; } }; } };
+    },
+  };
+}
+
+test("Turso hidrata publicaciones solo por IDs privados y no envía relaciones personales", async () => {
+  const privateSql: string[] = [], publicSql: string[] = [];
+  const privateDb = db((sql) => { privateSql.push(sql); return [{ publication_id: "sime:1" }, { publication_id: "sime:1" }, { publication_id: "fdci:2" }]; });
+  const publicDb = db((sql, args) => { publicSql.push(sql); return args.map(id => ({ id, kind: "vacante" })); });
+  const result = await readPersonalPublications(privateDb, publicDb, { PUBLIC_APP_BACKEND: "turso" }, "user-private-1");
+
+  assert.equal(privateSql.length, 1);
+  assert.match(privateSql[0], /saved_publications/);
+  assert.doesNotMatch(privateSql[0], /profiles|email|account|sessions/i);
+  assert.equal(publicSql.length, 1);
+  assert.match(publicSql[0], /WHERE id IN \(\?,\?\)/);
+  assert.deepEqual(result.results.map(row => row.id), ["sime:1", "fdci:2"]);
+});
+
+test("modo D1 conserva la consulta relacional existente", async () => {
+  let query = "";
+  const privateDb = db(sql => { query = sql; return [{ id: "sime:1" }]; });
+  const result = await readPersonalPublications(privateDb, db(() => []), { PUBLIC_APP_BACKEND: "d1" }, "user-1");
+  assert.match(query, /UNION SELECT publication_id FROM training_reminders/);
+  assert.deepEqual(result.results, [{ id: "sime:1" }]);
+});

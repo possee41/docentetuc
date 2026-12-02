@@ -1,8 +1,11 @@
 import { getD1 } from "@/db";
+import { env } from "cloudflare:workers";
 import { authError, currentUser } from "@/lib/current-user";
 import { hydrateProfile } from "@/lib/profile";
 import { hasPersonalCriteria, personalizedCatalogPage, type PersonalKind } from "@/lib/personalized-catalog";
 import { parsePersonalFilters, passesPersonalFilters } from "@/lib/personalized-filters";
+import { getPublicReadDatabase } from "@/lib/turso-public-catalog";
+import type { PublicAppSettings } from "@/lib/public-app";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +24,8 @@ export async function GET(request: Request) {
     if (!row) return Response.json({ items: [], nextCursor: null, scanned: 0, profileRequired: true });
     const profile = hydrateProfile(row);
     if (!hasPersonalCriteria(profile, kind)) return Response.json({ items: [], nextCursor: null, scanned: 0, profileRequired: true });
-    const page = await personalizedCatalogPage(db, profile, kind as PersonalKind, cursor, new Date(), item => passesPersonalFilters(item, profile, kind, filters));
+    const publicDb = getPublicReadDatabase(getD1, env as PublicAppSettings);
+    const page = await personalizedCatalogPage(publicDb, profile, kind as PersonalKind, cursor, new Date(), item => passesPersonalFilters(item, profile, kind, filters));
     return Response.json({ items: page.items, nextCursor: page.nextCursor, scanned: page.scanned }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return Response.json({ error: authError(error) ? "Iniciá sesión para ver tus coincidencias." : "No pudimos consultar tus coincidencias." }, { status: authError(error) ? 401 : 503 });

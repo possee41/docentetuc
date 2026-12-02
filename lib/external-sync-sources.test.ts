@@ -21,6 +21,6 @@ test("el endpoint autenticado de estado no puede iniciar el barrido legacy", () 
   assert.equal(legacySyncPaused("true"), true);
   const route = readFileSync(new URL("../app/api/sync/route.ts", import.meta.url), "utf8");
   const post = route.split("export async function POST(request: Request)")[1];
-  assert.ok(post.indexOf("if (!scheduled) await currentUser(request)") < post.indexOf("readSyncHealth(getD1())"));
+  assert.ok(post.indexOf("if (!scheduled) await currentUser(request)") < post.indexOf("readSyncHealth(getPublicReadDatabase(getD1, env as PublicAppSettings))"));
   assert.doesNotMatch(route, /runSync\(|collectSimePublications|trainingPublications|boardPublications/);
 });

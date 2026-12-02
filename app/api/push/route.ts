@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { getD1 } from "@/db";
-import { authError, currentUser } from "@/lib/current-user";
+import { authError, authStatus, currentUser } from "@/lib/current-user";
 import { changedRows, mayAccessPushDevice } from "@/lib/installation-ownership";
 import { UPSERT_PUSH_SUBSCRIPTION_SQL, WebPushProvider, validSubscription } from "@/lib/push";
 
@@ -21,7 +21,7 @@ export async function GET(request: Request) {
     ]);
     return Response.json({ supported: Boolean(env.VAPID_PUBLIC_KEY), vapidPublicKey: env.VAPID_PUBLIC_KEY || "", subscribed: Boolean(subscription?.count), preferences: preferences || null });
   } catch (error) {
-    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo consultar el estado de las alertas." }, { status: authError(error) ? 401 : 500 });
+    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo consultar el estado de las alertas." }, { status: authStatus(error) });
   }
 }
 
@@ -64,6 +64,6 @@ export async function POST(request: Request) {
     return Response.json({ ok: true });
   } catch (error) {
     console.error("push_action_failed", error);
-    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo completar la acción de alertas." }, { status: authError(error) ? 401 : 500 });
+    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo completar la acción de alertas." }, { status: authStatus(error) });
   }
 }
