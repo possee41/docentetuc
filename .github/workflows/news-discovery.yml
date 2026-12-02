@@ -8,11 +8,20 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: daily-public-source-writes
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
+  quota:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/news-canary' && github.event_name == 'workflow_dispatch' && !inputs.dry_run && vars.NEWS_CANARY_TEST_ENABLED == 'true' && github.run_attempt == 1
+    uses: ./.github/workflows/cloudflare-quota-gate.yml
+    with:
+      source: news-canary
+      d1_run_rows_read: 10000
+      d1_run_rows_written: 1000
+      worker_run_requests: 1000
   discover:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/news-canary' && github.event_name == 'workflow_dispatch' && vars.NEWS_CANARY_TEST_ENABLED == 'true' && github.run_attempt == 1
+    needs: quota
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/news-canary' && github.event_name == 'workflow_dispatch' && vars.NEWS_CANARY_TEST_ENABLED == 'true' && github.run_attempt == 1 && (inputs.dry_run || needs.quota.result == 'success')
     runs-on: ubuntu-latest
     environment: canary-news-discovery
     timeout-minutes: 10
@@ -37,5 +46,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .quota-tools
+          persist-credentials: false
       - name: Collect feeds in Node and persist at most five candidates
-        run: node --experimental-strip-types scripts/news-via-receiver.mjs
+        env:
+          D1_RUNTIME_GUARD_ENABLED: 'true'
+          D1_RUNTIME_MAX_ROWS_READ: '10000'
+          D1_RUNTIME_MAX_ROWS_WRITTEN: '1000'
+          WORKER_RUNTIME_MAX_REQUESTS: '1000'
+          D1_RUNTIME_MAX_ROWS_PER_REQUEST: '5000'
+          D1_RUNTIME_MAX_WRITES_PER_REQUEST: '100'
+        run: node --import=./.quota-tools/scripts/cloudflare-quota-runtime-guard.mjs --experimental-strip-types scripts/news-via-receiver.mjs
