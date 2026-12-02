@@ -1,0 +1,77 @@
+import { pathToFileURL } from "node:url";
+
+const internalWorkerRequest = url => url.hostname.endsWith(".workers.dev") && url.pathname.startsWith("/api/internal/");
+const d1Path = pathname => /\/api\/internal\/(?:public-source-import|sime-import|fdci-import|juntas-checkpoint|news-discovery)(?:\/|$)/.test(pathname);
+const safeLimit = (value, name, max) => {
+  if (!/^\d+$/.test(String(value ?? ""))) throw Error(`${name}_REQUIRED`);
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > max) throw Error(`${name}_INVALID`);
+  return parsed;
+};
+
+function d1Metrics(url, requestBody, payload) {
+  const mode = requestBody?.mode;
+  if (url.pathname.includes("/news-discovery")) {
+    const candidates = requestBody?.articles;
+    if (!Array.isArray(candidates) || candidates.length !== 1) throw Error("D1_GUARD_NEWS_BATCH_INVALID");
+    // The News receiver accepts one candidate per call and has no D1 meta in
+    // its acknowledgement. Reserve a conservative indexed-lookup allowance.
+    return { rowsRead: 1_000, rowsWritten: 100 };
+  }
+  if (["start", "finish", "error"].includes(mode)) {
+    const count = Array.isArray(requestBody?.health) ? requestBody.health.length : 1;
+    return { rowsRead: 0, rowsWritten: count };
+  }
+  const read = payload?.rowsRead ?? payload?.result?.meta?.rows_read;
+  const written = payload?.rowsWritten ?? payload?.result?.meta?.rows_written ?? payload?.result?.meta?.changes;
+  if (url.pathname.includes("/juntas-checkpoint") && ["prior", "get"].includes(requestBody?.op) &&
+      payload?.ok === true && Object.hasOwn(payload, "result"))
+    return { rowsRead: payload.result === null ? 0 : 1, rowsWritten: 0 };
+  if (!Number.isSafeInteger(read) || read < 0 || !Number.isSafeInteger(written) || written < 0)
+    throw Error("D1_GUARD_METRICS_MISSING");
+  return { rowsRead: read, rowsWritten: written };
+}
+
+export function createQuotaGuardedFetch(fetcher, env = process.env) {
+  const maxRowsRead = safeLimit(env.D1_RUNTIME_MAX_ROWS_READ, "D1_RUNTIME_MAX_ROWS_READ", 500_000);
+  const maxRowsWritten = safeLimit(env.D1_RUNTIME_MAX_ROWS_WRITTEN, "D1_RUNTIME_MAX_ROWS_WRITTEN", 50_000);
+  const maxWorkerRequests = safeLimit(env.WORKER_RUNTIME_MAX_REQUESTS, "WORKER_RUNTIME_MAX_REQUESTS", 10_000);
+  const maxRowsPerRequest = safeLimit(env.D1_RUNTIME_MAX_ROWS_PER_REQUEST || "5000", "D1_RUNTIME_MAX_ROWS_PER_REQUEST", 5000);
+  const maxWritesPerRequest = safeLimit(env.D1_RUNTIME_MAX_WRITES_PER_REQUEST || "100", "D1_RUNTIME_MAX_WRITES_PER_REQUEST", 100);
+  const counters = { workerRequests: 0, rowsRead: 0, rowsWritten: 0 };
+  const guardedFetch = async (input, init = {}) => {
+    let url;
+    try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); }
+    catch { return fetcher(input, init); }
+    if (!internalWorkerRequest(url)) return fetcher(input, init);
+    if (counters.workerRequests >= maxWorkerRequests) throw Error("WORKER_RUNTIME_BUDGET_EXCEEDED");
+    const trackD1 = d1Path(url.pathname);
+    if (trackD1 && (counters.rowsRead + maxRowsPerRequest > maxRowsRead ||
+      counters.rowsWritten + maxWritesPerRequest > maxRowsWritten)) throw Error("D1_RUNTIME_BUDGET_EXHAUSTED");
+    counters.workerRequests++;
+    const response = await fetcher(input, init);
+    if (!trackD1 || !response.ok) return response;
+    let payload;
+    try { payload = await response.clone().json(); }
+    catch { throw Error("D1_GUARD_ACK_INVALID"); }
+    let requestBody = {};
+    try { requestBody = JSON.parse(init.body || "{}"); } catch { throw Error("D1_GUARD_REQUEST_INVALID"); }
+    const metrics = d1Metrics(url, requestBody, payload);
+    if (metrics.rowsRead > maxRowsPerRequest || metrics.rowsWritten > maxWritesPerRequest)
+      throw Error("D1_GUARD_SINGLE_REQUEST_LIMIT_EXCEEDED");
+    if (counters.rowsRead + metrics.rowsRead > maxRowsRead || counters.rowsWritten + metrics.rowsWritten > maxRowsWritten)
+      throw Error("D1_RUNTIME_BUDGET_EXCEEDED");
+    counters.rowsRead += metrics.rowsRead;
+    counters.rowsWritten += metrics.rowsWritten;
+    return response;
+  };
+  return { fetch: guardedFetch, metrics: () => ({ ...counters }) };
+}
+
+if (process.env.D1_RUNTIME_GUARD_ENABLED === "true") {
+  const guard = createQuotaGuardedFetch(globalThis.fetch.bind(globalThis));
+  globalThis.fetch = guard.fetch;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  throw Error("QUOTA_GUARD_IS_A_NODE_PRELOAD");
