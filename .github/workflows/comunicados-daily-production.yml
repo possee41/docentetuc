@@ -62,9 +62,15 @@ jobs:
           node-version: '24'
       - name: Verify approved immutable revision
         run: test "$(git rev-parse HEAD)" = "$COMUNICADOS_APPROVED_SHA"
-      - name: Preflight identity and seven checkpoints
+      - name: Check shared D1 Free budget before import
+        if: ${{ !inputs.preflight_only }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/check-d1-free-budget.mjs
+      - name: Preflight identity (no writes)
         run: node --experimental-strip-types scripts/comunicados-production.mjs --preflight-only
       - name: One incremental Comunicados check after successful preflight
+        if: ${{ !inputs.preflight_only }}
         run: node --experimental-strip-types scripts/comunicados-production.mjs
       - name: Close the Juntas grant after failure or cancellation
         if: always()
