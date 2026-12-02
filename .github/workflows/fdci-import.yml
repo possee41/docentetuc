@@ -17,11 +17,20 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: fdci-import
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
+  quota:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/fdci-gateway-workflow-1-2'
+    uses: ./.github/workflows/cloudflare-quota-gate.yml
+    with:
+      source: fdci
+      d1_run_rows_read: 20000
+      d1_run_rows_written: 2000
+      worker_run_requests: 1000
   import:
-    if: github.repository == 'possee41/docentetuc'
+    needs: quota
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/fdci-gateway-workflow-1-2'
     runs-on: ubuntu-latest
     environment: fdci-import
     timeout-minutes: 10
@@ -39,6 +48,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .quota-tools
+          persist-credentials: false
       - name: Verify production ancestry
         env:
           IMPORT_REF: ${{ vars.FDCI_IMPORT_REF }}
@@ -57,4 +71,10 @@ jobs:
           FDCI_COURSE_TOKEN: ${{ inputs.course_token }}
           FDCI_COURSE_SLUG: ${{ inputs.course_slug }}
           FDCI_COMMISSION_ID: ${{ inputs.commission_id }}
-        run: node --experimental-strip-types scripts/import-fdci.mjs
+          D1_RUNTIME_GUARD_ENABLED: 'true'
+          D1_RUNTIME_MAX_ROWS_READ: '20000'
+          D1_RUNTIME_MAX_ROWS_WRITTEN: '2000'
+          WORKER_RUNTIME_MAX_REQUESTS: '1000'
+          D1_RUNTIME_MAX_ROWS_PER_REQUEST: '5000'
+          D1_RUNTIME_MAX_WRITES_PER_REQUEST: '100'
+        run: node --import=./.quota-tools/scripts/cloudflare-quota-runtime-guard.mjs --experimental-strip-types scripts/import-fdci.mjs
