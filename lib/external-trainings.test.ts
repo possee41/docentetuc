@@ -12,6 +12,7 @@ test("CeNET reconoce y recupera el HTML de fixture guardado", async () => {
   assert.equal(course.metadata.registrationClosesAt, "2026-10-12T23:59:59-03:00");
   assert.equal(course.metadata.courseStartsAt, "2026-11-02T00:00:00-03:00");
   assert.equal(course.metadata.courseEndsAt, "2026-12-09T23:59:59-03:00");
+  assert.equal(course.endsAt, "2026-12-09T23:59:59-03:00", "el fin del cursado no se confunde con el cierre de inscripción");
   assert.equal(course.metadata.dateStatus, "tentative");
   assert.equal(course.metadata.cohort, 6);
   assert.equal(course.metadata.category, "Innovación y entornos digitales");
@@ -78,7 +79,7 @@ test("INFoD descubre cursos y webinarios desde el menú oficial, sin whitelist d
   ]);
 });
 
-test("INFoD extrae cursos individuales de la convocatoria real, su ventana común y sus datos", () => {
+test("INFoD extrae cursos individuales de la convocatoria real sin inferir fin desde la duración", () => {
   // Fragmento estructural de la página oficial 2026: red.infd.edu.ar/cursos-plan-nacional-de-alfabetizacion/
   const page = '<h1>Plan Nacional de Alfabetización 2026</h1><p>Fecha de inscripción: 14 de agosto al 26 de agosto</p><p>Es un único formulario de inscripción para todos los cursos.</p><p class="has-large-font-size"><strong>Listado de cursos</strong></p>'
     + '<p style="font-size:30px"><strong>La importancia de narraciones y cuentos para la alfabetización temprana</strong></p><p>Destinatarios: Docentes de nivel inicial.</p><p>INICIO: 14/09<br>Duración: 4 clases (4 semanas)<br>Se certifican 40 horas</p>'
@@ -95,8 +96,18 @@ test("INFoD extrae cursos individuales de la convocatoria real, su ventana comú
   assert.equal(open[0].metadata.registrationOpensAt, "2026-08-14T00:00:00-03:00");
   assert.equal(open[0].metadata.registrationUrl, "https://postitulos.conectarigualdad.edu.ar/inscripcion");
   assert.equal(open[1].metadata.courseStartsAt, "2026-09-14T00:00:00-03:00");
-  assert.equal(parseInfdTrainings(page, url, catalog, new Date("2026-10-01T12:00:00-03:00"))[0].status, "en curso");
-  assert.equal(parseInfdTrainings(page, url, catalog, new Date("2026-11-01T12:00:00-03:00"))[0].status, "finalizada");
+  assert.equal(parseInfdTrainings(page, url, catalog, new Date("2026-10-01T12:00:00-03:00"))[0].status, "inscripción cerrada");
+  const past = parseInfdTrainings(page, url, catalog, new Date("2026-11-01T12:00:00-03:00"))[0];
+  assert.equal(past.status, "inscripción cerrada");
+  assert.equal(past.metadata.courseEndsAt, undefined);
+  assert.equal(past.endsAt, null, "duración estimada no genera una fecha final oficial");
+});
+
+test("INFoD solo declara una capacitación finalizada cuando la página lo informa expresamente", () => {
+  const catalog = parseInfdCatalog('<a href="https://red.infd.edu.ar/curso-docente/">Curso</a>');
+  const [course] = parseInfdTrainings('<p style="font-size:30px"><strong>Curso terminado</strong></p><p>El curso fue finalizado.</p>', catalog.pages[0], catalog);
+  assert.equal(course.status, "finalizada");
+  assert.equal(course.metadata.courseEndsAt, undefined, "no se inventa una fecha de fin");
 });
 
 test("INFoD conserva el cierre individual distinto de la ventana general", () => {

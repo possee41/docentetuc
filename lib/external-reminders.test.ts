@@ -81,7 +81,9 @@ test("un recordatorio antiguo espera confirmación y no avisa tras el cierre", a
   assert.equal((await materializeExternalReminderBatch(db, { now })).inserted, 0);
   sqlite.prepare("UPDATE publications SET metadata=? WHERE id='p1'").run(JSON.stringify({ dateStatus: "confirmed", registrationHasTime: true, registrationOpensAt: "2026-10-23T12:00:00Z", registrationClosesAt: "2026-10-24T12:00:00Z", availablePreCapacity: 0 }));
   assert.equal((await materializeExternalReminderBatch(db, { now })).inserted, 0);
-  sqlite.prepare("UPDATE publications SET metadata=? WHERE id='p1'").run(JSON.stringify({ dateStatus: "confirmed", registrationHasTime: true, registrationOpensAt: "2026-10-23T12:00:00Z", registrationClosesAt: "2026-10-24T12:00:00Z" }));
+  sqlite.prepare("UPDATE publications SET metadata=? WHERE id='p1'").run(JSON.stringify({ dateStatus: "confirmed", registrationHasTime: true, registrationOpensAt: "2026-10-23T12:00:00Z", registrationClosesAt: "2026-10-24T12:00:00Z", courseEndsAt: "2026-10-21T23:59:59Z" }));
+  assert.equal((await materializeExternalReminderBatch(db, { now })).inserted, 0);
+  sqlite.prepare("UPDATE publications SET metadata=? WHERE id='p1'").run(JSON.stringify({ dateStatus: "confirmed", registrationHasTime: true, registrationOpensAt: "2026-10-23T12:00:00Z", registrationClosesAt: "2026-10-24T12:00:00Z", courseEndsAt: "2026-10-30T23:59:59Z" }));
   assert.equal((await materializeExternalReminderBatch(db, { now })).inserted, 1);
   sqlite.close();
 });

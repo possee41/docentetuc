@@ -1,5 +1,6 @@
 import { officialMetadata, readMetadata, type CollectedPublication } from "./official-publication.ts";
 import { publicationLifecycle } from "./publication-lifecycle.ts";
+import { trainingCourseFinished } from "./training.ts";
 import { hashSourceSnapshot } from "./sync-diff.ts";
 import type { PublicTraining } from "./external-trainings.ts";
 
@@ -29,9 +30,9 @@ export async function prepareTrainingImport(item: PublicTraining, source: "CeNET
     startsAt: item.startsAt, endsAt: item.endsAt, metadata: m });
   return { id: item.id, source, externalId: item.externalId, kind: "capacitacion", category: m.category || source,
     title: item.title, summary: item.summary, level: item.level, area: item.area, junta: "", location: "Online",
-    shift: "", character: item.modality, startsAt: item.startsAt, endsAt: item.endsAt, status: item.status,
+    shift: "", character: item.modality, startsAt: item.startsAt, endsAt: m.courseEndsAt || null, status: item.status,
     officialUrl: item.officialUrl, metadata: JSON.stringify(m), contentHash, sourceUpdatedAt: null,
-    sourcePublishedAt: null, registrationOpenAt, registrationCloseAt, expiresAt: registrationCloseAt,
-    normalizedStatus: publicationLifecycle({ sourceStatus: item.status, sourceStatusIsExplicit: true,
-      registrationOpenAt, registrationCloseAt, dateStatus: m.dateStatus, now }) };
+    sourcePublishedAt: null, registrationOpenAt, registrationCloseAt, expiresAt: m.courseEndsAt || null,
+    normalizedStatus: trainingCourseFinished(m, now) ? "EXPIRED" : publicationLifecycle({ sourceStatus: item.status, sourceStatusIsExplicit: true,
+      registrationOpenAt, registrationCloseAt, expiresAt: m.courseEndsAt || null, dateStatus: m.dateStatus, now }) };
 }

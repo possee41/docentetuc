@@ -37,6 +37,25 @@ export type TrainingMetadata = {
   organization?: string;
 };
 
+export function trainingCourseFinished(metadata: TrainingMetadata | null | undefined, now = new Date()) {
+  if (!metadata?.courseEndsAt || !["confirmed", "course_confirmed"].includes(metadata.dateStatus || "")) return false;
+  const end = Date.parse(metadata.courseEndsAt);
+  return Number.isFinite(end) && end < now.getTime();
+}
+
+export function removeRedundantCourseFallbacks<T extends { kind: string; source: string; metadata?: string | null }>(items: T[]) {
+  const commissionKeys = new Set(items.flatMap((item) => {
+    if (item.kind !== "capacitacion") return [];
+    const metadata = parseTrainingMetadata(item.metadata);
+    return metadata?.entity === "commission" ? [`${item.source}\0${metadata.trainingId}`] : [];
+  }));
+  return items.filter((item) => {
+    if (item.kind !== "capacitacion") return true;
+    const metadata = parseTrainingMetadata(item.metadata);
+    return !(metadata?.entity === "course" && commissionKeys.has(`${item.source}\0${metadata.trainingId}`));
+  });
+}
+
 export type OfficialCourse = Record<string, unknown> & { capacitacion_id?: number | string };
 export type OfficialCommission = Record<string, unknown> & { id?: number | string; capacitacion_id?: number | string };
 
@@ -77,6 +96,7 @@ export const summaryText = (value: unknown) => {
 };
 
 export function enrollmentState(metadata: TrainingMetadata | null, sourceStatus = "", normalizedStatus = "", now = new Date()): EnrollmentState {
+  if (trainingCourseFinished(metadata, now)) return "CERRADA";
   if (["CLOSED", "EXPIRED", "REMOVED_FROM_SOURCE"].includes(normalizedStatus)) return "CERRADA";
   if (/cerrad|finaliz|vencid|desaparecid/i.test(sourceStatus)) return "CERRADA";
   if (!metadata || ["general_window", "unknown"].includes(metadata.dateStatus || "unknown")) return "SIN_FECHA_CONFIRMADA";
@@ -102,6 +122,7 @@ export function enrollmentState(metadata: TrainingMetadata | null, sourceStatus 
 }
 
 export function canScheduleTrainingReminder(metadata: TrainingMetadata | null, sourceStatus = "", normalizedStatus = "", now = new Date()) {
+  if (trainingCourseFinished(metadata, now)) return false;
   if (metadata?.dateStatus !== "confirmed" || metadata.registrationHasTime !== true || !metadata.registrationOpensAt) return false;
   const opens = Date.parse(metadata.registrationOpensAt);
   return Number.isFinite(opens) && opens > now.getTime() &&
@@ -115,6 +136,7 @@ export function trainingStatus(commission: OfficialCommission | undefined, now =
   const closes = localDateTime(commission.fecha_cierre_preinscripcion, true);
   const starts = localDateTime(commission.fecha_inicio);
   const finishes = localDateTime(commission.fecha_fin, true);
+  if (finishes && time > Date.parse(finishes)) return "finalizada";
   const closed = Boolean(Number(commission.comision_cerrada));
   if (closed) return "inscripción cerrada";
   if (opens && commission.isActivePre != null && !Boolean(Number(commission.isActivePre))) return "inscripción cerrada";
@@ -180,7 +202,7 @@ function opportunity(course: OfficialCourse, commission?: OfficialCommission, no
     summary: (description || content).slice(0, 2000),
     level: text(course.niveles), area: text(course.areas || course.eje_prioritario),
     location: text(commission?.lugar), modality: text(course.modalidad || commission?.modalidad),
-    startsAt: courseStartsAt || null, endsAt: registrationClosesAt || null,
+    startsAt: courseStartsAt || null, endsAt: courseEndsAt || null,
     status: trainingStatus(commission, now), officialUrl,
     sourceUpdatedAt: text(commission?.updated_at) || null,
     metadata: {
@@ -233,6 +255,8 @@ export const CONFIRMED_TRAINING_REMINDER_SQL = `EXISTS (SELECT 1 FROM publicatio
     AND json_extract(p.metadata,'$.registrationHasTime')=1
     AND json_extract(p.metadata,'$.registrationOpensAt')=training_reminders.opens_at
     AND COALESCE(json_extract(p.metadata,'$.availablePreCapacity'),1)>0
+    AND (json_extract(p.metadata,'$.courseEndsAt') IS NULL OR
+      datetime(json_extract(p.metadata,'$.courseEndsAt'))>=datetime(?))
     AND (json_extract(p.metadata,'$.registrationClosesAt') IS NULL OR
       datetime(json_extract(p.metadata,'$.registrationClosesAt'))>=datetime(?))
   ELSE 0 END)`;

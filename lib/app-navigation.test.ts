@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { appViews, filterForNavigation, sectionUrl, shouldRevalidateAccount, viewFromSection } from "./app-navigation.ts";
 
 test("Capacitaciones conserva el filtro elegido sin cambiar otras secciones", () => {
-  for (const selected of ["todas", "para-mi", "abiertas", "proximamente"]) {
+  for (const selected of ["todas", "para-mi", "abiertas", "proximamente", "finalizadas"]) {
     assert.equal(filterForNavigation("capacitaciones", selected), selected);
   }
   assert.equal(filterForNavigation("vacantes", "para-mi"), "todas");
@@ -15,6 +15,7 @@ test("Capacitaciones conserva el filtro elegido sin cambiar otras secciones", ()
   assert.match(source, /setFilter\(filterForNavigation\(target, trainingFilterRef\.current\)\)/u);
   assert.match(source, /const clearDesignationFilters = \(\) => \{[^}]*setFilter\("todas"\)/u);
   assert.match(source, /kind === "vacantes" \? \[\["todas", "Todas"\], \["para-mi", "⭐ Para mí"\], \["finalizadas", "Finalizadas"\]\]/u);
+  assert.match(source, /kind === "capacitaciones" \? \[\["todas", "Todas"\][^\n]*\["finalizadas", "Finalizadas"\]/u);
 });
 
 test("cada sección tiene una URL directa que se puede reconstruir tras F5", () => {
