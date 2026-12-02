@@ -16,6 +16,13 @@ its receiver accepts one candidate per call and the source runner is capped at
 five candidates, for which the guard reserves a conservative per-candidate
 allowance.
 
+For direct D1 REST workflows, the guard also rejects broad read statements
+before sending them unless they use a bounded key selector or one of the small,
+fixed control tables. In particular, notification queries that filter only on
+status/date and scan a queue remain blocked until they are rewritten around a
+bounded indexed cursor. The per-request metric check is an additional stop
+condition; it does not replace this pre-request query-shape check.
+
 ## Before a recovery
 
 1. Run the manual, read-only **Cloudflare account analytics read** workflow on
