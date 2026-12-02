@@ -11,6 +11,7 @@ const DEFINITIONS = {
   fdci_checkpoint: { table: "fdci_import_checkpoint", tursoTable: "fdci_import_checkpoint_public", key: "id", columns: `id revision cycle last_cycle_status last_completed_at`.split(" "), filter: "last_cycle_status IN ('OK','PARTIAL')" },
 };
 const MAX_PAGE = 100, MAX_ROWS = 50_000, MAX_BYTES = 100_000_000;
+export const NEWS_CANARY_LIMITS = Object.freeze({ rowsPerRun: 100, rowsTotal: 500, bytesTotal: 10 * 1024 * 1024 });
 const TRANSFER_LEASE_MS = 10 * 60_000;
 export const PUBLIC_CATALOG_BOOTSTRAP_PLAN = Object.freeze([
   ...["SIME", "Capacitación Docente", "CeNET / INET", "INFoD / AulaS-TIC", "Padrones y Comunicados"]
@@ -58,6 +59,62 @@ async function reconcileD1PublicationsFromTurso({sourceDb,targetDb,source,pageSi
   return {tursoIds:ids.size,d1IdsRead:read,tombstoned};
 }
 
+/** Reconciles published News on D1 after an inverse transfer, preserving editorial identities and history. */
+async function reconcilePublicNewsFromTursoUnlocked({sourceDb,targetDb,operationId,pageSize=100,maxRows=NEWS_CANARY_LIMITS.rowsTotal,
+  maxBytes=NEWS_CANARY_LIMITS.bytesTotal,checkSourceBudget,checkTargetBudget,now=()=>new Date().toISOString()}) {
+  if(typeof checkSourceBudget!=="function"||typeof checkTargetBudget!=="function")throw new Error("CATALOG_TRANSFER_PROVIDER_GUARDS_REQUIRED");
+  if(!/^[A-Za-z0-9:_-]{6,100}$/.test(operationId||"")||!Number.isInteger(pageSize)||pageSize<1||pageSize>100||
+    !Number.isSafeInteger(maxRows)||maxRows<1||maxRows>NEWS_CANARY_LIMITS.rowsTotal||!Number.isSafeInteger(maxBytes)||maxBytes<1||maxBytes>NEWS_CANARY_LIMITS.bytesTotal)
+    throw new Error("NEWS_RECONCILE_ARGUMENTS_INVALID");
+  if(!(await checkSourceBudget()).ok||!(await checkTargetBudget()).ok)throw new Error("NEWS_RECONCILE_INITIAL_BUDGET_BLOCKED");
+  const stateArgs=[operationId,"turso-to-d1","news_reconcile",""];
+  let state=await targetDb.prepare("SELECT * FROM turso_catalog_transfer_state WHERE operation_id=? AND direction=? AND entity_type=? AND source=?").bind(...stateArgs).first();
+  if(!state){state={cursor:"",rows_copied:0,bytes_copied:0,rolling_hash:"0".repeat(64),status:"running"};await saveProgress(targetDb,[...stateArgs,"",0,0,state.rolling_hash,"running",now()]);}
+  if(state.status==="complete")return{status:"complete",rowsScanned:Number(state.rows_copied),archived:0,cursor:state.cursor};
+  if(state.status!=="running")throw new Error("NEWS_RECONCILE_STATE_INVALID");
+  if(!(await checkSourceBudget()).ok)throw new Error("NEWS_RECONCILE_SOURCE_BUDGET_BLOCKED");
+  const sourceRows=await all(sourceDb,"SELECT id FROM news_items WHERE status='published' AND published_at IS NOT NULL ORDER BY id LIMIT ?",[maxRows+1]);
+  if(sourceRows.results.length>maxRows)throw new Error("NEWS_RECONCILE_TURSO_ROW_LIMIT");
+  const sourceIds=new Set(sourceRows.results.map(row=>String(row.id)));
+  if(!(await checkTargetBudget()).ok)throw new Error("NEWS_RECONCILE_D1_BUDGET_BLOCKED");
+  const page=await all(targetDb,"SELECT id FROM news_items WHERE status='published' AND published_at IS NOT NULL AND id>? ORDER BY id LIMIT ?",[String(state.cursor),pageSize]);
+  const ids=page.results.map(row=>String(row.id)),bytes=new TextEncoder().encode(JSON.stringify(ids)).byteLength;
+  const rowsScanned=Number(state.rows_copied)+ids.length,bytesScanned=Number(state.bytes_copied)+bytes;
+  if(rowsScanned>maxRows||bytesScanned>maxBytes)throw new Error("NEWS_RECONCILE_LIMIT_REACHED");
+  const stale=ids.filter(id=>!sourceIds.has(id)),stamp=now();
+  const statements=[];
+  for(const id of stale){
+    statements.push(targetDb.prepare(`INSERT OR IGNORE INTO news_events(id,news_item_id,actor_user_id,actor_kind,action,previous_status,next_status,details,created_at)
+      SELECT ?,id,NULL,'system','archive','published','archived',?,? FROM news_items WHERE id=? AND status='published' AND published_at IS NOT NULL`)
+      .bind(`turso-rollback:${operationId}:${id}`,JSON.stringify({operationId,source:"turso-reconcile"}),stamp,id));
+    statements.push(targetDb.prepare("UPDATE news_items SET status='archived',updated_at=? WHERE id=? AND status='published' AND published_at IS NOT NULL").bind(stamp,id));
+  }
+  if(!(await checkTargetBudget()).ok)throw new Error("NEWS_RECONCILE_D1_BUDGET_BLOCKED");
+  const cursor=ids.length?ids.at(-1):String(state.cursor),done=ids.length<pageSize;
+  const rollingHash=await checksum(`${state.rolling_hash}${JSON.stringify(ids)}`);
+  statements.push(targetDb.prepare(`INSERT INTO turso_catalog_transfer_state(operation_id,direction,entity_type,source,cursor,rows_copied,bytes_copied,rolling_hash,status,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(operation_id,direction,entity_type,source) DO UPDATE SET cursor=excluded.cursor,rows_copied=excluded.rows_copied,
+    bytes_copied=excluded.bytes_copied,rolling_hash=excluded.rolling_hash,status=excluded.status,updated_at=excluded.updated_at`)
+    .bind(...stateArgs,cursor,rowsScanned,bytesScanned,rollingHash,done?"complete":"running",stamp));
+  await targetDb.batch(statements);
+  return{status:done?"complete":"running",rowsScanned,archived:stale.length,cursor,bytesScanned,rollingHash};
+}
+
+/** The inverse News reconciliation shares the same lease as outbox and import writers. */
+export async function reconcilePublicNewsFromTurso(args) {
+  const {sourceDb,operationId}=args;
+  if(!sourceDb?.prepare||!sourceDb?.batch)throw new Error("CATALOG_TRANSFER_TURSO_LOCK_REQUIRED");
+  const stamp=Date.now(),owner=`news-reconcile:${operationId}:${crypto.randomUUID()}`;
+  const acquired=await sourceDb.prepare("UPDATE turso_catalog_sync_lock SET owner=?,lease_until=? WHERE id=1 AND lease_until<? RETURNING owner")
+    .bind(owner,stamp+TRANSFER_LEASE_MS,stamp).all();
+  if(acquired.results.length!==1)throw new Error("CATALOG_TRANSFER_TURSO_BUSY");
+  try { return await reconcilePublicNewsFromTursoUnlocked(args); }
+  finally {
+    try { await sourceDb.prepare("UPDATE turso_catalog_sync_lock SET owner='',lease_until=0 WHERE id=1 AND owner=?").bind(owner).run(); }
+    catch { /* Lease expiry is fail-closed; the reconciliation remains resumable. */ }
+  }
+}
+
 async function transferPublicCatalogPage({direction,entityType,source="",operationId,sourceDb,targetDb,pageSize=50,maxRows=MAX_ROWS,
   maxBytes=MAX_BYTES,checkSourceBudget,checkTargetBudget,now=()=>new Date().toISOString()}){
   if(typeof checkSourceBudget!=="function"||typeof checkTargetBudget!=="function")throw new Error("CATALOG_TRANSFER_PROVIDER_GUARDS_REQUIRED");
@@ -70,6 +127,14 @@ async function transferPublicCatalogPage({direction,entityType,source="",operati
   const targetTable=direction==="d1-to-turso"?transferTable(entityType,definition.tursoTable||definition.table):definition.table;
   const sourceTable=direction==="turso-to-d1"?transferTable(entityType,definition.tursoTable||definition.table):definition.table;
   const stateArgs=[operationId,direction,entityType,source];
+  const isNewsCanary = entityType === "news_item" || entityType === "news_source";
+  if (isNewsCanary && pageSize > NEWS_CANARY_LIMITS.rowsPerRun) throw new Error("NEWS_CANARY_RUN_ROW_LIMIT");
+  if (isNewsCanary) { maxRows = Math.min(maxRows, NEWS_CANARY_LIMITS.rowsTotal); maxBytes = Math.min(maxBytes, NEWS_CANARY_LIMITS.bytesTotal); }
+  const aggregateStates = isNewsCanary ? await all(targetDb,
+    "SELECT rows_copied,bytes_copied FROM turso_catalog_transfer_state WHERE operation_id=? AND direction=? AND entity_type IN ('news_item','news_source')",
+    [operationId,direction]) : { results: [] };
+  const aggregateRowsBefore = aggregateStates.results.reduce((sum,row)=>sum+Number(row.rows_copied||0),0);
+  const aggregateBytesBefore = aggregateStates.results.reduce((sum,row)=>sum+Number(row.bytes_copied||0),0);
   let state=await targetDb.prepare("SELECT * FROM turso_catalog_transfer_state WHERE operation_id=? AND direction=? AND entity_type=? AND source=?").bind(...stateArgs).first();
   if(!state){state={cursor:"",rows_copied:0,bytes_copied:0,rolling_hash:"0".repeat(64),status:"running"};await saveProgress(targetDb,[...stateArgs,"",0,0,state.rolling_hash,"running",now()]);}
   if(state.status==="complete")return{status:"complete",rowsCopied:Number(state.rows_copied),bytesCopied:Number(state.bytes_copied),rollingHash:state.rolling_hash,cursor:state.cursor};
@@ -83,6 +148,8 @@ async function transferPublicCatalogPage({direction,entityType,source="",operati
   if(new Set(rows.map(row=>String(row[definition.key]))).size!==rows.length||rows.some(row=>!row[definition.key]||!publicCatalogPayloadIsSafe(row)))throw new Error("CATALOG_TRANSFER_ROW_REJECTED");
   const pageBytes=new TextEncoder().encode(JSON.stringify(rows)).byteLength, totalRows=Number(state.rows_copied)+rows.length,totalBytes=Number(state.bytes_copied)+pageBytes;
   if(totalRows>maxRows||totalBytes>maxBytes)throw new Error("CATALOG_TRANSFER_LIMIT_REACHED");
+  if (isNewsCanary && (aggregateRowsBefore + rows.length > NEWS_CANARY_LIMITS.rowsTotal ||
+      aggregateBytesBefore + pageBytes > NEWS_CANARY_LIMITS.bytesTotal)) throw new Error("NEWS_CANARY_OPERATION_LIMIT_REACHED");
   if(!(await checkTargetBudget()).ok)throw new Error("CATALOG_TRANSFER_TARGET_BUDGET_BLOCKED");
   const rollingHash=await checksum(`${state.rolling_hash}${JSON.stringify(rows)}`),cursor=rows.length?String(rows.at(-1)[definition.key]):String(state.cursor),done=rows.length<pageSize;
   const reconcile=done&&direction==="turso-to-d1"&&entityType==="publication",status=reconcile?"reconciling":done?"complete":"running";
@@ -122,8 +189,9 @@ export async function transferPublicCatalog(args){
 }
 
 /** Executes bounded pages automatically; repeating the operation resumes its durable cursor. */
-export async function runPublicCatalogTransfer({maxPagesPerRun=10,...args}){
+export async function runPublicCatalogTransfer({maxPagesPerRun=10,newsCanary=false,...args}){
   if(!Number.isInteger(maxPagesPerRun)||maxPagesPerRun<1||maxPagesPerRun>100)throw new Error("CATALOG_TRANSFER_PAGE_RUN_LIMIT_INVALID");
+  if(newsCanary&&(!["news_item","news_source"].includes(args.entityType)||maxPagesPerRun!==1))throw new Error("NEWS_CANARY_ONE_PAGE_PER_RUN_REQUIRED");
   let result,pagesProcessed=0;
   while(pagesProcessed<maxPagesPerRun){
     result=await transferPublicCatalog(args);

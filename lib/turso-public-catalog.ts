@@ -36,8 +36,10 @@ type BoundStatement = {
 };
 
 /** Read-only D1-shaped adapter so public SQL, filters and cursors stay identical. */
-export function getPublicReadDatabase(getD1: () => D1Database, settings: PublicAppSettings = {}): D1Database {
-  if (settings.PUBLIC_APP_BACKEND !== "turso") return getD1();
+export function getPublicReadDatabase(getD1: () => D1Database, settings: PublicAppSettings = {}, catalog?: "news"): D1Database {
+  const backend = catalog === "news" && settings.PUBLIC_NEWS_BACKEND !== undefined
+    ? settings.PUBLIC_NEWS_BACKEND : settings.PUBLIC_APP_BACKEND;
+  if (backend !== "turso") return getD1();
   const prepare = (sql: string): BoundStatement => {
     const statement: BoundStatement = {
       sql, args: [],

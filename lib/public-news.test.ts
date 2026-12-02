@@ -229,5 +229,8 @@ test("Noticias usa URL propia, menú e Inicio sin ocupar la navegación inferior
   assert.match(component, /window\.addEventListener\("popstate", onPop\)/);
   assert.doesNotMatch(component, /Buscar noticia|debouncedQuery|params\.set\("q"/);
   assert.match(component, /Filtros/);
+  assert.match(component, /role="alert"/);
+  assert.match(component, /Reintentar/);
+  assert.doesNotMatch(component, /volver a registrarte|crear una cuenta|cerrar sesión/i);
   assert.doesNotMatch(component, /dangerouslySetInnerHTML/);
 });

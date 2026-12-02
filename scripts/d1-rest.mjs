@@ -1,5 +1,5 @@
 // D1 REST transport for an external Node runner. No Worker executes the SQL.
-// The caller supplies an account-scoped D1 Write token. The database ID here
+// The caller supplies an account-scoped D1 Read or D1 Write token. The database ID here
 // selects the target; it is not an authorization boundary for that token.
 export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, minRequestIntervalMs = 0 }) {
   if (!/^[a-f0-9]{32}$/i.test(accountId || "") ||
@@ -45,18 +45,47 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
     return { ...result[0], results: result[0].results || [] };
   }
 
-  const prepare = (sql) => ({ bind: (...params) => ({
-    all: () => query(sql, params),
-    first: async () => (await query(sql, params)).results[0] || null,
-    run: () => query(sql, params),
-  }) });
+  const prepare = (sql) => {
+    const statement = { sql, args: [], bind(...params) { statement.args = params; return statement; },
+      all: () => query(sql, statement.args),
+      first: async () => (await query(sql, statement.args)).results[0] || null,
+      run: () => query(sql, statement.args),
+    };
+    return statement;
+  };
   return { prepare,
-    // REST does not document a transaction guarantee for its batch endpoint.
-    // Importers use one publication per step; replay is safe after a partial failure.
+    // D1 executes REST batches in one SQLite transaction. This makes a page
+    // and its checkpoint atomic during reverse recovery; replay remains safe.
     batch: async (statements) => {
-      const results = [];
-      for (const statement of statements) results.push(await statement.run());
-      return results;
+      if (!Array.isArray(statements) || statements.length < 1 || statements.length > 1000) throw new Error("D1_BATCH_INVALID");
+      const batch = statements.map(statement => {
+        const sql = statement?.sql;
+        const params = statement?.args;
+        if (typeof sql !== "string" || !sql.trim() || !Array.isArray(params) ||
+            params.some(value => value !== null && typeof value !== "string" && !(typeof value === "number" && Number.isFinite(value))) ||
+            (sql.match(/\?/g) || []).length !== params.length) throw new Error("D1_QUERY_INVALID");
+        return { sql: sql.replaceAll("?", () => "json_extract(?,'$')"), params: params.map(value => JSON.stringify(value)) };
+      });
+      if (minRequestIntervalMs) {
+        const at = Date.now(), wait = Math.max(0, nextRequestAt - at);
+        nextRequestAt = Math.max(at, nextRequestAt) + minRequestIntervalMs;
+        if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      }
+      metrics.requests++;
+      let response;
+      try { response = await fetcher(url, { method: "POST", headers: {
+        Authorization: `Bearer ${token}`, "Content-Type": "application/json",
+      }, body: JSON.stringify({ batch }), signal: AbortSignal.timeout(20_000) }); }
+      catch { throw new Error("D1_NETWORK_ERROR"); }
+      if (!response.ok) throw new Error(`D1_HTTP_${response.status}`);
+      let envelope;
+      try { envelope = await response.json(); } catch { throw new Error("D1_RESPONSE_INVALID"); }
+      const results = envelope?.result;
+      if (envelope?.success !== true || !Array.isArray(results) || results.length !== statements.length ||
+          results.some(item => item?.success !== true || !Number.isSafeInteger(item?.meta?.rows_read) || item.meta.rows_read < 0 ||
+            !Number.isSafeInteger(item?.meta?.rows_written) || item.meta.rows_written < 0)) throw new Error("D1_QUERY_FAILED");
+      for (const item of results) { metrics.rowsRead += item.meta.rows_read; metrics.rowsWritten += item.meta.rows_written; }
+      return results.map(item => ({ ...item, results: item.results || [] }));
     },
     metrics: () => ({ ...metrics }),
   };

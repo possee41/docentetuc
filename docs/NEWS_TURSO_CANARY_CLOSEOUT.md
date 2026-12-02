@@ -1,0 +1,60 @@
+# Cierre operativo del canario de Noticias en Turso
+
+Este procedimiento se agrega al candidato de Etapa 7. No autoriza por sí mismo acceso productivo, DDL, importación, despliegue, cron ni cambio de propietario.
+
+## Componentes implementados
+
+- `scripts/run-news-turso-canary-page.mjs` es el ejecutor explícito. Acepta una entidad y dirección, el SHA revisado, el mismo `operation_id`, evidencias de cuota de ambos proveedores del mismo run, y el entorno protegido aprobado. Sin alguno de ellos termina antes de abrir conexiones.
+- `turso-news-canary.yml` genera preflights de solo lectura y, si pasan, requiere una aprobación separada del environment de aplicación. Los reportes se atan por operación, SHA, repositorio, ref, run y antigüedad; el SHA debe coincidir además con `TURSO_NEWS_CANARY_REVIEWED_SHA`.
+- Cada despacho procesa como máximo una página de 100 filas. La transferencia del mismo `operation_id` suma `news_items` y `news_sources` y se detiene en 500 filas o 10 MiB agregados. El cursor y hash son durables; repetir la operación reanuda la página pendiente. No se cambia la autoridad editorial de D1.
+- La reconciliación inversa de Noticias copia solo la proyección pública y archiva en D1 las publicaciones presentes en D1 pero ausentes en Turso. El cambio de estado y un evento editorial de sistema quedan en una transacción D1, con IDs privados, autoría, aprobaciones y fuentes preservados. La reconciliación también lleva cursor y hash persistentes, y procesa hasta 100 IDs por despacho.
+- El endpoint `/api/news` puede elegir `PUBLIC_NEWS_BACKEND` independientemente de `PUBLIC_APP_BACKEND`. `PUBLIC_NEWS_BACKEND=d1` deja intactos los demás catálogos; `turso` lleva únicamente noticias, detalle, filtros, paginación y vistas de portada a Turso. Ante falla Turso devuelve 503 sin fallback a D1; la interfaz ofrece reintento y no altera sesión.
+- `scripts/d1-rest.mjs` usa la modalidad transaccional del API batch para que una página de recuperación inversa y su cursor se confirmen juntos. Solo la recuperación inversa requiere una credencial Cloudflare D1 Write.
+
+## Límite de acceso del workflow
+
+GitHub limita environments por rama, no por SHA inmutable. Por eso los tres environments de preflight/apply deben exigir una aprobación humana y el job compara el SHA del run con `TURSO_NEWS_CANARY_REVIEWED_SHA`. No se debe habilitar bypass ni ampliar los environments productivos existentes.
+
+Crear estos environments dedicados en **Settings → Environments** antes de invocar el workflow:
+
+1. `turso-news-canary-cloudflare-read`: permitir solo la rama `candidate/turso-stage7-consolidated-20261202`, requerir al menos un reviewer autorizado y evitar bypass. Secreto `CLOUDFLARE_API_TOKEN` con lectura de Account Analytics; variable `TURSO_NEWS_CANARY_REVIEWED_SHA` con el SHA completo revisado.
+2. `turso-news-canary-turso-read`: misma regla exacta de rama/reviewer/no-bypass. Secreto `TURSO_PLATFORM_READ_TOKEN` con scopes organizacionales de lectura ya validados; variable `TURSO_NEWS_CANARY_REVIEWED_SHA` idéntica.
+3. `turso-news-canary-apply`: misma regla exacta y reviewers de operación; protegerla con aprobación independiente y no bypass. Variables `TURSO_NEWS_CANARY_REVIEWED_SHA`, `D1_ACCOUNT_ID`, `D1_DATABASE_ID`, `TURSO_DATABASE_URL`, `TURSO_CANARY_APPLY_APPROVED=true`. Secretos `D1_READ_TOKEN` solo con permiso `D1 Read`, y `TURSO_SYNC_AUTH_TOKEN` limitado a la nueva base Turso productiva. No crear ahora `D1_WRITE_TOKEN`; solo sería necesario para una recuperación inversa ya aprobada y con margen Cloudflare confirmado.
+
+Los reviewers deben inspeccionar que el SHA del run sea exactamente el valor acordado antes de aprobar cada job. Si el SHA cambia, actualizar los tres valores de variable tras revisar el nuevo commit y volver a pedir todas las aprobaciones. El token D1 Read es de alcance de cuenta en Cloudflare; el código limita las consultas a la proyección pública de Noticias. El job ejecutor nunca imprime tokens ni URLs.
+
+## Preparación de base Turso
+
+La base productiva debe ser separada de `docentetuc-public-test`: organización `possee41`, nombre propuesto `docentetuc-public-prod`, plan Free, región `sa-east-1` (São Paulo, consistente con la base de prueba), sobrecuotas deshabilitadas. No crearla ni aplicar DDL hasta contar con aprobación operativa y confirmar en el panel que queda dentro de USD 0. Al crearla, preparar un token DB-scoped de escritura para la sincronización inicial/outbox y uno DB-scoped de lectura para el runtime; no reutilizar el token de plataforma org-read como SQL token. Las migraciones Turso de catálogo deben revisarse y aplicarse por el procedimiento remoto separado, nunca desde el canario.
+
+La app debe mantener `PUBLIC_NEWS_BACKEND=d1` hasta completar backfill de todos los registros publicados/fuentes y conciliación de IDs/conteos/hash. El tope de 500 es un canario de traslado, no el tamaño funcional del catálogo. Con ese tope no se habilita lectura Turso pública; se medirá contra una base productiva separada antes de habilitar Turso como lector.
+
+## Estado operativo al 2 de diciembre de 2026
+
+No se iniciaron nuevas consultas SQL D1, importaciones, cambios de credenciales, migraciones remotas ni despliegues. El responsable del incidente informó que a las 20:55 UTC las métricas D1 más recientes estaban atrasadas aproximadamente 2 h 56 min, con 8.056.286 lecturas en D1 productiva y 8.591.495 lecturas agregadas de la cuenta; `safeToStart=false`. El presupuesto después del siguiente reinicio UTC aún debe comprobarse de nuevo; no se heredará la muestra vieja. Los flags diarios están pausados y no había workflows activos/encolados en la última lectura del coordinador. No ejecutar preflight/backfill D1 hasta un reporte nuevo con margen suficiente.
+
+La referencia productiva consolidada es `6344ff06d01d6fa101295e30de06f48a7e4bdfa1`; incluye como padre la corrección urgente `9cd708d35c249241c1c6d068cfe85d610f785ac1` y la recuperación de Capacitaciones `992e43bb66d3af875ab8b95031f15b612db20f0f`. La rama candidata parte de esa referencia y no cambia esos refs. Reconcilié `config/production-release.json` para declarar las 37 migraciones del candidato y el SHA-256 reproducible `7e5b506fe2e9db48c10fbcdd9c35596cbebf72ea49beaddf44f199a19ad88ce2`. La guarda de release queda activa; el manifiesto y migraciones deben pasar la revisión normal de código antes de autorizar acciones productivas. No se aplicó `0101_public_snapshot_revision.sql` ni se activó PublicSnapshot.
+
+## Invocación cuando estén satisfechos los bloqueos
+
+1. Crear la base separada y aplicar las migraciones remotas solo después de su aprobación y de superar ambos preflights de cuota. Confirmar tablas de Noticias y `turso_catalog_transfer_state` en ambos lados. Mantener el lector en D1 y detener cualquier proceso que duplique una publicación editorial durante el backfill.
+2. En GitHub Actions, ejecutar `Turso Noticias canary page` sobre la rama candidata exacta. Usar un `operation_id` estable (por ejemplo `news-prod-20261202-a`), el SHA completo revisado, entidad `news_item`, dirección `d1-to-turso`, y `execute=false` primero. Revisar que ambos preflights sean frescos, Free/sobrecuotas deshabilitadas y budget Cloudflare aprobado.
+3. Para copiar una página, repetir el dispatch con el mismo ID/SHA, la misma entidad y `execute=true`. Cada run approval se realiza en el environment `turso-news-canary-apply`. Repetir hasta que el estado quede `complete`. Después repetir con `news_source`; nunca transferir fuentes antes de completar artículos. Detenerse si el preflight queda viejo, el reporte niega presupuesto, falla una escritura/consulta, el hash cambia tras reanudar, hay más de 500 filas o se proyectan más de 10 MiB.
+4. Comparar IDs/conteos/hash y muestrear detalle, filtro y paginación usando credencial RO; no cambiar `PUBLIC_NEWS_BACKEND` con un canario parcial. La primera migración de lector requiere transferencia completa y autorización distinta.
+5. Para rollback del canario de datos solamente, seleccionar dirección `turso-to-d1`, transferir primero `news_item`, luego `news_source` y por último `news_reconcile`, siempre el mismo ID. El apply environment debe tener una autorización de rollback separada y un `D1_WRITE_TOKEN` temporal con permiso mínimo necesario; no prepararlo ni guardarlo hoy. La reconciliación limita cada ejecución a 100 filas, agrega eventos de archivo en D1 y conserva identidad editorial.
+
+Ejemplo manual que no se ejecutó:
+
+```sh
+gh workflow run turso-news-canary.yml --ref candidate/turso-stage7-consolidated-20261202 \
+  -f operation_id=news-prod-20261202-a -f candidate_sha=<SHA_REVISADO> \
+  -f entity=news_item -f direction=d1-to-turso -f execute=false
+```
+
+## Recuperación y disponibilidad
+
+El primer canario solo llena una proyección en Turso; no cambia lector ni propiedad editorial. Su rollback inmediato es cancelar la corrida y mantener `PUBLIC_NEWS_BACKEND=d1`; D1 no necesita reconciliación en esa fase. Una vez que se autorice Turso como lector, `PUBLIC_NEWS_BACKEND=d1` vuelve las rutas e interfaz de Noticias a D1. La operación `turso-to-d1` más `news_reconcile` restaura los campos públicos y archiva ausentes, con outbox/importador Turso pausado y lease libre.
+
+Después de cambiar el lector a Turso, la lista y detalle públicos siguen respondiendo durante una caída o cuota agotada de D1, siempre que Turso esté disponible y su catálogo no haya superado su freshness SLA. La edición, aprobación y la entrega del outbox siguen dependiendo de D1; por eso una falla prolongada de D1 conserva lo ya publicado, pero frena cambios editoriales nuevos. Una caída de Turso devuelve 503 y retry; no hay fallback que consuma cuota D1 inesperadamente.
+
+La sincronización canónica de Noticias no se modifica ni se programa aquí. Antes del cambio de propietario se debe medir demora de outbox desde cada publicación y satisfacer el SLA editorial. Esta implementación no activa cron ni afirma una latencia productiva.

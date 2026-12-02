@@ -62,6 +62,17 @@ test("Turso read selection never falls back to D1 when credentials are absent", 
   assert.equal(d1Opened, false);
 });
 
+test("News backend can be selected independently while other public catalogs retain the global backend", () => {
+  let d1Opens = 0;
+  const getD1 = () => { d1Opens++; return {} as D1Database; };
+  getPublicReadDatabase(getD1, { PUBLIC_APP_BACKEND: "turso", PUBLIC_NEWS_BACKEND: "d1" }, "news");
+  assert.equal(d1Opens, 1);
+  getPublicReadDatabase(getD1, { PUBLIC_APP_BACKEND: "d1", PUBLIC_NEWS_BACKEND: "turso" });
+  assert.equal(d1Opens, 2);
+  const route = readFileSync(new URL("../app/api/news/route.ts", import.meta.url), "utf8");
+  assert.match(route, /getPublicReadDatabase\(getD1, env as PublicAppSettings, "news"\)/);
+});
+
 test("public catalog projection schema runs the production query against synthetic data", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(new URL("../turso/migrations/0001_public_catalog.sql", import.meta.url), "utf8"));

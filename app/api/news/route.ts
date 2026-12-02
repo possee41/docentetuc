@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 // Public, read-only editorial data. No account, installation or Admin tables are queried.
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
-  const db = getPublicReadDatabase(getD1, env as PublicAppSettings);
+  const db = getPublicReadDatabase(getD1, env as PublicAppSettings, "news");
   try {
     if (params.has("id")) {
       const detail = await publicNewsDetail(db as never, params.get("id") || "");

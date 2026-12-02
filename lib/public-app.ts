@@ -7,6 +7,7 @@ export type PublicAppSettings = {
   PUBLIC_APP_CACHE_ENABLED?: string;
   PUBLIC_APP_CACHE_VERSION?: string;
   PUBLIC_APP_BACKEND?: string;
+  PUBLIC_NEWS_BACKEND?: string;
   TURSO_DATABASE_URL?: string;
   TURSO_READ_AUTH_TOKEN?: string;
   TURSO_PUBLIC_APP_VERSION?: string;

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createTursoPublicDatabase } from "./turso-public-owner.mjs";
-import { runPublicCatalogBootstrap, runPublicCatalogTransfer, transferPublicCatalog } from "./turso-catalog-transfer.mjs";
+import { reconcilePublicNewsFromTurso, runPublicCatalogBootstrap, runPublicCatalogTransfer, transferPublicCatalog } from "./turso-catalog-transfer.mjs";
 
 const migrations = name => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 const columns = `id source external_id kind category title summary level area junta location shift character starts_at ends_at status official_url content_hash source_updated_at first_seen_at updated_at metadata circuit source_circuit_raw circuit_inference_source last_seen_at last_changed_at source_published_at registration_open_at registration_close_at expires_at source_status normalized_status removed_at circuit_confidence`.split(" ");
@@ -98,4 +98,67 @@ test("transfer exige guardias de ambos proveedores y límites antes de escribir"
     assert.equal(db.remoteRaw.prepare("SELECT COUNT(*) AS n FROM publications").get().n,0);
     await assert.rejects(transferPublicCatalog({...args,operationId:"stage7-no-guard",checkTargetBudget:undefined}),/PROVIDER_GUARDS_REQUIRED/);
   }finally{db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
+});
+
+test("News canary enforces 100 rows per run and 500 rows plus 10 MiB across items and sources", async()=>{
+  const db=databases();
+  try {
+    db.sourceRaw.exec(`CREATE INDEX IF NOT EXISTS idx_news_order ON news_items(id);`);
+    const itemInsert=db.sourceRaw.prepare("INSERT INTO news_items(id,status,editorial_title,editorial_summary,relevance,featured,published_at,created_at,updated_at) VALUES(?, 'published', ?, '', 'informativa', 0, '2026-12-02', 'now', 'now')");
+    for(let i=0;i<300;i++) itemInsert.run(`news:${String(i).padStart(4,"0")}`,`Noticia ${i}`);
+    const sourceInsert=db.sourceRaw.prepare("INSERT INTO news_sources VALUES(?, ?, NULL, 'Fuente', 'Aviso', 'https://example.test/a', 'https://example.test/a', 'official', 1, 0, NULL, 'now')");
+    for(let i=0;i<201;i++) sourceInsert.run(`source:${String(i).padStart(4,"0")}`,`news:${String(i%300).padStart(4,"0")}`);
+    const args={direction:"d1-to-turso",operationId:"news-canary-hard-limits",sourceDb:db.source,targetDb:db.remote,
+      pageSize:100,maxRows:500,maxBytes:10*1024*1024,checkSourceBudget:allow,checkTargetBudget:allow};
+    await assert.rejects(runPublicCatalogTransfer({...args,entityType:"news_item",pageSize:101,maxPagesPerRun:1,newsCanary:true}),/ARGUMENTS_INVALID/);
+    await assert.rejects(runPublicCatalogTransfer({...args,entityType:"news_item",maxPagesPerRun:2,newsCanary:true}),/NEWS_CANARY_ONE_PAGE_PER_RUN_REQUIRED/);
+    let items;
+    do { items=await runPublicCatalogTransfer({...args,entityType:"news_item",maxPagesPerRun:1,newsCanary:true}); } while(items.runStatus!=="complete");
+    let sources, capped=false;
+    for(let page=0;page<4&&!capped;page++) {
+      try { sources=await runPublicCatalogTransfer({...args,entityType:"news_source",maxPagesPerRun:1,newsCanary:true}); if(sources.runStatus==="complete") break; }
+      catch(error) { assert.match(error.message,/NEWS_CANARY_OPERATION_LIMIT_REACHED|LIMIT_REACHED/); capped=true; }
+    }
+    assert.equal(db.remoteRaw.prepare("SELECT COUNT(*) n FROM news_items").get().n,300);
+    assert.equal(db.remoteRaw.prepare("SELECT COUNT(*) n FROM news_sources").get().n,200);
+    assert.equal(Number(db.remoteRaw.prepare("SELECT SUM(rows_copied) n FROM turso_catalog_transfer_state WHERE operation_id=?").get("news-canary-hard-limits").n),500);
+    assert.ok(capped);
+  } finally {db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
+});
+
+test("News canary rejects a page that would cross the 10 MiB aggregate byte ceiling", async()=>{
+  const db=databases();
+  try {
+    db.sourceRaw.prepare("INSERT INTO news_items(id,status,editorial_title,editorial_summary,editorial_body,relevance,featured,published_at,created_at,updated_at) VALUES('news:large','published','Grande','','', 'informativa',0,'2026-12-02','now','now')")
+      .run();
+    db.sourceRaw.prepare("UPDATE news_items SET editorial_body=? WHERE id='news:large'").run("x".repeat(10*1024*1024));
+    await assert.rejects(runPublicCatalogTransfer({direction:"d1-to-turso",entityType:"news_item",operationId:"news-canary-byte-limit",
+      sourceDb:db.source,targetDb:db.remote,pageSize:100,maxRows:500,maxBytes:10*1024*1024,checkSourceBudget:allow,checkTargetBudget:allow}),/LIMIT_REACHED/);
+    assert.equal(db.remoteRaw.prepare("SELECT COUNT(*) n FROM news_items").get().n,0);
+  } finally {db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
+});
+
+test("inverse News recovery restores public fields, archives Turso-absent items and preserves editorial identities", async()=>{
+  const db=databases();
+  try {
+    db.targetRaw.exec(`CREATE TABLE news_items(id TEXT PRIMARY KEY,origin_publication_id TEXT,status TEXT,editorial_title TEXT,editorial_summary TEXT,
+      editorial_body TEXT,topic TEXT,relevance TEXT,featured INTEGER,valid_from TEXT,valid_until TEXT,published_at TEXT,replaced_by_news_id TEXT,
+      hero_image_url TEXT,hero_image_alt TEXT,hero_image_credit TEXT,hero_image_source_url TEXT,hero_image_rights_note TEXT,hero_image_rights_url TEXT,
+      created_at TEXT,updated_at TEXT,created_by_user_id TEXT,approved_by_user_id TEXT,approved_at TEXT);
+      CREATE TABLE news_sources(id TEXT PRIMARY KEY,news_item_id TEXT,publication_id TEXT,source_name TEXT,source_title TEXT,url TEXT,normalized_url TEXT,
+      source_type TEXT,is_primary INTEGER,position INTEGER,source_published_at TEXT,created_at TEXT);
+      CREATE TABLE news_events(id TEXT PRIMARY KEY,news_item_id TEXT,actor_user_id TEXT,actor_kind TEXT,action TEXT,previous_status TEXT,next_status TEXT,details TEXT,created_at TEXT);`);
+    db.targetRaw.prepare("INSERT INTO news_items(id,status,editorial_title,editorial_summary,relevance,featured,published_at,created_at,updated_at,created_by_user_id,approved_by_user_id,approved_at) VALUES('news:current','published','Old title','','informativa',0,'2026-12-01','created','updated','author-1','approver-1','approved-at')").run();
+    db.targetRaw.prepare("INSERT INTO news_items(id,status,editorial_title,editorial_summary,relevance,featured,published_at,created_at,updated_at,created_by_user_id) VALUES('news:stale','published','Retirada','','informativa',0,'2026-12-01','created','updated','author-2')").run();
+    db.remoteRaw.prepare("INSERT INTO news_items(id,status,editorial_title,editorial_summary,relevance,featured,published_at,created_at,updated_at) VALUES('news:current','published','Current title','','informativa',0,'2026-12-02','created','now')").run();
+    const args={direction:"turso-to-d1",operationId:"news-rollback-recovery",sourceDb:db.remote,targetDb:db.target,pageSize:1,maxRows:500,maxBytes:10*1024*1024,checkSourceBudget:allow,checkTargetBudget:allow};
+    let result=await runPublicCatalogTransfer({...args,entityType:"news_item"}); while(result.status!=="complete")result=await runPublicCatalogTransfer({...args,entityType:"news_item"});
+    result=await runPublicCatalogTransfer({...args,entityType:"news_source"}); while(result.status!=="complete")result=await runPublicCatalogTransfer({...args,entityType:"news_source"});
+    do { result=await reconcilePublicNewsFromTurso({...args,pageSize:10}); } while(result.status!=="complete");
+    assert.equal(db.targetRaw.prepare("SELECT editorial_title FROM news_items WHERE id='news:current'").get().editorial_title,"Current title");
+    assert.equal(db.targetRaw.prepare("SELECT created_by_user_id,approved_by_user_id,approved_at FROM news_items WHERE id='news:current'").get().created_by_user_id,"author-1");
+    assert.equal(db.targetRaw.prepare("SELECT approved_by_user_id FROM news_items WHERE id='news:current'").get().approved_by_user_id,"approver-1");
+    assert.equal(db.targetRaw.prepare("SELECT status,created_by_user_id FROM news_items WHERE id='news:stale'").get().status,"archived");
+    assert.equal(db.targetRaw.prepare("SELECT COUNT(*) n FROM news_events WHERE news_item_id='news:stale' AND action='archive'").get().n,1);
+  } finally {db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
 });
