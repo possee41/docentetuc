@@ -22,7 +22,7 @@ jobs:
   initialize:
     if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-test-init]')) || (github.event_name == 'workflow_dispatch' && inputs.initialize))
     runs-on: ubuntu-latest
-    environment: turso-test
+    environment: TURSO_INIT_AUTH_TOKEN
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
     needs: initialize
     if: always() && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && (needs.initialize.result == 'success' || needs.initialize.result == 'skipped') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-test-init]')))
     runs-on: ubuntu-latest
-    environment: turso-test
+    environment: TURSO_INIT_AUTH_TOKEN
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
