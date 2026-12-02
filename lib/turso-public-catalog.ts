@@ -3,7 +3,10 @@ import { APP_PUBLICATIONS_QUERY } from "./app-publications-query.ts";
 import { PUBLIC_COLUMNS } from "./public-app-columns.ts";
 import type { PublicAppSettings } from "./public-app.ts";
 
-const ROW_LIMIT = 500;
+// D1's independently enforced daily budget is the primary ingestion ceiling.
+// This guard is only a fail-closed memory bound; it is intentionally much larger
+// than the home-screen selection so a 440-row preview can never truncate search.
+const ROW_LIMIT = 50_000;
 
 // This is deliberately a projection. It contains public publication rows and
 // source health only; user accounts and user-to-publication relationships stay in D1.

@@ -15,7 +15,7 @@ export function validatePayload(payload) {
   if (payload?.schemaVersion !== 1 || !Array.isArray(payload.publications) || !Array.isArray(payload.sync)) {
     throw new Error("INPUT_SCHEMA_INVALID");
   }
-  if (payload.publications.length > 440 || payload.sync.length > 64) throw new Error("INPUT_ROW_LIMIT_EXCEEDED");
+  if (payload.publications.length > 50_000 || payload.sync.length > 64) throw new Error("INPUT_ROW_LIMIT_EXCEEDED");
   const ids = new Set();
   for (const [index, row] of payload.publications.entries()) {
     if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error(`PUBLICATION_INVALID:${index}`);

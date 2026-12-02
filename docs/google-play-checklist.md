@@ -27,7 +27,7 @@ Verificación de cierre: GET sin credenciales a `/`, `/privacidad` y `/eliminar-
 - [ ] Completar Data Safety con los resultados auditados, política de privacidad, enlace de eliminación, declaración gubernamental y contacto.
 - [ ] Cargar ficha, icono, feature graphic y capturas reales; revisar cómo los muestra Play.
 - [ ] Definir clasificación de contenido, audiencia, permisos y declaraciones aplicables al artefacto final.
-- [ ] Confirmar último `versionCode` usado por el paquete `ar.com.docentetuc.app` antes de incrementarlo. El repositorio usa actualmente **10** (`versionName` **1.0.9**); **11** es la recomendación siguiente sólo si Console no registra uno mayor.
+- [ ] Confirmar último `versionCode` usado por el paquete `ar.com.docentetuc.app` antes de publicar. El candidato local actual es **12** (`versionName` **1.0.11**); Console puede tener un código superior y prevalece sobre este valor.
 - [ ] Subir el AAB definitivo y revisar advertencias/errores; **no** iniciar publicación automáticamente.
 
 ## REQUIERE PAGO/REGISTRO

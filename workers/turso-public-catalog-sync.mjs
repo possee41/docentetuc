@@ -1,8 +1,9 @@
 import { createClient } from "@libsql/client/web";
 
-const MAX_PUBLICATIONS = 440;
+// A defensive ceiling aligned with the per-run D1 read budget, not the 440-row
+// home-screen slice. Exceeding it fails closed before any Turso writes.
+const MAX_PUBLICATIONS = 50_000;
 const MAX_SYNC_SOURCES = 60;
-const MAX_BATCH_BYTES = 4_000_000;
 const MAX_D1_READS_PER_RUN = 50_000;
 const MAX_D1_READS_PER_UTC_DAY = 200_000;
 const LEASE_MS = 10 * 60_000;
@@ -10,20 +11,10 @@ const PUBLIC_COLUMNS = `id source external_id kind category title summary level 
 const SYNC_COLUMNS = `source synced_at last_attempt_at last_successful_sync_at sync_status`.split(" ");
 const SENSITIVE_KEY = /(user|account|profile|email|phone|dni|password|token|cookie|session|saved|agenda|notification|reminder|designation|private|teacher|person)/i;
 const SENSITIVE_TEXT = /\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b|\b(?:dni|cuil|cuit|tel(?:éfono)?|celular)\s*(?:n[º°o]?\s*)?[:#-]?\s*\d{7,}\b/i;
-const APP_PUBLICATIONS_QUERY = `SELECT * FROM publications WHERE id IN (
-  SELECT id FROM (SELECT id FROM publications WHERE kind='informacion'
-    AND (CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.canonicalId') IS NULL ELSE 1 END)
-    ORDER BY updated_at DESC, id DESC LIMIT 40)
-  UNION ALL
-  SELECT id FROM (SELECT id FROM publications WHERE kind IN ('vacante','capacitacion','junta')
-    AND (CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.canonicalId') IS NULL ELSE 1 END)
-    ORDER BY CASE WHEN ends_at >= datetime('now') THEN 0 WHEN starts_at >= datetime('now') THEN 1 ELSE 2 END,
-      updated_at DESC, id DESC LIMIT 400)
-)
-  ORDER BY CASE WHEN kind='informacion' THEN 0 ELSE 1 END,
-    CASE WHEN ends_at >= datetime('now') THEN 0 WHEN starts_at >= datetime('now') THEN 1 ELSE 2 END,
-    updated_at DESC, id DESC
-  LIMIT 440`;
+const APP_PUBLICATIONS_QUERY = `SELECT * FROM publications WHERE kind IN ('informacion','vacante','capacitacion','junta')
+  AND removed_at IS NULL
+  AND (CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.canonicalId') IS NULL ELSE 1 END)
+  ORDER BY id`;
 const D1_PUBLICATION_QUERY = `SELECT hex(json_object(${PUBLIC_COLUMNS.map(column => `'${column}',${column}`).join(",")})) AS row_hex FROM (${APP_PUBLICATIONS_QUERY})`;
 const D1_SYNC_QUERY = `SELECT source,synced_at,last_attempt_at,last_successful_sync_at,sync_status
   FROM sync_state ORDER BY source LIMIT ${MAX_SYNC_SOURCES}`;
@@ -142,10 +133,20 @@ async function upsertProjection(client, projection) {
   if (statements.length > MAX_PUBLICATIONS + MAX_SYNC_SOURCES + MAX_PUBLICATIONS) {
     throw new Error("TURSO_PUBLIC_SYNC_WRITE_LIMIT");
   }
-  if (new TextEncoder().encode(JSON.stringify(statements)).byteLength > MAX_BATCH_BYTES) {
-    throw new Error("TURSO_PUBLIC_SYNC_BATCH_BYTES_LIMIT");
+  // Bound each transaction payload independently. If a multi-batch sync is
+  // interrupted, the next full projection converges through projection_hashes.
+  for (let offset = 0; offset < statements.length;) {
+    let end = offset, bytes = 0;
+    while (end < statements.length && end - offset < 100) {
+      const size = new TextEncoder().encode(JSON.stringify(statements[end])).byteLength;
+      if (size > 1_000_000) throw new Error("TURSO_PUBLIC_SYNC_ROW_BYTES_LIMIT");
+      if (end > offset && bytes + size > 1_000_000) break;
+      bytes += size;
+      end++;
+    }
+    await client.batch(statements.slice(offset, end), "write");
+    offset = end;
   }
-  if (statements.length) await client.batch(statements, "write");
   return { changed: statements.length - projection.sync.length, deleted: deletedIds.length, syncSources: projection.sync.length };
 }
 

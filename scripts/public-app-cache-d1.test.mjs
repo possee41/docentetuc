@@ -12,6 +12,7 @@ const { Miniflare } = require("../node_modules/.pnpm/miniflare@4.20260515.0/node
 test("public-app: caché real aislada, privacidad, expiración y consumo D1", async (t) => {
   const bundled = await build({ external: ['node:buffer'], stdin: { resolveDir: process.cwd(), loader: "ts", contents: `
     import {GET} from './app/api/public-app/route.ts';
+    import {GET as GETTrainings} from './app/api/public-app/trainings/route.ts';
     const realNow=Date.now, started=realNow();
     export default {async fetch(request,env){
       if(request.method!=='GET') return new Response('Method not allowed',{status:405});
@@ -27,10 +28,11 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
           metrics.rowsRead+=r.meta.rows_read;metrics.rowsWritten+=r.meta.rows_written;return r;
         },async raw(){const r=await this.all();return r.results.map(row=>Object.values(row));}};
       }};
-      const start=performance.now(),response=await GET(request),body=await response.json();
+      const handler=request.url.includes('/api/public-app/trainings')?GETTrainings:GET;
+      const start=performance.now(),response=await handler(request),body=await response.json();
       const result={status:response.status,body,headers:Object.fromEntries(response.headers),metrics,wallMs:performance.now()-start};
       if(request.headers.has('x-test-inspect')){
-        const u=new URL(request.url),key=new Request(u.origin+'/api/public-app?__cache='+globalThis.__settings.PUBLIC_APP_CACHE_VERSION);
+        const u=new URL(request.url),key=new Request(u.origin+u.pathname+'?__cache='+globalThis.__settings.PUBLIC_APP_CACHE_VERSION);
         const stored=await caches.default.match(key);
         result.stored=stored?{body:await stored.json(),headers:Object.fromEntries(stored.headers),keyHeaders:[...key.headers]}:null;
       }
@@ -66,6 +68,14 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       value.clientWallMs = performance.now() - start;
       return value;
     };
+    const callTrainings = async (version, headers = {}, suffix = "") => {
+      const start = performance.now();
+      const r = await mf.dispatchFetch("https://public-cache.test/api/public-app/trainings" + suffix,
+        { headers: { "x-test-version": version, ...headers } });
+      const value = await r.json();
+      value.clientWallMs = performance.now() - start;
+      return value;
+    };
     const state = r => r.headers["x-public-app-cache"];
     const privacy = r => {
       assert.equal(r.body.profile, null); assert.equal(r.body.publicProfile, null);
@@ -87,6 +97,32 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       const hit = await call("privacy", { cookie: "session=synthetic-cookie-B", authorization: "Bearer synthetic-token-B" });
       assert.equal(state(hit), "HIT"); assert.deepEqual(hit.body, original.body); privacy(hit);
       assert.deepEqual(hit.metrics, { queries: 0, rowsRead: 0, rowsWritten: 0 });
+    });
+    await t.test("catálogo diferido: carga completa, caché aislada y cero D1 en HIT", async () => {
+      const miss = await callTrainings("training", { "x-test-inspect": "1" });
+      assert.equal(miss.status, 200);
+      assert.equal(miss.headers["x-public-app-cache"], "MISS");
+      assert.equal(miss.metrics.queries, 1);
+      assert.equal(miss.metrics.rowsWritten, 0);
+      assert.equal(miss.body.items.length, 1800);
+      assert.ok(miss.body.items.every(item => item.kind === "capacitacion"));
+      const bytes = Buffer.byteLength(JSON.stringify(miss.body));
+      assert.ok(bytes > 0);
+      assert.equal(miss.stored.headers["cache-control"], "public, max-age=60");
+      const hit = await callTrainings("training");
+      assert.equal(hit.status, 200);
+      assert.equal(hit.headers["x-public-app-cache"], "HIT");
+      assert.deepEqual(hit.body, miss.body);
+      assert.deepEqual(hit.metrics, { queries: 0, rowsRead: 0, rowsWritten: 0 });
+      const expired = await callTrainings("training", { "x-test-offset": "60000" });
+      assert.equal(expired.headers["x-public-app-cache"], "MISS");
+      assert.equal(expired.metrics.queries, 1);
+      const bypass = await callTrainings("training", {}, "?source=fdci");
+      assert.equal(bypass.headers["x-public-app-cache"], "BYPASS");
+      assert.equal(bypass.metrics.queries, 1);
+      console.log(JSON.stringify({ deferredTrainingPublications: miss.body.items.length, payloadBytes: bytes,
+        miss: miss.metrics, missHandlerWallMs: miss.wallMs, hit: hit.metrics, hitHandlerWallMs: hit.wallMs,
+        expired: expired.metrics, parameterized: bypass.metrics }));
     });
     await t.test("parámetros desconocidos, métodos y otras rutas no crean entradas", async () => {
       const first = await call("params");

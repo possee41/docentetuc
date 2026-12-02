@@ -3,7 +3,7 @@
   "main": "workers/turso-public-catalog-sync.mjs",
   "compatibility_date": "2026-05-15",
   "vars": { "TURSO_SYNC_ENABLED": "false" },
-  "triggers": { "crons": ["0 */6 * * *"] },
+  "triggers": { "crons": [] },
   "d1_databases": [{
     "binding": "DB",
     "database_name": "docentetuc-turso-sync-canary-isolated",

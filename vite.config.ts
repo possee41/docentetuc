@@ -51,6 +51,10 @@ export default defineConfig(async ({ command }) => {
   const { cloudflare } = await import("@cloudflare/vite-plugin");
 
   return {
+    cacheDir: process.env.DOCENTETUC_VITE_CACHE_DIR || "node_modules/.vite",
+    // vinext's image config imports ipaddr.js as CommonJS; prebundle it when
+    // dependency discovery is disabled to preserve its browser default export.
+    optimizeDeps: { noDiscovery: true, include: ["vinext > ipaddr.js"], exclude: ["react-server-dom-webpack/server.edge"] },
     server: {
       ...(managedLinux ? { host: "0.0.0.0", allowedHosts: ["terminal.local"] } : {}),
       watch: {

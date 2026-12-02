@@ -20,6 +20,8 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const manifest = JSON.parse(readFileSync(resolve(root, "config/production-release.json"), "utf8"));
 const deploySha = option("--deploy-sha", process.env.DEPLOY_SHA || "");
 const authorizedSha = option("--authorized-sha", process.env.AUTHORIZED_SHA || "");
+const authMetadataPath = option("--auth-version-metadata", "");
+const authMetadataStdin = args.includes("--auth-version-metadata-stdin");
 const integrationRef = option("--integration-ref", process.env.INTEGRATION_REF || manifest.integrationRef);
 const shouldFetch = args.includes("--fetch");
 const shouldTest = !args.includes("--skip-tests");
@@ -29,7 +31,10 @@ const git = (...command) => execFileSync("git", command, { cwd: root, encoding: 
 
 const head = git("rev-parse", "HEAD");
 if (authorizedSha && authorizedSha !== head) failures.push("HEAD_SHA_MISMATCH");
+if (deploySha && deploySha !== head) failures.push("DEPLOY_SHA_MISMATCH");
 if (git("status", "--porcelain", "--untracked-files=no")) failures.push("WORKTREE_DIRTY");
+if (authMetadataPath && authMetadataStdin) failures.push("AUTH_VERSION_METADATA_INPUT_CONFLICT");
+if (deploySha && !authMetadataPath && !authMetadataStdin) failures.push("AUTH_VERSION_METADATA_REQUIRED");
 if (shouldFetch) {
   try { git("fetch", "origin", integrationRef.replace(/^origin\//, "")); }
   catch { failures.push("INTEGRATION_FETCH_FAILED"); }
@@ -43,6 +48,9 @@ for (const file of [...manifest.requiredEndpoints, ...manifest.requiredFeatures,
 const config = JSON.parse(readFileSync(resolve(root, manifest.webConfig), "utf8"));
 if (config.name !== "docentetuc") failures.push("WEB_NAME_CHANGED");
 if (config.keep_vars !== true) failures.push("WEB_KEEP_VARS_MISSING");
+if (config.vars?.BETTER_AUTH_URL !== manifest.expectedAuthUrl) failures.push("WEB_AUTH_URL_MISSING_OR_CHANGED");
+if (!/^[^\s]+\.apps\.googleusercontent\.com$/.test(config.vars?.GOOGLE_CLIENT_ID || ""))
+  failures.push("WEB_GOOGLE_CLIENT_ID_MISSING_OR_INVALID");
 const database = config.d1_databases?.[0];
 if (database?.database_name !== manifest.expectedDatabaseName || database?.database_id !== manifest.expectedDatabaseId)
   failures.push("WEB_DATABASE_BINDING_CHANGED");
@@ -69,6 +77,26 @@ for (const entry of manifest.requiredArtifact) {
   }
 }
 if (artifact.files === 0) failures.push("EMPTY_ARTIFACT");
+
+if (authMetadataPath || authMetadataStdin) {
+  try {
+    const raw = authMetadataStdin ? readFileSync(0, "utf8") : readFileSync(resolve(root, authMetadataPath), "utf8");
+    const version = JSON.parse(raw);
+    const names = new Set(Array.isArray(version?.resources?.bindings)
+      ? version.resources.bindings.flatMap((binding) => typeof binding?.name === "string" ? [binding.name] : [])
+      : []);
+    const required = ["DB", "BETTER_AUTH_SECRET", "BETTER_AUTH_URL", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"];
+    const missing = required.filter((name) => !names.has(name));
+    if (missing.length) failures.push(`AUTH_VERSION_INCOMPLETE:${missing.join(",")}`);
+    if (deploySha) {
+      const annotations = version?.annotations || {};
+      if (annotations["workers/commit_sha"] !== deploySha && annotations["workers/tag"] !== deploySha)
+        failures.push("VERSION_COMMIT_TRACE_MISMATCH");
+    }
+  } catch {
+    failures.push("AUTH_VERSION_METADATA_INVALID");
+  }
+}
 
 if (shouldTest) {
   try {

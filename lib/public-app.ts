@@ -22,6 +22,15 @@ export const PUBLIC_APP_ROWS_QUERY = `SELECT json_object(${PUBLIC_COLUMNS.map(co
 // response. Native hex decoding restores the exact UTF-8 bytes without another
 // large escaped-string parse, join or UTF-8 encoding pass in the Worker.
 export const PUBLIC_APP_TRANSPORT_QUERY = `SELECT hex(row_json) AS row_hex FROM (${PUBLIC_APP_ROWS_QUERY})`;
+// The general app selection is capped at 400. Capacitaciones are loaded lazily
+// by their dedicated endpoint so recent Junta notices can't starve the catalog
+// or enlarge the initial payload for unrelated app sections.
+export const PUBLIC_APP_TRAINING_ROWS_QUERY = `SELECT json_object(${PUBLIC_COLUMNS.map(column => `'${column}',${column}`).join(',')}) AS row_json
+  FROM (SELECT * FROM publications
+    WHERE kind='capacitacion'
+      AND (CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.canonicalId') IS NULL ELSE 1 END)
+    ORDER BY id)`;
+export const PUBLIC_APP_TRAINING_TRANSPORT_QUERY = `SELECT hex(row_json) AS row_hex FROM (${PUBLIC_APP_TRAINING_ROWS_QUERY})`;
 
 function clientResponse(response: Response, state: string) {
   const headers = new Headers(response.headers);
@@ -102,8 +111,53 @@ export async function getPublicApp(request: Request, getD1: () => D1Database, se
   }
 }
 
+export async function getPublicAppTrainings(request: Request, getD1: () => D1Database, settings: PublicAppSettings = {}) {
+  const url = new URL(request.url);
+  const eligible = request.method === "GET" && url.pathname === "/api/public-app/trainings" && !url.search
+    && !["0", "false"].includes(settings.PUBLIC_APP_CACHE_ENABLED || "");
+  const cache = eligible && typeof caches !== "undefined"
+    ? (caches as CacheStorage & { default?: Cache }).default : undefined;
+  const key = new Request(`${url.origin}/api/public-app/trainings?__cache=${encodeURIComponent(settings.PUBLIC_APP_CACHE_VERSION || "v1")}`);
+  if (cache) {
+    try {
+      const hit = await cache.match(key);
+      const expires = Number(hit?.headers.get(EXPIRES_HEADER));
+      if (hit?.status === 200 && !hit.headers.has("Set-Cookie")
+        && hit.headers.get("Cache-Control") === "public, max-age=60"
+        && expires > Date.now() && expires <= Date.now() + TTL_MS) return clientResponse(hit, "HIT");
+    } catch { /* Cache unavailability must not prevent reading public data. */ }
+  }
+  const expires = Date.now() + TTL_MS;
+  try {
+    const rows = await getD1().prepare(PUBLIC_APP_TRAINING_TRANSPORT_QUERY).raw<[string]>();
+    const parts: BlobPart[] = ['{"items":['];
+    for (let index = 0; index < rows.length; index++) {
+      if (index) parts.push(',');
+      parts.push(Buffer.from(rows[index][0], 'hex'));
+    }
+    parts.push(']}');
+    const prepared = new Blob(parts, { type: 'application/json' });
+    if (cache && Date.now() < expires) {
+      const stored = new Response(prepared, { headers: {
+        'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60',
+        [EXPIRES_HEADER]: String(expires),
+      } });
+      try { await cache.put(key, stored); }
+      catch { /* Return D1 data even if the cache cannot store it. */ }
+    }
+    return new Response(prepared, { headers: { 'Content-Type': 'application/json',
+      'Cache-Control': 'no-store', 'X-Public-App-Cache': cache ? 'MISS' : 'BYPASS' } });
+  } catch (error) {
+    console.error("[api/public-app/trainings] GET failed", error);
+    return clientResponse(Response.json({ error: "No se pudo cargar el catálogo de capacitaciones." }, { status: 503 }), "BYPASS");
+  }
+}
+
 // Public-only fast path: other methods and paths retain framework handling.
 export function publicAppApi(request: Request, getD1: () => D1Database, settings: PublicAppSettings = {}) {
-  return request.method === "GET" && new URL(request.url).pathname === "/api/public-app"
-    ? getPublicApp(request, getD1, settings) : null;
+  if (request.method !== "GET") return null;
+  const path = new URL(request.url).pathname;
+  if (path === "/api/public-app") return getPublicApp(request, getD1, settings);
+  if (path === "/api/public-app/trainings") return getPublicAppTrainings(request, getD1, settings);
+  return null;
 }

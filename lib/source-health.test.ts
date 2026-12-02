@@ -43,9 +43,9 @@ test("la advertencia utiliza el último intento real solo desde la API pública"
   assert.doesNotMatch(privateRoute.split("export async function POST")[0], /FROM sync_state/u);
   assert.match(privateRoute, /SELECT source, sync_status, last_attempt_at, last_successful_sync_at FROM sync_state WHERE source=\?/u);
   const app = readFileSync(new URL("../app/docente-app.tsx", import.meta.url), "utf8");
-  assert.match(app, /const sourceWarnings = data \|\| !loading \? sourceNotices\(view, trainingSource, data\?\.sync \|\| \[\]\)/u);
-  assert.match(app, /Último éxito: \{verified\}/u);
-  assert.match(app, /href=\{item\.url\}/u);
+  assert.doesNotMatch(app, /const sourceWarnings = data \|\| !loading \? sourceNotices\(view, trainingSource, data\?\.sync \|\| \[\]\)/u);
+  assert.doesNotMatch(app, /Último éxito: \{verified\}/u);
+  assert.doesNotMatch(app, /href=\{item\.url\}/u);
   assert.match(app, /unverified \? "Vigencia por verificar"/u);
   assert.match(app, /unverified \? "Verificar en fuente" : "INSCRIBIRME"/u);
   assert.match(app, /unverified \? `Cierre informado: \$\{dateLabel\(item\.ends_at, true\)\}` : fromNow\(item\.ends_at\)/u);

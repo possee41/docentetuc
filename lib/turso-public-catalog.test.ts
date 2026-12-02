@@ -59,6 +59,11 @@ test("snapshot initializer rejects private fields and suspicious metadata", () =
   assert.throws(() => validatePayload({ schemaVersion: 1, sync: [], publications: [publicRow({ removed_at: "2026-01-01" })] }), /REMOVED_PUBLICATION/);
 });
 
+test("synthetic catalog initialization accepts more than the 440-row home preview", () => {
+  const publications = Array.from({ length: 441 }, (_, index) => publicRow({ id: `fixture:${index + 1}` }));
+  assert.equal(validatePayload({ schemaVersion: 1, sync: [], publications }).publications.length, 441);
+});
+
 test("public app serves the Turso catalog without opening D1", async () => {
   let readCount = 0;
   const body = JSON.stringify({ id: "fixture:1", kind: "informacion", title: "Dato público" });

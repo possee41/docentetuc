@@ -51,6 +51,7 @@ import { AccountSignInSection } from "@/components/account-sign-in-section";
 import { GoogleAccountPhoto } from "@/components/google-account-photo";
 import { GlobalPublicationSearch } from "@/components/global-publication-search";
 import { usePersonalizedCatalog } from "@/components/use-personalized-catalog";
+import { useTrainingCatalog } from "@/components/use-training-catalog";
 import { enrollmentForDisplay, matchProfileFromUser, publicationForMatch, publicationLifecycleForDisplay } from "@/lib/personalized-catalog";
 import { publicationCircuitMatch, publicationSearchText, trainingPlatform, type PersonalFilters } from "@/lib/personalized-filters";
 import type { PublicationSearchKind } from "@/lib/publication-search";
@@ -59,9 +60,10 @@ import { AppSidebar, AppSidebarEdge, AppSidebarTrigger, navigation, useAppSideba
 import type { AppView as View } from "@/components/app-sidebar";
 import { deviceRequestHeaders } from "@/lib/device-user";
 import { filterForNavigation, sectionUrl, shouldRevalidateAccount, viewFromSection } from "@/lib/app-navigation";
+import { isSimeRegistrationAction, simeVacancyActionUrl, SIME_VACANCY_INSCRIPTION_URL } from "@/lib/sime-vacancy-links";
 import { boardItems } from "@/lib/board-view";
 import { useFdciCatalogPilot, FdciCatalogPilotBanner, isFdciCatalogOnly } from "@/components/fdci-catalog-pilot";
-import { sourceHealth, sourceNotices } from "@/lib/source-health";
+import { sourceHealth } from "@/lib/source-health";
 import type { BoardView } from "@/lib/board-view";
 import { padronAccess } from "@/lib/padron-documents";
 import { eventDate as officialEventDate, hasOfficialTopic, officialDestination, officialMetadata, readMetadata } from "@/lib/official-publication";
@@ -171,7 +173,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   const [query, setQuery] = useState("");
   const [searchKind, setSearchKind] = useState<PublicationSearchKind>("all");
   const [designationQuery, setDesignationQuery] = useState("");
-  const [filter, setFilter] = useState(() => viewFromSection(initialSection) === "capacitaciones" ? "todas" : "para-mi");
+  const [filter, setFilter] = useState(() => ["capacitaciones", "vacantes"].includes(viewFromSection(initialSection)) ? "todas" : "para-mi");
   const trainingFilterRef = useRef("todas");
   useEffect(() => { if (view === "capacitaciones") trainingFilterRef.current = filter; }, [view, filter]);
   const [juntaFilter, setJuntaFilter] = useState<(typeof OFFICIAL_JUNTAS)[number]["id"] | "todas">("todas");
@@ -221,7 +223,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     if (saved?.section !== section) return;
     setQuery(text(saved.query));
     setDesignationQuery(text(saved.designationQuery));
-    setFilter(text(saved.filter, ["capacitaciones", "informacion", "junta", "padrones", "comunicados", "actos", "llamados"].includes(section) ? "todas" : "para-mi"));
+    setFilter(text(saved.filter, ["capacitaciones", "vacantes", "informacion", "junta", "padrones", "comunicados", "actos", "llamados"].includes(section) ? "todas" : "para-mi"));
     setJuntaFilter(text(saved.juntaFilter, "todas") as typeof juntaFilter);
     setDesignationCircuit(text(saved.designationCircuit, "todos"));
     setCharacter(text(saved.character, "todos"));
@@ -430,7 +432,14 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   const savedMap = useMemo(() => officialSavedLookup(data?.saved || [], data?.publications || []), [data]);
   const reminderMap = useMemo(() => new Map((data?.reminders || []).map((item) => [item.training_id, item])), [data]);
   const profile = data?.profile ?? undefined;
-  const trainingPilot = useFdciCatalogPilot(data?.publications, view === "capacitaciones");
+  const trainingCatalog = useTrainingCatalog(view === "capacitaciones");
+  const trainingPublications = useMemo(() => {
+    const current = data?.publications || [];
+    if (view !== "capacitaciones" || !trainingCatalog.items.length) return current;
+    const ids = new Set(current.map(item => item.id));
+    return [...current, ...trainingCatalog.items.filter(item => !ids.has(item.id))];
+  }, [data, view, trainingCatalog.items]);
+  const trainingPilot = useFdciCatalogPilot(trainingPublications, view === "capacitaciones");
   const designationAvailability = data ? designationEmptyState({
     filter, profileConfigured: hasDesignationProfilePreferences(profile),
     availableCount: data.publications.filter((item) => item.kind === "vacante").length,
@@ -549,7 +558,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     return followedPublicationIds.has(item.id) || isGeneralNotice(item) || (["ACTIVE", "UPCOMING"].includes(lifecycle) && Boolean(matchProfile && isEligibleForPersonalizedHome(publicationForMatch(item), matchProfile)));
   }).map((notice) => notice.publication_id)).size;
   const items = view === "inicio" ? [] : filteredPublications();
-  const hasTrainingTerritoryData = (data?.publications || []).some((item) => item.kind === "capacitacion" && trainingPlatform(item.source) === "fdci" && item.circuit && item.circuit !== "UNKNOWN");
+  const hasTrainingTerritoryData = trainingPublications.some((item) => item.kind === "capacitacion" && trainingPlatform(item.source) === "fdci" && item.circuit && item.circuit !== "UNKNOWN");
   const designationMap = officialSavedLookup(data?.designations || [], data?.publications || []);
   const roleOptions = [...new Set((data?.publications || []).filter((item) => item.kind === "vacante").map((item) => designationFacts(item).role).filter(Boolean))].slice(0, 80);
   const navigateToView = (target: View, term = "", archiveKind: PublicationSearchKind = "all") => {
@@ -560,7 +569,6 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   const openDesignationOfficial = (item: Publication) => { if (hasOfficialTopic(item, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", item.id); window.open(item.official_url, "_blank", "noopener,noreferrer"); };
   const accessState = privateAccessState(installationBootstrapComplete, installationSecurity, privateAccess);
   const privateView = ["agenda", "alertas", "guardados", "perfil"].includes(view);
-  const sourceWarnings = data || !loading ? sourceNotices(view, trainingSource, data?.sync || []) : [];
   return (
     <SidebarProvider open={sidebar.open} onOpenChange={sidebar.onOpenChange} data-sidebar-pinned={sidebar.pinned} className="dt-app-shell" style={{ "--sidebar-width": "17rem" } as CSSProperties}>
       <AppSidebarEdge pinned={sidebar.pinned} onEnter={sidebar.enter} onLeave={sidebar.leave} />
@@ -582,15 +590,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
 
         <div className="mobile-content mx-auto w-full max-w-7xl p-4 md:p-8">
       {loadError && data && view !== "noticias" && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-semibold text-amber-950"><span>{loadError}</span><Button variant="outline" onClick={() => { void loadPublic(); void load(false); }} className="min-h-10 rounded-xl"><RefreshCw className="size-4" />Reintentar</Button></div>}
-      {sourceWarnings.length > 0 && <section aria-label="Estado de actualización de las fuentes" className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-        <p className="font-bold">Algunas fuentes no tienen una verificación reciente. Confirmá fechas y vacantes antes de actuar.</p>
-        <ul className="mt-2 space-y-1">{sourceWarnings.map((item) => {
-          const timestamp = item.lastSuccess ? safeDate(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(item.lastSuccess) ? item.lastSuccess : `${item.lastSuccess.replace(" ", "T")}Z`) : null;
-          const verified = timestamp ? new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Tucuman", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(timestamp) : "no disponible";
-          const state = item.health === "running" ? "verificación en curso" : item.health === "interrupted" ? "último intento inconcluso" : item.health === "failed" ? "última verificación fallida" : item.health === "stale" ? "información desactualizada" : "sin verificación confirmada";
-          return <li key={item.source} className="flex flex-wrap items-center gap-x-2"><span><strong>{item.label}:</strong> {state}. Último éxito: {verified}.</span><a href={item.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-bold underline">Fuente oficial <ExternalLink className="size-3" /></a></li>;
-        })}</ul>
-      </section>}
+      
       {privateView && !privateReady ? accessState === "checking" ? <section role="status" aria-live="polite" className="grid min-h-52 place-items-center rounded-3xl border border-[var(--border)] bg-[var(--surface-primary)] p-6 text-center"><div><RefreshCw aria-hidden="true" className="mx-auto mb-3 size-6 animate-spin text-[var(--accent-text)] motion-reduce:animate-none" /><h1 className="font-bold text-[var(--text-primary)]">Comprobando sesión y acceso a tus datos…</h1><p className="mt-2 text-sm text-[var(--text-secondary)]">Estamos preparando tu sección.</p></div></section>
         : accessState === "recovery_required" ? <RecoveryRequiredNotice onOpenAccount={() => setView("cuentas")} />
         : <section role="alert" className="grid min-h-52 place-items-center rounded-3xl border border-[var(--border)] bg-[var(--surface-primary)] p-6 text-center"><div><h1 className="font-black text-[var(--text-primary)]">{accessState === "error" ? "No pudimos comprobar el acceso en este momento" : "No podemos mostrar tus datos privados todavía"}</h1><p className="mt-2 text-sm text-[var(--text-secondary)]">{accessState === "error" ? "Hubo un problema de conexión o del servicio. Tus datos permanecen conservados; intentá nuevamente." : "Verificá esta instalación o iniciá sesión con la cuenta vinculada. Tus datos permanecen conservados."}</p><Button onClick={() => void load(false)} className="mt-4 min-h-10 rounded-xl"><RefreshCw className="size-4" />Reintentar</Button></div></section>
@@ -618,15 +618,16 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
         : view === "informacion" ? <InformationHub items={items} query={query} onQuery={setQuery} onBrowse={() => navigateToView("busqueda", "", "informacion")} savedMap={savedMap} onOpen={openPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} onAskAI={() => openAI({ type: "informacion", title: viewTitles.informacion[0] })} />
         : view === "junta" ? <OfficialConsultations onView={navigateToView} />
         : view === "padrones" ? <PadronesSection />
-        : view === "comunicados" ? <ComunicadosSection query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} sync={data?.sync || []} /> : ["actos", "llamados"].includes(view) ? <OfficialBoardSection key={`${view}:${query}`} view={view as BoardView} publications={displayedData?.publications || []} query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} /> : <>
-            {view === "capacitaciones" && <FdciCatalogPilotBanner pilot={trainingPilot} />}
-            <PageHeader view={view} count={items.length} filter={filter} query={query} syncing={syncing} onSync={() => void refreshSources()} onAskAI={() => openAI({ type: view, title: viewTitles[view][0] })} />
+         : view === "comunicados" ? <ComunicadosSection query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} sync={data?.sync || []} /> : ["actos", "llamados"].includes(view) ? <OfficialBoardSection key={`${view}:${query}`} view={view as BoardView} publications={displayedData?.publications || []} query={query} junta={juntaFilter} setJunta={setJuntaFilter} onOpen={openPublication} /> : <>
+             {view === "capacitaciones" && <FdciCatalogPilotBanner pilot={trainingPilot} />}
+             {view === "capacitaciones" && trainingCatalog.error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"><span>No pudimos cargar el catálogo de capacitaciones. Las publicaciones existentes se conservaron.</span><Button type="button" variant="outline" onClick={trainingCatalog.retry} className="min-h-10 rounded-xl">Reintentar</Button></div>}
+             <PageHeader view={view} count={items.length} filter={filter} query={query} syncing={syncing} onSync={() => void refreshSources()} onAskAI={() => openAI({ type: view, title: viewTitles[view][0] })} />
             <Filters filter={filter} setFilter={setFilter} junta={juntaFilter} setJunta={setJuntaFilter} character={character} setCharacter={setCharacter} query={designationQuery} setQuery={setDesignationQuery} kind={view} date={trainingDate} setDate={setTrainingDate} source={trainingSource} setSource={setTrainingSource} compatibility={trainingCompatibility} setCompatibility={setTrainingCompatibility} sort={trainingSort} setSort={setTrainingSort} hasTrainingTerritoryData={hasTrainingTerritoryData} circuit={view === "vacantes" ? designationCircuit : trainingCircuit} setCircuit={view === "vacantes" ? setDesignationCircuit : setTrainingCircuit} />
             {view === "vacantes" && items.some(item => hasOfficialTopic(item, "CLASIFICACION_PENDIENTE")) && <p role="note" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Los registros con «Procedimiento pendiente de verificar» no están confirmados como inscripciones online. Consultá el detalle oficial antes de actuar.</p>}
              {view === "vacantes" && filter !== "para-mi" && !loading && items.length === 0 && (designationAvailability.profileRequired || designationAvailability.sourceUnavailable || designationAvailability.sourceVerifiedEmpty)
                ? <DesignationEmptyState {...designationAvailability} onCompleteProfile={() => setView("perfil")} />
                : filter === "para-mi" && (view === "vacantes" || view === "capacitaciones") && !items.length && (personalized.loading || personalized.nextCursor || personalized.totalMatches > 0 || personalized.error || !profile || personalized.profileRequired) ? null
-               : <PublicationList items={items} sync={data?.sync || []} loading={loading || personalized.loading && filter === "para-mi"} savedMap={savedMap} reminderMap={reminderMap} matchResult={matchResult} onOpen={openPublication} onRemind={setReminderPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} emptyContext={view === "capacitaciones" ? trainingSource === "platform:fdci" ? "FDCI" : trainingSource === "platform:infod" ? "INFoD" : trainingSource === "platform:cenet" ? "CeNET / INET" : "las plataformas seleccionadas" : "esta búsqueda"} onClearFilters={() => { setTrainingSource("todas"); setTrainingDate(""); setTrainingCircuit("todos"); setTrainingCompatibility("todas"); setJuntaFilter("todas"); setCharacter("todos"); setFilter("todas"); setDesignationQuery(""); setQuery(""); }} />}
+                : <PublicationList items={items} sync={data?.sync || []} loading={loading || view === "capacitaciones" && trainingCatalog.loading || personalized.loading && filter === "para-mi"} savedMap={savedMap} reminderMap={reminderMap} matchResult={matchResult} onOpen={openPublication} onRemind={setReminderPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} emptyContext={view === "capacitaciones" ? trainingSource === "platform:fdci" ? "FDCI" : trainingSource === "platform:infod" ? "INFoD" : trainingSource === "platform:cenet" ? "CeNET / INET" : "las plataformas seleccionadas" : "esta búsqueda"} onClearFilters={() => { setTrainingSource("todas"); setTrainingDate(""); setTrainingCircuit("todos"); setTrainingCompatibility("todas"); setJuntaFilter("todas"); setCharacter("todos"); setFilter("todas"); setDesignationQuery(""); setQuery(""); }} />}
             {filter === "para-mi" && (view === "vacantes" || view === "capacitaciones") && <div role="status" className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface-primary)] p-4 text-sm text-[var(--text-secondary)]">
               {personalized.loading ? "Buscando coincidencias en el catálogo…" : personalized.error || (!profile || personalized.profileRequired ? "Completá tu perfil para buscar coincidencias." : personalized.nextCursor ? `Revisados ${personalized.scanned} registros; ${personalized.totalMatches} coincidencias encontradas. Todavía quedan páginas por examinar.` : `Búsqueda completa: ${personalized.scanned} registros examinados; ${personalized.totalMatches} coincidencias encontradas.`)}
               {personalized.error ? <Button type="button" variant="outline" onClick={personalized.retry} className="mt-3 min-h-11 rounded-xl">Reintentar</Button> : personalized.nextCursor && <Button type="button" variant="outline" disabled={personalized.loading} onClick={() => void personalized.loadMore()} className="mt-3 min-h-11 rounded-xl">Buscar más coincidencias</Button>}
@@ -1039,8 +1040,8 @@ function Filters({ filter, setFilter: onFilterChange, junta, setJunta, character
   const setSource = (value: string) => { onSourceChange(value); if (kind === "capacitaciones") setFilter("todas"); };
   const activeFilterCount = kind === "capacitaciones" ? Number(source !== "todas") + Number(filter !== "todas") + Number(character !== "todos") + Number(date !== "") + Number(compatibility !== "todas") + Number(circuit !== "todos") : Number(junta !== "todas") + Number(character !== "todos") + Number(query.trim() !== "");
   const clearTrainingFilters = () => { setSource("todas"); setCharacter("todos"); setDate(""); setCompatibility("todas"); setCircuit("todos"); setFilter("todas"); };
-  const clearDesignationFilters = () => { setJunta("todas"); setCharacter("todos"); setQuery(""); setFilter("para-mi"); };
-  const tabs = kind === "capacitaciones" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["proximamente", "Próximas"], ["abiertas", "Abiertas"]] as const : kind === "junta" ? [["para-mi", "Para mí"], ["todas", "Todo"], ["llamados", "Llamados abiertos"], ["padrones", "Padrones"], ["comunicados", "Comunicados"], ["nuevas", "Novedades"]] as const : kind === "vacantes" ? [["para-mi", "⭐ Para mí"], ["todas", "Todas"], ["finalizadas", "Finalizadas"]] as const : [["para-mi", "Para mí"], ["todas", "Todas"]] as const;
+  const clearDesignationFilters = () => { setJunta("todas"); setCharacter("todos"); setQuery(""); setFilter("todas"); };
+  const tabs = kind === "capacitaciones" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["proximamente", "Próximas"], ["abiertas", "Abiertas"]] as const : kind === "junta" ? [["para-mi", "Para mí"], ["todas", "Todo"], ["llamados", "Llamados abiertos"], ["padrones", "Padrones"], ["comunicados", "Comunicados"], ["nuevas", "Novedades"]] as const : kind === "vacantes" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["finalizadas", "Finalizadas"]] as const : [["para-mi", "Para mí"], ["todas", "Todas"]] as const;
   return <section className="mb-6 rounded-2xl border border-[#c8e1f1] bg-white p-3 shadow-sm">
     {kind === "capacitaciones" && <><p className="mb-1 text-xs font-black uppercase tracking-wide text-[#52708c]">Plataformas</p><div className="flex flex-wrap gap-2 pb-1">{[["platform:fdci", "FDCI"], ["platform:infod", "INFoD"], ["platform:cenet", "CeNET"], ["todas", "Ver todas"]].map(([id, label]) => <FilterChip key={id} onClick={() => setSource(id)} selected={source === id} className="min-h-10 px-4 text-sm font-bold">{label}</FilterChip>)}</div>{source !== "todas" && <p className="mt-1 text-xs font-semibold text-[#315d7a]">{source === "platform:fdci" ? "FDCI" : source === "platform:infod" ? "INFoD / AulaS-TIC" : "CeNET / INET"} <button onClick={() => setSource("todas")} className="ml-1 underline">× Quitar filtro</button></p>}</>}
     <div className="mt-2 flex gap-2 overflow-x-auto border-t border-[#e3eff7] pt-2">{tabs.map(([id, label]) => <FilterChip key={id} onClick={() => setFilter(id)} selected={filter === id} className="min-h-9 shrink-0 px-3 text-xs font-bold">{label}</FilterChip>)}</div>
@@ -1091,8 +1092,12 @@ function PublicationList({ items, sync, loading, savedMap, reminderMap, matchRes
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[#e7eee9] pt-3">
         {training && !isFdciCatalogOnly(item) && sourceCurrent && canScheduleTrainingReminder(metadata, item.status, item.normalized_status) && <button onClick={() => onRemind(item)} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#fff4d6] px-3 text-sm font-bold text-[#7b5500]"><Bell className="size-4" />{reminded ? "Aviso activo" : "Recordarme"}</button>}
         {training && !isFdciCatalogOnly(item) && <button onClick={() => onSave(item, !saved)} className={`flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold ${saved ? "bg-[#fff3dd] text-[#8b5b00]" : "bg-[#edf6fc] text-[#0878be]"}`}><Star className={`size-4 ${saved ? "fill-current" : ""}`} />{saved ? "Guardada" : "Guardar"}</button>}
-        {item.kind === "vacante" && <a href={item.official_url} target="_blank" rel="noreferrer" onClick={() => { if (hasOfficialTopic(item, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", item.id); }} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#17362d] px-3 text-sm font-black text-white">{simeActionLabel(item, unverified)} <ExternalLink className="size-4" /></a>}
-<button onClick={() => onOpen(item)} className="flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold text-[#1f5f4e] hover:bg-[#edf4ef]">Ver <ChevronRight className="size-4" /></button>
+        {item.kind === "vacante" && (() => {
+          const actionLabel = simeActionLabel(item, unverified);
+          const actionUrl = simeVacancyActionUrl(actionLabel, item.official_url);
+          return <a href={actionUrl} target="_blank" rel="noreferrer" onClick={() => { if (actionUrl === SIME_VACANCY_INSCRIPTION_URL && hasOfficialTopic(item, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", item.id); }} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#17362d] px-3 text-sm font-black text-white">{actionLabel} <ExternalLink className="size-4" /></a>;
+        })()}
+        <button onClick={() => onOpen(item)} className="flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold text-[#1f5f4e] hover:bg-[#edf4ef]">Ver <ChevronRight className="size-4" /></button>
         {training && !isFdciCatalogOnly(item) && trainingState === "ABIERTA" && metadata?.commissionId && <a href={item.official_url} target="_blank" rel="noreferrer" className="flex min-h-10 items-center gap-2 rounded-xl bg-[#0878be] px-4 text-sm font-black text-white">{unverified ? "Verificar en fuente" : "INSCRIBIRME"} <ExternalLink className="size-4" /></a>}
       </div>
     </Card>;
@@ -1448,6 +1453,8 @@ function PublicationSheet({ publication, sync, saved, tracking, match, onClose, 
   const info = publication?.kind === "informacion" ? usefulMetadata(publication.metadata) : null;
   const lifecycle = publication ? publicationLifecycleForUI(publication) : "UNKNOWN";
   const unverified = Boolean(publication && publication.kind !== "informacion" && sourceHealth(healthForPublication(publication, sync)) !== "current" && (lifecycle === "ACTIVE" || lifecycle === "UPCOMING" || trainingState === "ABIERTA" || trainingState === "ABRE_HOY" || trainingState === "PROXIMAMENTE"));
+  const simeLabel = publication?.kind === "vacante" ? simeActionLabel(publication, unverified) : "";
+  const simeActionUrl = publication?.kind === "vacante" ? simeVacancyActionUrl(simeLabel, publication.official_url) : "";
   const documentMetadata = publication?.kind === "junta" ? (() => { try { return JSON.parse(publication.metadata) as { contentAvailable?: boolean; format?: string; itemCount?: number }; } catch { return {}; } })() : null;
   const facts: [string, string | number | undefined | null][] = publication ? publication.kind === "informacion" ? [
     ["Tipo", info?.recordType === "procedure" ? "Trámite" : info?.recordType === "system" ? "Sistema" : "Organismo"], ["Dirección", info?.address], ["Horario", info?.openingHours], ["Organismo", info?.parentOrganization]
@@ -1483,9 +1490,12 @@ function PublicationSheet({ publication, sync, saved, tracking, match, onClose, 
           <SheetDescription className="text-left">Fuente oficial: {publication?.source || ""}</SheetDescription>
         </SheetHeader>
         {publication && <div className="space-y-5 p-5 pb-24 md:p-6 md:pb-24">
-          {publication && isSimeVacancyAction(publication) && <Button type="button" onClick={() => onExternal(publication)} className="h-11 w-full rounded-xl bg-[#17362d] text-white"><ExternalLink className="size-4" />{simeActionLabel(publication, unverified)}</Button>}
-{publication && isSimeVacancyAction(publication) && <p className="text-xs text-[#5f756d]">La inscripción se realiza exclusivamente en el sistema oficial SIME. Ingresá a SIME con tu CUIL y clave y seleccioná Vacantes y Designaciones para completar la inscripción.</p>}
-{!isFdciCatalogOnly(publication) && <Button onClick={() => onAskAI(publication)} className="h-11 w-full rounded-xl bg-[#0878be] text-white"><Sparkles className="size-4" />Preguntar a IA sobre esta información</Button>}
+          {publication?.kind === "vacante" ? <div className="grid gap-2 sm:grid-cols-2">
+            <a href={simeActionUrl} target="_blank" rel="noreferrer" onClick={() => { if (simeActionUrl === SIME_VACANCY_INSCRIPTION_URL && hasOfficialTopic(publication, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", publication.id); }} className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#17362d] px-4 text-center font-bold text-white"><ExternalLink className="size-4" />{simeLabel}</a>
+            {isSimeRegistrationAction(simeLabel) && <a href={publication.official_url} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#17362d] bg-white px-4 text-center font-bold text-[#17362d]">Ver detalle oficial <ExternalLink className="size-4" /></a>}
+          </div> : publication && isSimeVacancyAction(publication) && <Button type="button" onClick={() => onExternal(publication)} className="h-11 w-full rounded-xl bg-[#17362d] text-white"><ExternalLink className="size-4" />{simeActionLabel(publication, unverified)}</Button>}
+          {publication && isSimeVacancyAction(publication) && <p className="text-xs text-[#5f756d]">La inscripción se realiza exclusivamente en el sistema oficial SIME. Ingresá a SIME con tu CUIL y clave y seleccioná Vacantes y Designaciones para completar la inscripción.</p>}
+          {!isFdciCatalogOnly(publication) && <Button onClick={() => onAskAI(publication)} className="h-11 w-full rounded-xl bg-[#0878be] text-white"><Sparkles className="size-4" />Preguntar a IA sobre esta información</Button>}
           <div className="grid grid-cols-2 gap-3">{facts.filter(([, value]) => value !== undefined && value !== null && value !== "").map(([label, value]) => <div key={label} className="rounded-2xl border border-[#dce8e1] bg-white p-4"><p className="text-xs font-bold uppercase tracking-wide text-[#80938c]">{label}</p><p className="mt-1 font-semibold">{value}</p></div>)}</div>
           <OfficialPublicationDetails item={publication} />
           <div className="rounded-2xl border border-[#dce8e1] bg-white p-5">
