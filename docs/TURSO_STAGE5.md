@@ -20,7 +20,7 @@ Las tablas `news_items`, `news_sources`, revisiones de Padrones y checkpoints si
 - Pruebas focalizadas del catálogo, control de recursos, clasificador de autenticación, resolución de identidad y lectura de publicaciones personales: 22/22 pasaron.
 - Prueba del outbox con cliente Turso simulado: 4 casos pasaron; upsert, delete, bloqueo por cuota y privacidad ante payload sensible. El caso de acuse D1 fallido comprobó que no se confirma el evento.
 - Prueba SQLite local de `0036`: 1 caso pasó; alta, actualización, tombstone, IDs estables y exclusión de clase privada/canónica.
-- `pnpm test`: 632/634 aprobadas. Se actualizaron las aserciones estáticas de `/api/sync` para exigir el adaptador público. Las únicas dos fallas son del guard de promoción de producción: rechaza correctamente este árbol no autorizado (`WORKTREE_DIRTY` y `UNAUTHORIZED_MIGRATION_CHANGE`). No se usó ese guard para desplegar.
+- `pnpm test`: 632/634 aprobadas. Se actualizaron las aserciones estáticas de `/api/sync` para exigir el adaptador público. Las únicas dos fallas son del guard de promoción de producción: rechaza correctamente la migración D1 nueva porque aún no está autorizada para release (`UNAUTHORIZED_MIGRATION_CHANGE`). El árbol estaba limpio al repetir la suite después del commit. No se usó ese guard para desplegar.
 
 No se repitieron benchmarks remotos ni se consultó el panel Turso. Las mediciones de Etapa 3/4 conservan su alcance sintético y sus límites en [`TURSO_STAGE3.md`](./TURSO_STAGE3.md) y [`TURSO_STAGE4.md`](./TURSO_STAGE4.md).
 
