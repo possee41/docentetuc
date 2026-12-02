@@ -1,0 +1,72 @@
+# Etapa 4: cuotas Turso y transición productiva
+
+## Estado
+
+Esta preparación está en `feat/turso-secondary-db`. No se consultó D1 productiva, no se exportaron registros productivos, no se desplegó y no se activó cron ni sincronización productiva. El Worker separado sigue en `TURSO_SYNC_ENABLED=false`.
+
+## Acceso a cuotas y consumo observado
+
+El secreto `TURSO_PLATFORM_READ_TOKEN` llegó al job protegido sin que se imprimiera su valor. El token configurado está limitado al grupo `default` con permiso `read`.
+
+- `GET /v1/organizations/possee41/usage` respondió **403**. El scope de grupo no autoriza el uso agregado de la organización.
+- `GET /v1/organizations/possee41/databases/docentetuc-public-test/usage` respondió **200**. Devuelve consumo de esa base para el mes calendario, no confirma el total de todas las bases de la organización.
+- `GET /v1/organizations/possee41/databases/docentetuc-public-test/stats` respondió **404**; no obtuvimos desglose por consulta.
+- La suscripción y el estado de sobrecuotas no pudieron leerse con el token actual.
+
+La API de uso por base informó el 2 de diciembre de 2026, desde el 1 de diciembre UTC hasta la consulta: **326.533 filas leídas**, **181.645 escritas**, **90.112 bytes almacenados**, **0 bytes sincronizados**, **19.583.334 bytes de entrada** y **1.451.385 bytes de salida**. Coincide con los contadores del panel enviados por el operador. La transferencia de entrada/salida de la API es distinta de la cuota `bytes_synced`.
+
+Usando los límites Free publicados —500 M lecturas, 10 M escrituras, 5 GB almacenamiento y 3 GB de sync—, el uso de **esta base de prueba** representa aproximadamente 0,065%, 1,816%, 0,002% y 0% respectivamente. Quedan 499.673.467 lecturas, 9.818.355 escrituras, 4.999.909.888 bytes de almacenamiento y 3.000.000.000 bytes de sync. **No son márgenes de toda la organización** mientras la API organizacional siga denegada; no se afirma que el gasto total de la organización sea cero a partir de esos valores.
+
+Evidencia sanitizada: [`platform-access`](./evidence/2026-12-02-turso-stage4-platform-access.json), [`database-usage`](./evidence/2026-12-02-turso-stage4-database-usage.json) y [corrida de lectura de cuotas](https://github.com/possee41/docentetuc/actions/runs/46838947787).
+
+## Por qué las escrituras superaron la estimación
+
+La estimación de 20.402 era DML lógico de **una** corrida completa: 10.201 inserciones y las mismas 10.201 eliminaciones al limpiar. En Etapa 3 hubo tres intentos con datos confirmados: uno parcial que insertó publicaciones/revisión y luego las limpió (aprox. 20.002 cambios), y dos corridas completas (20.402 cada una). Total esperado a nivel lógico: aproximadamente **60.806** cambios.
+
+Antes de esas corridas, el panel mostraba 22 escrituras. El contador posterior de la base aumentó en 181.623; es **2,987 veces** el total lógico de esas corridas. Por eso el informe de Etapa 3 subestimaba el contador facturable: comparaba DML lógico de una corrida con el contador mensual acumulado después de varios intentos. El resto se parece a amplificación por índices: `publications` tiene tres índices secundarios y cada inserción/eliminación mantiene esos índices. Turso confirma que los índices agregan trabajo en inserciones y eliminaciones, pero la documentación no especifica un multiplicador facturable exacto; el endpoint `stats` no dio un desglose.
+
+El microprobe remoto hizo exactamente una inserción, una actualización y una eliminación de una fila sintética, con limpieza confirmada. Las cuatro lecturas inmediatas de uso devolvieron el mismo valor. La API no refleja cada operación de inmediato, por lo que ese probe **no permite fijar el multiplicador**. No se repitió el benchmark de 10.000 filas. Evidencia: [write accounting probe](./evidence/2026-12-02-turso-stage4-write-accounting-probe.json), [run 46839653897](https://github.com/possee41/docentetuc/actions/runs/46839653897).
+
+Para el presupuesto se debe usar la métrica facturable, no contar sentencias ni filas de entrada como si fueran equivalentes. Como señal de riesgo, tres corridas de fixture-equivalente a 10.000 filas consumieron cerca de 181,6k escrituras acumuladas. Repetir esa carga completa cada seis horas 120 veces al mes daría un escenario de alrededor de 7,26 M escrituras, cercano al umbral interno del 75% de Free. No es una proyección del tráfico real, pero demuestra que un reconciliador completo frecuente puede consumir el presupuesto. El refresco debe seguir eventos de importación y aplicar deltas, no depender de una copia completa cada seis horas.
+
+## Protección de recursos
+
+`scripts/check-turso-free-usage.mjs` consulta consumo, calcula margen y falla al 75% por defecto. Con token de organización también consulta la suscripción y falla si el plan no es Free o si las sobrecuotas están activadas. El workflow de canary ya exige primero el gate central de Cloudflare y después el de Turso. El token de grupo causa un cierre seguro: no autoriza que continúe la canary.
+
+El Worker aislado también consulta el uso total y la suscripción **antes de abrir Turso o leer D1**. Ante 403, datos incompletos, overages activados o menos de 25% de margen, responde con `resource_budget` y no lee D1. Se mantiene el límite de D1 por corrida/día y el tamaño máximo por lotes. El Worker no está desplegado ni programado. Las pruebas locales verifican el cierre antes de D1/Turso y el paso de una cuota suficiente; no se usó el token remoto para activar el Worker.
+
+El workflow de preflight de cuota está en [turso-usage-preflight.yml](../.github/workflows/turso-usage-preflight.yml). En esta rama se ejecuta por un commit marcado `[turso-usage]`; `workflow_dispatch` requiere que el archivo llegue a la rama predeterminada. Sin un token con scope organizacional, el job informa métricas por base y falla deliberadamente: no puede autorizar una operación que requiere presupuesto de toda la organización. No hay alerta programada mientras cron esté prohibido; el fallo del workflow genera la notificación normal de GitHub Actions.
+
+## Intervención mínima requerida para cerrar el control
+
+El token actual no alcanza para leer todo el presupuesto. Hace falta sustituir el valor del secreto `TURSO_PLATFORM_READ_TOKEN` por un token de Platform API **organization-scoped para `possee41` con el único scope `org:read`**. Turso limita `org:read` a tokens de organización; un token de grupo no puede obtener ese permiso. No requiere permiso SQL ni escritura. Mantener el nombre y environment existentes evita crear otro secreto. Después, ejecutar `turso-usage-preflight` para confirmar el total, `plan=free` y `overages=false`; el Worker y el canary quedarán bloqueados hasta que esa validación pase.
+
+Referencias oficiales: [uso organizacional](https://docs.turso.tech/api-reference/organizations/usage), [permisos y alcance de API tokens](https://docs.turso.tech/api-reference/tokens/create), [suscripción y estado de overages](https://docs.turso.tech/api-reference/organizations/subscription), [uso por base y período](https://docs.turso.tech/api-reference/databases/usage), [uso facturable e índices](https://docs.turso.tech/help/usage-and-billing), [límites Free](https://turso.tech/pricing).
+
+## Fuente de verdad, incrementalidad y recuperación
+
+La proyección completa de `workers/turso-public-catalog-sync.mjs` sigue siendo un reconciliador acotado para preparación. No se presenta como sincronizador incremental ni como fuente de verdad. Para la transición, Turso debe pasar a ser el registro canónico de publicaciones públicas; D1 conserva cuentas, sesiones, relaciones privadas y referencias por ID estable. No se copian perfiles, guardados ni permisos a Turso.
+
+Por cada origen (SIME, capacitaciones, Juntas/FDCI/INFoD/CeNET, comunicados y noticias), la adaptación propuesta es:
+
+1. Al completar validación de una importación, emitir un lote versionado de `upsert` y tombstones con IDs actuales estables, revisión monotónica y hash del contenido.
+2. Registrar el lote en un outbox transitorio dentro del commit del importador. Aplicarlo a Turso en transacciones pequeñas e idempotentes; no duplicar toda la publicación de forma permanente en ambos motores.
+3. Marcar el lote entregado solo después del commit Turso. Si se corta entre lotes, reanudar el mismo `import_id`; comparar revisión/hash evita sobrescribir un cambio más nuevo. Mantener checkpoint por origen y edad del último éxito.
+4. Para vacantes e inscripciones inmediatas, entregar el delta al finalizar cada importación, sin esperar cron. La reconciliación completa queda como reparación manual con presupuesto, no como camino normal.
+5. Antes del corte de cada catálogo, comparar conteos, IDs, tombstones, hashes y paginación con fixture sintético; después de un catálogo y una ventana observada, retirar su lectura pública de D1. Las relaciones privadas siguen resolviendo por IDs.
+
+La primera carga productiva queda fuera de esta autorización. Cuando se autorice, debe ser por catálogo, en lotes reanudables y con baseline/lecturas D1 aprobados por el gate de Cloudflare. La migración SQL es aditiva; no borrar las tablas ni los IDs existentes durante la transición.
+
+## Rollback seguro
+
+Mantener un switch de lectura por catálogo. Si Turso está incompleto o no saludable antes del corte, continuar leyendo D1. Una vez cortado, revertir el switch a D1 solo cuando el gate central confirme presupuesto D1 suficiente; no hacer fallback automático ante una caída de Turso si eso puede agotar D1. No deshacer ni borrar la proyección Turso: corregirla mediante la siguiente revisión/outbox y reconciliación autorizada. Las sesiones y relaciones privadas no participan del rollback.
+
+## Verificaciones ejecutadas
+
+- API de uso por base: contadores reales de diciembre; organization-level 403; Platform API secret presente y nunca impreso.
+- Microprobe de escritura: tres operaciones sintéticas, cleanup completo, contadores inmediatos estables.
+- Pruebas dirigidas `lib/turso-public-catalog.test.ts`: **13/13** pasaron, incluidas cuota denegada antes de D1/Turso, plan Free y overages apagados.
+- `pnpm exec tsc --noEmit`: pasó.
+- `wrangler deploy --dry-run --config wrangler.turso-sync-canary.jsonc`: pasó; empaquetó el Worker con la nueva guarda. No publicó.
+
+No se consultó D1 productiva, no se exportó catálogo productivo, no se modificaron sincronizadores activos, no se habilitó PublicSnapshot, producción ni cron.

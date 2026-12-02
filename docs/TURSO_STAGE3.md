@@ -1,5 +1,7 @@
 # Etapa 3: catálogo público Turso
 
+Esta página conserva las mediciones y decisiones de Etapa 3. El estado de consumo, los permisos de la Platform API y la protección de cuotas vigentes se actualizan en [`TURSO_STAGE4.md`](./TURSO_STAGE4.md).
+
 ## Estado de esta rama
 
 `PUBLIC_APP_BACKEND=turso` ahora selecciona Turso para las consultas públicas de publicaciones: buscador (detalle, filtros y cursor), listados de Juntas, comunicados, padrones y revisiones, noticias (lista, filtros, detalle y fuentes), portada y capacitaciones bajo demanda. Las búsquedas conservan el SQL y los cursores existentes; el límite de 440 sigue siendo solo el conjunto inicial de la portada. El buscador consulta la tabla completa y las capacitaciones tienen un endpoint completo.

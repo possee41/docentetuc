@@ -68,6 +68,17 @@ if (scope === "database-only" && process.env.TURSO_DATABASE_STATS === "true") {
     databaseStats = { status: "ok", topQueryGroups: [...groups.values()].sort((a, b) => b.rowsWritten - a.rowsWritten) };
   } else databaseStats = { status: `http-${statsResponse.status}` };
 }
+let subscription = { status: "organization-scope-required" };
+if (scope === "organization") {
+  const subscriptionResponse = await fetch(`https://api.turso.tech/v1/organizations/${organization}/subscription`, { headers });
+  if (subscriptionResponse.ok) {
+    const subscriptionPayload = await subscriptionResponse.json();
+    const value = subscriptionPayload?.subscription;
+    subscription = value && typeof value.plan === "string" && typeof value.overages === "boolean"
+      ? { status: "ok", plan: value.plan.toLowerCase(), overages: value.overages, timeline: value.timeline }
+      : { status: "invalid-response" };
+  } else subscription = { status: `http-${subscriptionResponse.status}` };
+}
 const checkedAt = new Date();
 const monthStart = new Date(Date.UTC(checkedAt.getUTCFullYear(), checkedAt.getUTCMonth(), 1)).toISOString().slice(0, 10);
 const transferUsage = payload?.database?.usage || usage;
@@ -76,7 +87,7 @@ const report = { checkedAt: checkedAt.toISOString(), organization, database: sco
   planAssumption: "Free", maxPercent, metrics,
   transfer: Object.fromEntries(["input_bytes_count", "output_bytes_count"].filter(key => Number.isFinite(Number(transferUsage[key])))
     .map(key => [key, Number(transferUsage[key])])),
-  databaseStats,
+  databaseStats, subscription,
   organizationBudgetEnforced: scope === "organization" };
 const json = `${JSON.stringify(report, null, 2)}\n`;
 console.log(json.trimEnd());
@@ -89,4 +100,8 @@ if (exceeded.length) {
 if (scope !== "organization") {
   console.error("TURSO_USAGE_ORG_SCOPE_REQUIRED: database-only metrics cannot enforce the organization-wide budget");
   process.exitCode = 3;
+}
+if (scope === "organization" && (subscription.status !== "ok" || subscription.plan !== "free" || subscription.overages !== false)) {
+  console.error("TURSO_ZERO_COST_POLICY_NOT_CONFIRMED");
+  process.exitCode = 4;
 }

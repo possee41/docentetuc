@@ -7,6 +7,7 @@ import { getPublicApp } from "./public-app.ts";
 import { getPublicReadDatabase, TURSO_PUBLIC_APP_QUERY, validateTursoSettings } from "./turso-public-catalog.ts";
 import { validatePayload } from "../scripts/initialize-turso-public-catalog.mjs";
 import { syncPublicCatalog } from "../workers/turso-public-catalog-sync.mjs";
+import { checkTursoFreeResourceBudget } from "../workers/turso-resource-budget.mjs";
 
 const publicRow = (overrides: Record<string, unknown> = {}) => ({
   id: "fixture:1", source: "Fixture", external_id: "1", kind: "informacion", category: "Aviso", title: "Dato público",
@@ -16,6 +17,26 @@ const publicRow = (overrides: Record<string, unknown> = {}) => ({
   source_circuit_raw: "", circuit_inference_source: "unknown", last_seen_at: "", last_changed_at: "",
   source_published_at: null, registration_open_at: null, registration_close_at: null, expires_at: null,
   source_status: "UNKNOWN", normalized_status: "UNKNOWN", removed_at: null, circuit_confidence: 0, ...overrides,
+});
+
+test("Turso resource guard requires organization headroom, Free plan, and disabled overages", async () => {
+  const bodies = [
+    { organization: { usage: { rows_read: 100, rows_written: 200, storage_bytes: 300, bytes_synced: 400 } } },
+    { subscription: { plan: "free", overages: false, timeline: "monthly" } },
+  ];
+  let requests = 0;
+  const allowed = await checkTursoFreeResourceBudget({ TURSO_PLATFORM_READ_TOKEN: "test" }, async () =>
+    new Response(JSON.stringify(bodies[requests++]), { status: 200 }));
+  assert.ok(allowed.ok);
+  assert.equal(allowed.metrics?.length, 4);
+  const denied = await checkTursoFreeResourceBudget({ TURSO_PLATFORM_READ_TOKEN: "test" }, async () =>
+    new Response("{}", { status: 403 }));
+  assert.deepEqual(denied, { ok: false, reason: "ORG_USAGE_FORBIDDEN" });
+  const overageBodies = [bodies[0], { subscription: { plan: "free", overages: true } }];
+  let overageRequest = 0;
+  const overagesEnabled = await checkTursoFreeResourceBudget({ TURSO_PLATFORM_READ_TOKEN: "test" }, async () =>
+    new Response(JSON.stringify(overageBodies[overageRequest++]), { status: 200 }));
+  assert.deepEqual(overagesEnabled, { ok: false, reason: "OVERAGES_MUST_BE_DISABLED" });
 });
 
 test("Turso catalog query uses the public publication projection and excludes private tables", () => {
@@ -108,6 +129,18 @@ test("sync kill switch avoids touching D1 or Turso", async () => {
   assert.deepEqual(result, { status: "disabled" });
 });
 
+test("Turso resource quota blocks the sync before opening D1 or the database", async () => {
+  let d1Read = false, tursoOpened = false;
+  const result = await syncPublicCatalog({ TURSO_SYNC_ENABLED: "true", TURSO_DATABASE_URL: "libsql://test.turso.io",
+    TURSO_SYNC_AUTH_TOKEN: "secret", TURSO_PLATFORM_READ_TOKEN: "platform-secret",
+    DB: { prepare() { d1Read = true; throw new Error("D1 must remain untouched"); } } },
+  { checkResourceBudget: async () => ({ ok: false, reason: "USAGE_HEADROOM_LOW" }),
+    createClient() { tursoOpened = true; throw new Error("Turso database must remain untouched"); } });
+  assert.deepEqual(result, { status: "resource_budget", reason: "USAGE_HEADROOM_LOW" });
+  assert.equal(d1Read, false);
+  assert.equal(tursoOpened, false);
+});
+
 test("daily D1 read budget blocks the sync before any D1 query", async () => {
   let d1Read = false, lockHeld = false;
   const createClient = () => ({
@@ -121,8 +154,9 @@ test("daily D1 read budget blocks the sync before any D1 query", async () => {
     close() {},
   });
   const result = await syncPublicCatalog({ TURSO_SYNC_ENABLED: "true", TURSO_DATABASE_URL: "libsql://test.turso.io",
-    TURSO_SYNC_AUTH_TOKEN: "secret", DB: { prepare() { d1Read = true; throw new Error("D1 must remain untouched"); } } },
-  { createClient, now: () => Date.parse("2026-12-02T00:00:00Z") });
+    TURSO_SYNC_AUTH_TOKEN: "secret", TURSO_PLATFORM_READ_TOKEN: "platform-secret",
+    DB: { prepare() { d1Read = true; throw new Error("D1 must remain untouched"); } } },
+  { createClient, checkResourceBudget: async () => ({ ok: true }), now: () => Date.parse("2026-12-02T00:00:00Z") });
   assert.deepEqual(result, { status: "daily_budget" });
   assert.equal(d1Read, false);
   assert.equal(lockHeld, false);
@@ -165,9 +199,10 @@ test("isolated sync worker upserts only the public projection and skips unchange
     },
     close() {},
   });
-  const env = { TURSO_SYNC_ENABLED: "true", TURSO_DATABASE_URL: "libsql://test.turso.io", TURSO_SYNC_AUTH_TOKEN: "secret", DB: db };
-  const first = await syncPublicCatalog(env, { createClient, now: () => Date.parse("2026-12-02T00:00:00Z") });
-  const second = await syncPublicCatalog(env, { createClient, now: () => Date.parse("2026-12-02T00:15:00Z") });
+  const env = { TURSO_SYNC_ENABLED: "true", TURSO_DATABASE_URL: "libsql://test.turso.io", TURSO_SYNC_AUTH_TOKEN: "secret",
+    TURSO_PLATFORM_READ_TOKEN: "platform-secret", DB: db };
+  const first = await syncPublicCatalog(env, { createClient, checkResourceBudget: async () => ({ ok: true }), now: () => Date.parse("2026-12-02T00:00:00Z") });
+  const second = await syncPublicCatalog(env, { createClient, checkResourceBudget: async () => ({ ok: true }), now: () => Date.parse("2026-12-02T00:15:00Z") });
   assert.deepEqual(first, { status: "ok", publications: 1, d1RowsRead: 2, changed: 1, deleted: 0, syncSources: 1,
     publicNews: 0, publicNewsSources: 0, publicRevisions: 0, sourceCoverage: 0 });
   assert.deepEqual(second, { status: "ok", publications: 1, d1RowsRead: 2, changed: 0, deleted: 0, syncSources: 1,

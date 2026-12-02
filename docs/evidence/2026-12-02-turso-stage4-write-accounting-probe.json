@@ -1,0 +1,57 @@
+{
+  "checkedAt": "2026-12-02T08:16:01.316Z",
+  "organization": "possee41",
+  "database": "docentetuc-public-test",
+  "scope": "database-only",
+  "syntheticLogicalOperations": 3,
+  "monthlyMeasurements": {
+    "before": {
+      "rows_read": 326533,
+      "rows_written": 181645,
+      "storage_bytes": 90112,
+      "bytes_synced": 0
+    },
+    "afterInsert": {
+      "rows_read": 326533,
+      "rows_written": 181645,
+      "storage_bytes": 90112,
+      "bytes_synced": 0
+    },
+    "afterUpdate": {
+      "rows_read": 326533,
+      "rows_written": 181645,
+      "storage_bytes": 90112,
+      "bytes_synced": 0
+    },
+    "afterDelete": {
+      "rows_read": 326533,
+      "rows_written": 181645,
+      "storage_bytes": 90112,
+      "bytes_synced": 0
+    }
+  },
+  "deltas": {
+    "afterInsert": {
+      "rows_read": 0,
+      "rows_written": 0,
+      "storage_bytes": 0,
+      "bytes_synced": 0
+    },
+    "afterUpdate": {
+      "rows_read": 0,
+      "rows_written": 0,
+      "storage_bytes": 0,
+      "bytes_synced": 0
+    },
+    "afterDelete": {
+      "rows_read": 0,
+      "rows_written": 0,
+      "storage_bytes": 0,
+      "bytes_synced": 0
+    }
+  },
+  "cleanup": "complete",
+  "githubRunId": "46839653897",
+  "sourceSha": "62f8360",
+  "note": "All four immediate monthly usage snapshots remained unchanged after the three row operations; this indicates the endpoint does not expose immediate counter deltas. The synthetic row was deleted."
+}

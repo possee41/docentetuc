@@ -1,4 +1,5 @@
 import { createClient } from "@libsql/client/web";
+import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
 
 // A defensive ceiling aligned with the per-run D1 read budget, not the 440-row
 // home-screen slice. Exceeding it fails closed before any Turso writes.
@@ -231,7 +232,10 @@ async function reconcileAuxiliary(client, projection) {
 
 export async function syncPublicCatalog(env, dependencies = {}) {
   if (env.TURSO_SYNC_ENABLED !== "true") return { status: "disabled" };
-  if (!env.DB || !env.TURSO_DATABASE_URL || !env.TURSO_SYNC_AUTH_TOKEN) throw new Error("TURSO_SYNC_NOT_CONFIGURED");
+  if (!env.DB || !env.TURSO_DATABASE_URL || !env.TURSO_SYNC_AUTH_TOKEN || !env.TURSO_PLATFORM_READ_TOKEN)
+    throw new Error("TURSO_SYNC_NOT_CONFIGURED");
+  const resourceBudget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env, dependencies.fetcher || fetch);
+  if (!resourceBudget.ok) return { status: "resource_budget", reason: resourceBudget.reason };
   const createRemoteClient = dependencies.createClient || createClient;
   const now = (dependencies.now || Date.now)();
   const utcDay = new Date(now).toISOString().slice(0, 10);
