@@ -33,6 +33,12 @@ La evidencia más reciente disponible en el checkout (`2026-12-02-turso-stage4-o
 
 Cloudflare tampoco está autorizado en esta rama: el canary anterior quedó bloqueado antes de pasos por la política del environment `juntas-production`; el informe de solo lectura disponible marca `ANALYTICS_STALE` (5.820.987 ms frente a máximo 1.800.000 ms) y no consultó SQL de D1. No repetir ni eludir ese guard. El gate actual requiere ambas protecciones, pero todavía no puede producir una pareja de evidencias válida en esta rama. La evidencia debe corresponder al mismo SHA/operación, ser posterior a 30 minutos y estar dentro del mismo grupo de concurrencia.
 
+## Conciliación de ramas candidatas
+
+La rama de recuperación de Noticias `origin/release/news-recovery-consolidation-20261202` agrega `migrations/0036_news_sync_status.sql`, por eso el outbox queda numerado como 0037. Su diff también elimina los artefactos Turso al venir de otra base consolidada; no se debe fusionar completa ni aceptar esas eliminaciones. El candidato `origin/candidate/comunicados-quota-guard-20261202`, `origin/fix/sime-recovery-integral-20261202` y `origin/recovery/capacitaciones-20261202` muestran el mismo patrón: conservan cambios fuente propios pero eliminan la integración Turso heredada ausente de su base. La referencia `origin/release/production-consolidated-20261202-final` también no contiene la integración. Ninguna de esas ramas fue modificada.
+
+Al conciliar, conservar los commits funcionales de cada candidato por revisión/cherry-pick selectivo sobre la referencia consolidada vigente, mantener `0036_news_sync_status.sql` y el outbox 0037, y resolver cualquier cambio concurrente de receptores antes de aplicar triggers. Verificar el hash de esquema y volver a correr la suite local. No hacer merge de borrados de `workers/turso-*`, workflows Turso ni migraciones por ausencia en una rama base.
+
 ## Consumo y capacidad
 
 No se repitió benchmark remoto. La medición sintética remota previa cubrió 10.000 publicaciones y 100 Noticias; reportó p50 de 118,53 ms para búsqueda de capacitaciones, 398,84 ms para página de cursor 2, 119,92 ms para detalle, 122,17 ms para llamados y 124,97 ms para Comunicados. Es latencia desde el runner, no CPU facturable ni perfil de tráfico de usuarios. El test de la base remota está en `docs/evidence/2026-12-02-turso-public-catalog-remote.json`.
