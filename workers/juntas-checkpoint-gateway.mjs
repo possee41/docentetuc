@@ -12,7 +12,7 @@ const reply = (body, status = 200) => Response.json(body, { status, headers: { "
 
 const operations = {
   prior: (db, [id]) => root(id) && db.prepare("SELECT status,last_success_at FROM juntas_import_checkpoint WHERE root_id=?").bind(id),
-  noticePrior: (db, [id]) => roots.get(id) === "Comunicados" && db.prepare("SELECT id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.noticeKey') END AS notice_key,CASE WHEN json_valid(metadata) AND json_extract(metadata,'$.official.bodyHash') IS NOT NULL THEN '' ELSE summary END AS summary,source_published_at FROM publications WHERE source='Padrones y Comunicados' AND id LIKE 'notice:' || ? || ':%' ORDER BY source_published_at DESC,id LIMIT 1000").bind(id),
+  noticePrior: (db, [id]) => roots.get(id) === "Comunicados" && db.prepare("SELECT id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.noticeKey') END AS notice_key,CASE WHEN json_valid(metadata) AND json_extract(metadata,'$.official.bodyHash') IS NOT NULL THEN '' ELSE summary END AS summary,source_published_at FROM publications WHERE source='Padrones y Comunicados' AND id >= 'notice:' || ?1 || ':' AND id < 'notice:' || ?1 || ';' ORDER BY source_published_at DESC,id LIMIT 1000").bind(id),
   init: (db, [id, category, state]) => root(id) && roots.get(id) === category && validText(state, 100_000) &&
     db.prepare("INSERT OR IGNORE INTO juntas_import_checkpoint(root_id,category,state_json,status) VALUES(?,?,?,'PARTIAL')").bind(id, category, state),
   claim: (db, [owner, until, now, id, clock]) => root(id) && validText(owner, 80) && validDate(until) && validDate(now) && validDate(clock) &&

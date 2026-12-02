@@ -301,3 +301,31 @@ test("an expired Drive page token restarts its folder without deleting confirmed
   assert.equal(expired, true);
   h.sqlite.close();
 });
+
+test("Comunicados: sin cambios tras vencer la ventana diaria no consulta el prior; un cambio real sí", async () => {
+  const h = isolatedD1();
+  try {
+    const base = "COMUNICADO\n27/11/2026\nAviso A\nTexto A\nCOMUNICADO\n26/11/2026\nAviso B\nTexto B";
+    let body = base;
+    const source = ["com-doc", "Comunicados", "Inicial y Primaria", "https://docs.google.com/document/d/345678901234567890123456789012/edit"];
+    const seen = [];
+    const db = { ...h.db, prepare: query => { seen.push(query); return h.db.prepare(query); } };
+    const options = { db, now: new Date("2026-11-27T12:00:00Z"), sourceFetch: async () => new Response(body), sources: [source],
+      maxRequests: 5, maxPublicationWrites: 5, refreshAfterMs: 86_400_000 };
+    const first = await runJuntasCheckpoint(options);
+    assert.equal(first.completed, true);
+    assert.ok(first.created >= 3);
+    seen.length = 0;
+    const same = await runJuntasCheckpoint({ ...options, now: new Date("2026-11-28T13:00:00Z") });
+    assert.equal(same.sourceRequests, 1);
+    assert.equal(same.publicationAttempts, 0);
+    assert.equal(seen.some(query => query.includes("$.official.noticeKey")), false,
+      "sin cambios: no debe consultar el prior después de vencer refreshAfterMs");
+    body = base + "\nCOMUNICADO\n28/11/2026\nAviso C\nTexto C";
+    const changed = await runJuntasCheckpoint({ ...options, now: new Date("2026-11-29T14:00:00Z") });
+    assert.ok(changed.created >= 1);
+    assert.ok(seen.some(query => query.includes("$.official.noticeKey")), "cambio real: debe consultar el prior");
+    assert.ok(seen.some(query => query.includes("id >= 'notice:'")), "debe usar el rango indexado");
+    assert.equal(seen.some(query => query.includes("id LIKE 'notice:'")), false, "no debe volver al LIKE de source completo");
+  } finally { h.sqlite.close(); }
+});
