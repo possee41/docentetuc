@@ -17,10 +17,28 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: daily-production-source-writes
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
+  quota:
+    if: >-
+      github.repository == 'possee41/docentetuc' &&
+      github.ref == 'refs/heads/fix/navigation-community-1.1' &&
+      github.run_attempt == 1 &&
+      vars.DAILY_PRODUCTION_ENABLED == 'true' && vars.DAILY_PRODUCTION_APPROVED == 'true' &&
+      (
+        ((github.event_name == 'schedule' && github.event.schedule == '7 9 * * *' && vars.DAILY_PRODUCTION_SIME_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.source == 'sime' && inputs.confirm_sime_recovery && github.actor_id == '296786704' && vars.SIME_PRODUCTION_RECOVERY_ENABLED == 'true')) ||
+        (((github.event_name == 'schedule' && github.event.schedule == '7 10 * * *') || (github.event_name == 'workflow_dispatch' && inputs.source == 'infd')) && vars.DAILY_PRODUCTION_INFD_ENABLED == 'true') ||
+        (((github.event_name == 'schedule' && github.event.schedule == '37 10 * * *') || (github.event_name == 'workflow_dispatch' && inputs.source == 'cenet')) && vars.DAILY_PRODUCTION_CENET_ENABLED == 'true')
+      )
+    uses: ./.github/workflows/cloudflare-quota-gate.yml
+    with:
+      source: ${{ inputs.source || (github.event.schedule == '7 9 * * *' && 'sime') || (github.event.schedule == '7 10 * * *' && 'infd') || (github.event.schedule == '37 10 * * *' && 'cenet') }}
+      d1_run_rows_read: 100000
+      d1_run_rows_written: 10000
+      worker_run_requests: 1000
   sync:
+    needs: quota
     if: >-
       github.repository == 'possee41/docentetuc' &&
       github.ref == 'refs/heads/fix/navigation-community-1.1' &&

@@ -6,10 +6,19 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: infd-import-pilot
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
+  quota:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/1.2-sync-integration'
+    uses: ./.github/workflows/cloudflare-quota-gate.yml
+    with:
+      source: infod
+      d1_run_rows_read: 25000
+      d1_run_rows_written: 2500
+      worker_run_requests: 1000
   import:
+    needs: quota
     if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/1.2-sync-integration'
     runs-on: ubuntu-latest
     environment: infd-pilot

@@ -14,6 +14,17 @@ export const DEFAULT_D1_GUARD_POLICY = Object.freeze({
   analyticsLagReserveRowsWritten: 10_000,
   maxMetricAgeMs: 30 * 60_000,
 });
+export function d1GuardPolicyFromEnv(env = process.env) {
+  const policy = { ...DEFAULT_D1_GUARD_POLICY };
+  const keys = ["runRowsRead", "runRowsWritten", "webReserveRowsRead", "webReserveRowsWritten",
+    "concurrentReserveRowsRead", "concurrentReserveRowsWritten", "analyticsLagReserveRowsRead",
+    "analyticsLagReserveRowsWritten", "maxMetricAgeMs"];
+  for (const key of keys) {
+    const value = env[`D1_GUARD_${key.replace(/[A-Z]/g, letter => `_${letter}`).toUpperCase()}`];
+    if (value !== undefined) policy[key] = /^\d+$/.test(value) ? Number(value) : Number.NaN;
+  }
+  return policy;
+}
 const DEFAULT_ACCOUNT = "6bbc3dae7e111660f0c835677ceffb69";
 const GROUP_LIMIT = 10_000;
 const validCount = value => {
@@ -146,7 +157,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const now = Date.now();
     const usage = await readD1AccountUsage({ token: process.env.CLOUDFLARE_API_TOKEN, account, now });
-    const result = evaluateD1Budget({ ...usage, now });
+    const result = evaluateD1Budget({ ...usage, now, policy: d1GuardPolicyFromEnv() });
     console.log(JSON.stringify({ ...result, groups: usage.groups, databases: usage.databases.size,
       byDatabase: usage.byDatabase }));
     if (!result.ok) process.exitCode = 1;

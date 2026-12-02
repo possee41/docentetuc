@@ -330,7 +330,10 @@ test('workflow diario preparado a las 08:07 permanece inactivo y cierra siempre'
   assert.match(workflow, /preflight_only/);
   assert.match(workflow, /!inputs\.preflight_only/);
   assert.match(workflow, /Require fresh account-wide D1 headroom/);
-  assert.match(workflow, /run: node scripts\/check-d1-free-budget\.mjs/);
+  assert.match(workflow, /run: node scripts\/cloudflare-resource-analytics-report\.mjs/);
+  assert.match(workflow, /D1_GUARD_RUN_ROWS_READ: '100000'/);
+  assert.match(workflow, /WORKER_GUARD_RUN_REQUESTS: '1000'/);
+  assert.match(workflow, /group: cloudflare-account-resource-writes/);
   assert.match(quotaScript, /d1AnalyticsAdaptiveGroups/);
   assert.match(workflow, /needs: \[preflight, quota\]/);
   assert.match(workflow, /inputs\.preflight_only \|\| needs\.quota\.result == 'success'/);

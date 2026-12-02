@@ -17,11 +17,20 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: fdci-import
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
+  quota:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/fdci-gateway-workflow-1-2'
+    uses: ./.github/workflows/cloudflare-quota-gate.yml
+    with:
+      source: fdci
+      d1_run_rows_read: 20000
+      d1_run_rows_written: 2000
+      worker_run_requests: 1000
   import:
-    if: github.repository == 'possee41/docentetuc'
+    needs: quota
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/fdci-gateway-workflow-1-2'
     runs-on: ubuntu-latest
     environment: fdci-import
     timeout-minutes: 10

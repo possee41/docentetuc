@@ -12,7 +12,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: daily-production-source-writes
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
   preflight:
@@ -42,8 +42,17 @@ jobs:
             const prior=history.workflow_runs.find(r=>r.id!==context.runId);
             if(prior&&prior.conclusion!=='success'&&!(context.eventName==='workflow_dispatch'&&process.env.ACK_FAILED_RUN===String(prior.id)))throw Error('PREVIOUS_RUN_REQUIRES_REVIEW');
             core.setOutput('runtime_sha',process.env.JUNTAS_APPROVED_SHA);
-  maintain:
+  quota:
     needs: preflight
+    if: needs.preflight.result == 'success'
+    uses: ./.github/workflows/cloudflare-quota-gate.yml
+    with:
+      source: juntas-maintenance
+      d1_run_rows_read: 100000
+      d1_run_rows_written: 10000
+      worker_run_requests: 1000
+  maintain:
+    needs: [preflight, quota]
     if: needs.preflight.result == 'success'
     runs-on: ubuntu-latest
     environment: juntas-production

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { aggregateOptionalGroups, createCloudflareUsageReport, sumWorkersGroups } from "./cloudflare-resource-analytics-report.mjs";
+import { aggregateOptionalGroups, createCloudflareUsageReport, evaluateWorkersBudget, sumWorkersGroups, workerGuardPolicyFromEnv } from "./cloudflare-resource-analytics-report.mjs";
 
 const now = Date.parse("2026-12-02T12:00:00.000Z");
 const worker = (scriptName, requests, minutesAgo = 5) => ({
@@ -14,9 +14,10 @@ test("Workers aggregates requests, errors and subrequests by script with a fresh
   assert.equal(usage.requests, 120);
   assert.equal(usage.errors, 4);
   assert.equal(usage.subrequests, 360);
-  assert.equal(usage.maxCpuTimeP99Ms, 7.5);
+  assert.equal(usage.maxCpuTimeP99Raw, 7.5);
   assert.equal(usage.latestTimestamp, now - 5 * 60_000);
   assert.equal(usage.byScript.docentetuc.requests, 100);
+  assert.equal(usage.byScript.docentetuc.maxCpuTimeP99Raw, 7.5);
 });
 
 test("missing or incomplete Workers data never becomes zero", () => {
@@ -32,6 +33,16 @@ test("optional dataset totals are timestamped and no data is explicit", () => {
   });
   assert.equal(aggregateOptionalGroups([], () => 0).status, "NO_DATA");
   assert.throws(() => aggregateOptionalGroups([{ sum: { cpuTime: null }, dimensions: { datetime: "2026-12-02T11:45:00Z" } }], g => g.sum.cpuTime), /ANALYTICS_INVALID/);
+});
+
+test("Workers quota fails closed for stale data and includes run, web, concurrency and lag reserves", () => {
+  const safe = evaluateWorkersBudget({ requests: 832, observedThrough: new Date(now - 5 * 60_000).toISOString(), now });
+  assert.equal(safe.ok, true);
+  assert.equal(safe.projectedRequests, 36_832);
+  assert.equal(safe.requestHeadroom, 63_168);
+  assert.equal(evaluateWorkersBudget({ requests: 1, observedThrough: new Date(now - 31 * 60_000).toISOString(), now }).reason,
+    "WORKERS_ANALYTICS_STALE");
+  assert.equal(workerGuardPolicyFromEnv({ WORKER_GUARD_RUN_REQUESTS: "bad" }).runRequests, Number.NaN);
 });
 
 test("full report queries daily account D1, Workers, DO and storage without exposing token", async () => {

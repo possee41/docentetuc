@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  D1_FREE_LIMITS, DEFAULT_D1_GUARD_POLICY, d1AccountUsageQuery,
+  D1_FREE_LIMITS, DEFAULT_D1_GUARD_POLICY, d1AccountUsageQuery, d1GuardPolicyFromEnv,
   evaluateD1Budget, readD1AccountUsage, sumD1AnalyticsGroups,
 } from "./check-d1-free-budget.mjs";
 
@@ -65,6 +65,13 @@ test("presupuesto insuficiente y valores malformados detienen el pase", () => {
   assert.equal(evaluateD1Budget({ rowsRead: "bad", rowsWritten: 0, observedThrough: now, now }).reason, "ANALYTICS_INVALID");
   assert.equal(D1_FREE_LIMITS.rowsRead, 5_000_000);
   assert.equal(D1_FREE_LIMITS.rowsWritten, 100_000);
+});
+
+test("per-source D1 cap inputs are explicit and invalid values fail closed", () => {
+  assert.equal(d1GuardPolicyFromEnv({ D1_GUARD_RUN_ROWS_READ: "25000" }).runRowsRead, 25000);
+  const invalid = evaluateD1Budget({ rowsRead: 0, rowsWritten: 0, observedThrough: now - 1, now,
+    policy: d1GuardPolicyFromEnv({ D1_GUARD_RUN_ROWS_READ: "unbounded" }) });
+  assert.equal(invalid.reason, "ANALYTICS_INVALID");
 });
 
 test("lectura de API usa límite de inicio del día UTC, autentica sin filtrar token y valida respuesta", async () => {

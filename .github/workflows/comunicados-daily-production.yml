@@ -17,7 +17,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: daily-production-source-writes
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
   preflight:
@@ -57,9 +57,13 @@ jobs:
         with:
           node-version: '24'
       - name: Require fresh account-wide D1 headroom
-        run: node scripts/check-d1-free-budget.mjs
+        run: node scripts/cloudflare-resource-analytics-report.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          QUOTA_SOURCE: comunicados
+          D1_GUARD_RUN_ROWS_READ: '100000'
+          D1_GUARD_RUN_ROWS_WRITTEN: '10000'
+          WORKER_GUARD_RUN_REQUESTS: '1000'
   maintain:
     needs: [preflight, quota]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && (inputs.preflight_only || needs.quota.result == 'success') }}
