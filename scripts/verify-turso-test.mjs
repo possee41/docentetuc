@@ -12,11 +12,20 @@ const transfer = { requests: 0, requestBytes: 0, responseBytes: 0 };
 const originalFetch = globalThis.fetch.bind(globalThis);
 globalThis.fetch = async (input, init) => {
   transfer.requests++;
+  let requestInput = input, requestInit = init;
   const body = init?.body;
-  if (typeof body === "string") transfer.requestBytes += Buffer.byteLength(body);
+  if (body instanceof ReadableStream) {
+    const [outgoing, measuring] = body.tee();
+    requestInit = { ...init, body: outgoing };
+    transfer.requestBytes += (await new Response(measuring).arrayBuffer()).byteLength;
+  } else if (typeof body === "string") transfer.requestBytes += Buffer.byteLength(body);
   else if (body instanceof ArrayBuffer) transfer.requestBytes += body.byteLength;
   else if (ArrayBuffer.isView(body)) transfer.requestBytes += body.byteLength;
-  const response = await originalFetch(input, init);
+  else if (body instanceof Blob) transfer.requestBytes += body.size;
+  else if (input instanceof Request && !body) {
+    transfer.requestBytes += (await input.clone().arrayBuffer()).byteLength;
+  }
+  const response = await originalFetch(requestInput, requestInit);
   transfer.responseBytes += (await response.clone().arrayBuffer()).byteLength;
   return response;
 };
@@ -26,6 +35,7 @@ const { readTursoPublicCatalog, TURSO_PUBLIC_APP_QUERY } = await import("../lib/
 const fixture = JSON.parse(await readFile(new URL("../fixtures/turso-public-catalog.synthetic.json", import.meta.url), "utf8"));
 const client = createClient({ url: databaseUrl, authToken });
 const samples = [];
+let transaction;
 let report;
 try {
   const started = performance.now();
@@ -48,7 +58,6 @@ try {
   }
 
   let writeProbeRejected = false;
-  let transaction;
   try {
     transaction = await client.transaction("write");
     await transaction.execute({ sql: "UPDATE publications SET title=title WHERE id=?", args: [fixture.publications[0].id] });
