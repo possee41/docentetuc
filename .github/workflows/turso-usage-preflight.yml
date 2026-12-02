@@ -38,6 +38,7 @@ jobs:
         env:
           TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
           TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_DATABASE_NAME: docentetuc-public-test
           TURSO_USAGE_MAX_PERCENT: '75'
           TURSO_USAGE_REPORT_FILE: turso-organization-usage.json
         run: node scripts/check-turso-free-usage.mjs
