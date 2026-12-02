@@ -34,8 +34,8 @@ jobs:
     uses: ./.github/workflows/cloudflare-quota-gate.yml
     with:
       source: ${{ inputs.source || (github.event.schedule == '7 9 * * *' && 'sime') || (github.event.schedule == '7 10 * * *' && 'infd') || (github.event.schedule == '37 10 * * *' && 'cenet') }}
-      d1_run_rows_read: 100000
-      d1_run_rows_written: 10000
+      d1_run_rows_read: 50000
+      d1_run_rows_written: 5000
       worker_run_requests: 1000
   sync:
     needs: quota
@@ -105,8 +105,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DAILY_IMPORT_SECRET: ${{ secrets.IMPORT_SECRET }}
           D1_RUNTIME_GUARD_ENABLED: 'true'
-          D1_RUNTIME_MAX_ROWS_READ: '100000'
-          D1_RUNTIME_MAX_ROWS_WRITTEN: '10000'
+          D1_RUNTIME_MAX_ROWS_READ: '50000'
+          D1_RUNTIME_MAX_ROWS_WRITTEN: '5000'
           WORKER_RUNTIME_MAX_REQUESTS: '1000'
           D1_RUNTIME_MAX_ROWS_PER_REQUEST: '5000'
           D1_RUNTIME_MAX_WRITES_PER_REQUEST: '100'
