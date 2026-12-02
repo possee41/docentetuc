@@ -7,7 +7,7 @@ import { runPublicSourceImport } from "../scripts/import-public-sources.mjs";
 import { APP_PUBLICATIONS_QUERY } from "./app-publications-query.ts";
 import { officialMetadata } from "./official-publication.ts";
 import { extractJuntaNotices } from "./junta-notices.ts";
-import { prepareJuntaImport } from "./public-source-import.ts";
+import { prepareJuntaImport, prepareTrainingImport } from "./public-source-import.ts";
 
 const secret = "synthetic_public_import_secret_123456";
 const endpoint = "https://example.test/api/internal/public-source-import/juntas";
@@ -15,6 +15,20 @@ const now = new Date("2026-10-22T15:00:00Z");
 const docUrl = "https://docs.google.com/document/d/123456789012345678901234567890/edit";
 const folderUrl = "https://drive.google.com/drive/folders/123456789012345678901234567890?resourcekey=0-synthetic";
 const noticeText = `COMUNICADO\n22/10/2026\nACTO DE DESIGNACIÓN\nFECHA DE DESIGNACIÓN: 26/10/2026 09:00\nLUGAR: Escuela Central\nLLAMADO ABIERTO\n22/10/2026\nPDVC-20261022-44\nINSCRIPCIÓN SIME: 22/10/2026 al 25/10/2026`;
+
+test("importación de capacitación mantiene separado el cierre de inscripción y el fin confirmado del curso", async () => {
+  const registrationClosesAt = "2026-04-13T22:00:00-03:00", courseEndsAt = "2026-05-28T23:59:59-03:00";
+  const prepared = await prepareTrainingImport({ id: "cenet:2026:1:sample", externalId: "2026:1:sample", title: "Curso",
+    summary: "Resumen", level: "Docentes", area: "Historia", modality: "Virtual", startsAt: "2026-04-16T00:00:00-03:00",
+    endsAt: registrationClosesAt, status: "inscripción cerrada", officialUrl: "https://cenet.inet.edu.ar/curso",
+    metadata: { entity: "course", trainingId: "sample", registrationOpensAt: "2026-04-10T22:00:00-03:00",
+      registrationClosesAt, courseEndsAt, dateStatus: "confirmed", source: "CeNET / INET" }, raw: "official" },
+    "CeNET / INET", new Date("2026-12-02T12:00:00-03:00"));
+  assert.equal(prepared.registrationCloseAt, registrationClosesAt);
+  assert.equal(prepared.endsAt, courseEndsAt);
+  assert.equal(prepared.expiresAt, courseEndsAt);
+  assert.equal(prepared.normalizedStatus, "EXPIRED");
+});
 
 function localD1() {
   const sqlite = new DatabaseSync(":memory:");

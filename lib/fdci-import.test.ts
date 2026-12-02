@@ -43,6 +43,33 @@ test("la selección consulta un solo detalle y conserva la fecha oficial de la c
   assert.equal(result.items[0].registrationCloseAt, "2026-10-19T08:00:00-03:00");
 });
 
+test("la comisión oficial 5446 cerrada se extrae puntualmente con horarios, cupos y fin de cursado", async () => {
+  const officialCourse = { capacitacion_id: 2699, nombre: "Historia de Tucumán desde la mirada local del arte", token: "WjvMZEmw",
+    slug: "historia-de-tucuman-desde-la-mirada-local-del-arte-cierre-de-los-ingenios-las-luchas-sociales-y-culturales" };
+  const officialCommission = { id: 5446, capacitacion_id: 2699, fecha_apertura_preinscripcion: "2026-04-10 22:00:00",
+    fecha_cierre_preinscripcion: "2026-04-13 22:00:00", fecha_inicio: "2026-04-16", fecha_fin: "2026-05-28",
+    comision_cerrada: 0, isActivePre: 0, cupo: 70, cupo_preinscripcion: 140, cupo_disponible_pre: 0 };
+  const selected = { token: officialCourse.token, slug: officialCourse.slug, commissionId: "5446" };
+  const fetcher = async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("getCapaActivas")) return Response.json([]); // Closed commissions are absent from the active feed.
+    if (url.endsWith("getRestoCapas")) return Response.json([officialCourse]);
+    if (url.endsWith("getCupo")) return Response.json({ comisiones: [officialCommission] });
+    throw new Error("unexpected URL");
+  };
+  const collected = await collectFdci(fetcher, selected, "single", new Date("2026-12-02T12:00:00-03:00"));
+  assert.equal(collected.failures, 0);
+  assert.deepEqual(collected.items.map(item => item.id), ["fdci:commission:5446"]);
+  const item = collected.items[0];
+  assert.equal(item.registrationOpenAt, "2026-04-10T22:00:00-03:00");
+  assert.equal(item.registrationCloseAt, "2026-04-13T22:00:00-03:00");
+  assert.equal(item.startsAt, "2026-04-16T00:00:00-03:00");
+  assert.equal(item.endsAt, "2026-05-28T23:59:59-03:00");
+  assert.equal(item.normalizedStatus, "EXPIRED");
+  assert.equal(JSON.parse(item.metadata).capacity, 70);
+  assert.equal(JSON.parse(item.metadata).preCapacity, 140);
+});
+
 test("la importación puntual envía un lote, sin marcar éxito del catálogo ni ausencias", async () => {
   const { items, failures, coursesFetched } = await collectFdci(async (input: RequestInfo | URL) => Response.json(String(input).endsWith("getCupo") ? { comisiones: [commission] } : String(input).endsWith("getRestoCapas") ? [course] : []), selection);
   const modes: string[] = [];

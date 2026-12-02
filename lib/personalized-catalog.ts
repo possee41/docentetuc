@@ -2,7 +2,7 @@ import { designationFacts } from "./designations.ts";
 import { isEligibleMatchResult, profileMatch, type MatchProfile, type MatchPublication } from "./matching.ts";
 import { hasOfficialTopic, officialLifecycle, officialMetadata } from "./official-publication.ts";
 import { publicationLifecycle } from "./publication-lifecycle.ts";
-import { enrollmentState, parseTrainingMetadata } from "./training.ts";
+import { enrollmentState, parseTrainingMetadata, trainingCourseFinished } from "./training.ts";
 import type { Profile, Publication } from "./types.ts";
 
 export type PersonalKind = "vacante" | "capacitacion";
@@ -37,6 +37,7 @@ export function publicationForMatch(publication: Publication): MatchPublication 
 export function publicationLifecycleForDisplay(item: Publication, now = new Date()) {
   if (item.kind === "capacitacion") {
     if (item.normalized_status === "REMOVED_FROM_SOURCE" || item.source_status === "REMOVED_FROM_SOURCE") return "REMOVED_FROM_SOURCE";
+    if (trainingCourseFinished(parseTrainingMetadata(item.metadata), now)) return "EXPIRED";
     const state = enrollmentForDisplay(item, now);
     return state === "ABIERTA" ? "ACTIVE" : state === "PROXIMAMENTE" || state === "ABRE_HOY" ? "UPCOMING" : state === "CERRADA" ? "CLOSED" : "UNKNOWN";
   }
@@ -54,10 +55,14 @@ export function enrollmentForDisplay(item: Publication, now = new Date()) {
   return enrollmentState(parseTrainingMetadata(item.metadata), item.source_status || item.status, item.normalized_status, now);
 }
 
+export function isFinishedTrainingForDisplay(item: Publication, now = new Date()) {
+  return item.kind === "capacitacion" && trainingCourseFinished(parseTrainingMetadata(item.metadata), now);
+}
+
 export function eligiblePersonalPublication(item: Publication, profile: Profile, kind: PersonalKind, now = new Date()) {
   if (item.kind !== kind || officialMetadata(item)?.canonicalId) return false;
   if (kind === "vacante" && (!hasOfficialTopic(item, "INSCRIPCION_SIME") || !["ACTIVE", "UPCOMING"].includes(publicationLifecycleForDisplay(item, now)))) return false;
-  if (kind === "capacitacion" && !["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForDisplay(item, now))) return false;
+  if (kind === "capacitacion" && (trainingCourseFinished(parseTrainingMetadata(item.metadata), now) || !["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForDisplay(item, now)))) return false;
   const match = profileMatch(publicationForMatch(item), matchProfileFromUser(profile));
   if (isEligibleMatchResult(match, profile.personal_match_threshold)) return true;
   // SIME often omits territory/shift. Keep two supported preferences visible in

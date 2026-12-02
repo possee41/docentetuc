@@ -23,7 +23,7 @@ export async function requestJson(url, options = {}, fetcher = fetch) {
 }
 
 /** @returns {Promise<{items: import("../lib/fdci-import.ts").FdciImport[], failures: number, diagnostics?: FdciDiagnostics, coursesFetched: number, coursesAvailable?: number, commissionsExamined?: number, activeCommissions?: number}>} */
-export async function collectFdci(fetcher = fetch, selection, scope = "full") {
+export async function collectFdci(fetcher = fetch, selection, scope = "full", now = new Date()) {
   const active = await requestJson(`${FDCI}/gestionCapas/getCapaActivas`, {}, fetcher);
   const courses = await requestJson(`${FDCI}/gestionCapas/getRestoCapas`, {}, fetcher);
   if (!Array.isArray(active) || !Array.isArray(courses)) throw new Error("FDCI_SCHEMA_CHANGED");
@@ -68,7 +68,7 @@ export async function collectFdci(fetcher = fetch, selection, scope = "full") {
     }
   }
   // The same commission can occur in active and detail responses.
-  const items = await prepareFdciImports(candidates, commissions);
+  const items = await prepareFdciImports(candidates, commissions, now);
   if (selection && !items.some((item) => item.id === `fdci:commission:${selection.commissionId}`)) throw new Error("FDCI_COMMISSION_NOT_FOUND");
   return { items: selection ? items.filter((item) => item.id === `fdci:commission:${selection.commissionId}`) : scope === "active" ? items.filter((item) => activeCommissionIds.has(item.externalId)) : items,
     failures, diagnostics, coursesFetched: coursesExamined, coursesAvailable: candidates.length,

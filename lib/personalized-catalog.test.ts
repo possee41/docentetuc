@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { eligiblePersonalPublication, hasPersonalCriteria, personalizedCatalogPage, publicationForMatch, publicationLifecycleForDisplay, PERSONAL_CATALOG_SQL, PERSONAL_PAGE_SIZE, PERSONAL_SCAN_SIZE } from "./personalized-catalog.ts";
+import { eligiblePersonalPublication, hasPersonalCriteria, isFinishedTrainingForDisplay, personalizedCatalogPage, publicationForMatch, publicationLifecycleForDisplay, PERSONAL_CATALOG_SQL, PERSONAL_PAGE_SIZE, PERSONAL_SCAN_SIZE } from "./personalized-catalog.ts";
 import { profileMatch } from "./matching.ts";
 import { emptyPersonalFilters, parsePersonalFilters, passesPersonalFilters } from "./personalized-filters.ts";
 import type { Profile, Publication } from "./types.ts";
@@ -140,4 +140,16 @@ test("recorre 7.200 publicaciones y encuentra coincidencias después del registr
   } while (filteredCursor);
   assert.deepEqual(filtered, ["p:7199"]);
   sqlite.close();
+});
+
+test("Finalizadas usa solo el fin oficial confirmado y excluye el curso de recomendación personal", () => {
+  const finished = row("capacitacion", JSON.stringify({ ...JSON.parse(training), dateStatus: "confirmed",
+    courseEndsAt: "2026-05-28T23:59:59-03:00" }));
+  const historicNow = new Date("2026-12-02T12:00:00-03:00");
+  assert.equal(isFinishedTrainingForDisplay(finished, historicNow), true);
+  assert.equal(publicationLifecycleForDisplay(finished, historicNow), "EXPIRED");
+  assert.equal(eligiblePersonalPublication(finished, profile, "capacitacion", historicNow), false);
+  const tentative = row("capacitacion", JSON.stringify({ ...JSON.parse(training), dateStatus: "tentative",
+    courseEndsAt: "2026-05-28T23:59:59-03:00" }));
+  assert.equal(isFinishedTrainingForDisplay(tentative, historicNow), false);
 });

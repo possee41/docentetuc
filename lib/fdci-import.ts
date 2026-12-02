@@ -1,7 +1,7 @@
 import { inferCircuit } from "./circuits.ts";
 import { publicationLifecycle } from "./publication-lifecycle.ts";
 import { hashSourceSnapshot } from "./sync-diff.ts";
-import { mergeTrainingData, type OfficialCommission, type OfficialCourse } from "./training.ts";
+import { mergeTrainingData, trainingCourseFinished, type OfficialCommission, type OfficialCourse } from "./training.ts";
 
 export const FDCI_BATCH_SIZE = 5;
 const FDCI_METADATA_LIMIT = 6000;
@@ -56,7 +56,7 @@ export async function prepareFdciImports(courses: OfficialCourse[], commissions:
       status: item.status, officialUrl: item.officialUrl, metadata, contentHash,
       sourceUpdatedAt: item.sourceUpdatedAt && Number.isFinite(Date.parse(item.sourceUpdatedAt)) ? item.sourceUpdatedAt : null,
       registrationOpenAt, registrationCloseAt, expiresAt,
-      normalizedStatus: publicationLifecycle({ sourceStatus: item.status, sourceStatusIsExplicit: true, registrationOpenAt, registrationCloseAt, expiresAt, dateStatus: item.metadata.dateStatus, now }),
+      normalizedStatus: trainingCourseFinished(item.metadata, now) ? "EXPIRED" : publicationLifecycle({ sourceStatus: item.status, sourceStatusIsExplicit: true, registrationOpenAt, registrationCloseAt, expiresAt, dateStatus: item.metadata.dateStatus, now }),
       circuit: inferred.normalizedCircuit, sourceCircuitRaw: inferred.sourceCircuitRaw,
       circuitInferenceSource: inferred.circuitInferenceSource, circuitConfidence: inferred.circuitConfidence,
     };

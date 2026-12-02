@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canScheduleTrainingReminder, enrollmentState, mergeTrainingData, openingCountdown, summaryText, trainingReminderKey, trainingStatus } from "./training.ts";
+import { canScheduleTrainingReminder, enrollmentState, mergeTrainingData, openingCountdown, removeRedundantCourseFallbacks, summaryText, trainingCourseFinished, trainingReminderKey, trainingStatus } from "./training.ts";
 
 const now = new Date("2026-09-26T12:00:00-03:00");
 const course = { capacitacion_id: 10, nombre: "Curso oficial", token: "abc", slug: "curso-oficial", niveles: "Secundario" };
@@ -20,7 +20,7 @@ test("calcula estados reales y respeta las fechas límite", () => {
   assert.equal(trainingStatus(commission, new Date("2026-09-28T08:00:00-03:00")), "inscripción abierta");
   assert.equal(trainingStatus(commission, new Date("2026-09-29T12:00:00-03:00")), "inscripción cerrada");
   assert.equal(trainingStatus(commission, new Date("2026-10-05T12:00:00-03:00")), "inscripción cerrada");
-  assert.equal(trainingStatus(commission, new Date("2026-10-11T12:00:00-03:00")), "inscripción cerrada");
+  assert.equal(trainingStatus(commission, new Date("2026-10-11T12:00:00-03:00")), "finalizada");
 });
 
 test("representa varias comisiones de una capacitación por separado", () => {
@@ -100,13 +100,48 @@ test("cupo, apertura ausente y recordatorios no crean oportunidades falsas", () 
 
 test("FDCI conserva cupo cero sin anunciar inscripción disponible", () => {
   const observedAt = new Date("2026-10-20T13:00:00-03:00");
-  const [item] = mergeTrainingData([course], [{ ...commission, id: 6397, fecha_apertura_preinscripcion: "2026-10-19 22:00:00", fecha_cierre_preinscripcion: "2026-10-21 08:00:00", cupo: 300, cupo_preinscripcion: 450, cupo_disponible_pre: 0 }], observedAt);
+  const [item] = mergeTrainingData([course], [{ ...commission, id: 6397, fecha_apertura_preinscripcion: "2026-10-19 22:00:00", fecha_cierre_preinscripcion: "2026-10-21 08:00:00", fecha_inicio: "2026-10-22", fecha_fin: "2026-10-31", cupo: 300, cupo_preinscripcion: 450, cupo_disponible_pre: 0 }], observedAt);
   assert.equal(item.metadata.capacity, 300);
   assert.equal(item.metadata.preCapacity, 450);
   assert.equal(item.metadata.availablePreCapacity, 0);
   assert.equal(item.metadata.registrationOpensAt, "2026-10-19T22:00:00-03:00");
   assert.equal(item.metadata.registrationClosesAt, "2026-10-21T08:00:00-03:00");
   assert.equal(enrollmentState(item.metadata, item.status, "ACTIVE", observedAt), "SIN_CUPO");
+});
+
+test("FDCI comisión 5446 mantiene separados inscripción cerrada y curso finalizado", () => {
+  const observedAt = new Date("2026-12-02T12:00:00-03:00");
+  const officialCommission = { id: 5446, capacitacion_id: 2699, fecha_apertura_preinscripcion: "2026-04-10 22:00:00",
+    fecha_cierre_preinscripcion: "2026-04-13 22:00:00", fecha_inicio: "2026-04-16", fecha_fin: "2026-05-28",
+    comision_cerrada: 0, isActivePre: 0, cupo: 70, cupo_preinscripcion: 140, cupo_disponible_pre: 0 };
+  const [item] = mergeTrainingData([{ ...course, capacitacion_id: 2699 }], [officialCommission], observedAt);
+  assert.equal(item.id, "fdci:commission:5446");
+  assert.equal(item.metadata.registrationOpensAt, "2026-04-10T22:00:00-03:00");
+  assert.equal(item.metadata.registrationClosesAt, "2026-04-13T22:00:00-03:00");
+  assert.equal(item.metadata.courseStartsAt, "2026-04-16T00:00:00-03:00");
+  assert.equal(item.metadata.courseEndsAt, "2026-05-28T23:59:59-03:00");
+  assert.equal(item.metadata.capacity, 70);
+  assert.equal(item.metadata.preCapacity, 140);
+  assert.equal(item.status, "finalizada");
+  assert.equal(trainingCourseFinished(item.metadata, observedAt), true);
+  assert.equal(enrollmentState(item.metadata, item.status, "EXPIRED", observedAt), "CERRADA");
+  assert.equal(canScheduleTrainingReminder(item.metadata, item.status, "EXPIRED", observedAt), false);
+});
+
+test("no marca un curso como finalizado por fechas tentativas ni antes del fin oficial", () => {
+  const metadata = { entity: "course" as const, trainingId: "tentative", dateStatus: "tentative" as const, courseEndsAt: "2026-05-28T23:59:59-03:00" };
+  assert.equal(trainingCourseFinished(metadata, new Date("2026-12-02T12:00:00-03:00")), false);
+  assert.equal(trainingCourseFinished({ ...metadata, dateStatus: "course_confirmed" }, new Date("2026-05-28T23:59:58-03:00")), false);
+});
+
+test("al importar una comisión, omite la representación genérica del mismo curso sin perder comisiones distintas", () => {
+  const rows = [
+    { id: "fdci:course:2699", source: "Capacitación Docente", kind: "capacitacion", metadata: JSON.stringify({ entity: "course", trainingId: "2699" }) },
+    { id: "fdci:commission:5446", source: "Capacitación Docente", kind: "capacitacion", metadata: JSON.stringify({ entity: "commission", trainingId: "2699", commissionId: "5446" }) },
+    { id: "fdci:commission:5447", source: "Capacitación Docente", kind: "capacitacion", metadata: JSON.stringify({ entity: "commission", trainingId: "2699", commissionId: "5447" }) },
+    { id: "infd:2699", source: "INFoD / AulaS-TIC", kind: "capacitacion", metadata: JSON.stringify({ entity: "course", trainingId: "2699" }) },
+  ];
+  assert.deepEqual(removeRedundantCourseFallbacks(rows).map((row) => row.id), ["fdci:commission:5446", "fdci:commission:5447", "infd:2699"]);
 });
 
 test("calcula la cuenta regresiva sin inventar hora", () => {

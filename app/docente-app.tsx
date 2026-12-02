@@ -28,7 +28,7 @@ import { designationRoleFromTitle, isEligibleForPersonalizedHome, isEligibleMatc
 import { isGeneralNotice } from "@/lib/notice-classification";
 import type { MatchResult } from "@/lib/matching";
 import { safeDate } from "@/lib/safe-date";
-import { canScheduleTrainingReminder, isClosingSoon, isUrgentOpening, openingCountdown, parseTrainingMetadata, summaryText, trainingReminderKey } from "@/lib/training";
+import { canScheduleTrainingReminder, isClosingSoon, isUrgentOpening, openingCountdown, parseTrainingMetadata, removeRedundantCourseFallbacks, summaryText, trainingReminderKey } from "@/lib/training";
 import { calendarDayDistance, compareHomePriority, homePriority, homeTrainingEnrollmentRank, registrationState } from "@/lib/home-dashboard";
 import { DESIGNATION_STATUSES, designationFacts } from "@/lib/designations";
 import { TUCUMAN_CIRCUITS } from "@/lib/circuits";
@@ -53,9 +53,9 @@ import { GoogleAccountPhoto } from "@/components/google-account-photo";
 import { GlobalPublicationSearch } from "@/components/global-publication-search";
 import { usePersonalizedCatalog } from "@/components/use-personalized-catalog";
 import { useTrainingCatalog } from "@/components/use-training-catalog";
-import { enrollmentForDisplay, matchProfileFromUser, publicationForMatch, publicationLifecycleForDisplay } from "@/lib/personalized-catalog";
 import { publicationCircuitMatch, publicationMatchesQuery, publicationSearchText, trainingPlatform, type PersonalFilters } from "@/lib/personalized-filters";
 import { useSimeCatalog } from "@/components/use-sime-catalog";
+import { enrollmentForDisplay, isFinishedTrainingForDisplay, matchProfileFromUser, publicationForMatch, publicationLifecycleForDisplay } from "@/lib/personalized-catalog";
 import type { PublicationSearchKind } from "@/lib/publication-search";
 import { HomeLatestNews, PublicNewsSection } from "@/components/public-news";
 import { AppSidebar, AppSidebarEdge, AppSidebarTrigger, navigation, useAppSidebarState } from "@/components/app-sidebar";
@@ -140,6 +140,7 @@ const healthForPublication = (item: Publication, sync: SyncStatus[]) => sync.fin
 const publicationLifecycleForUI = publicationLifecycleForDisplay;
 const enrollmentForUI = enrollmentForDisplay;
 const enrollmentLabel = (item: Publication, now = new Date()) => {
+  if (isFinishedTrainingForDisplay(item, now)) return "Capacitación finalizada";
   const state = enrollmentForUI(item, now), tentative = parseTrainingMetadata(item.metadata)?.dateStatus === "tentative";
   return state === "PROXIMAMENTE" ? tentative ? "Preinscripción prevista · fecha tentativa" : "Próximamente"
     : state === "ABRE_HOY" ? tentative ? "Apertura prevista hoy · confirmar en fuente" : "Abre hoy"
@@ -470,8 +471,9 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   function filteredPublications(search = query) {
     const trainingCompare = (a: Publication, b: Publication) => {
       const opening = (item: Publication) => Date.parse(parseTrainingMetadata(item.metadata)?.registrationOpensAt || "") || Number.MAX_SAFE_INTEGER;
-      const rank = (item: Publication) => ({ ABRE_HOY: 0, PROXIMAMENTE: 1, ABIERTA: 2, SIN_CUPO: 3, SIN_FECHA_CONFIRMADA: 4, CERRADA: 5 })[enrollmentForUI(item)];
-      if (trainingSort === "opening") return opening(a) - opening(b);
+      const rank = (item: Publication) => isFinishedTrainingForDisplay(item)
+        ? 6 : ({ ABRE_HOY: 0, ABIERTA: 1, PROXIMAMENTE: 2, SIN_CUPO: 3, SIN_FECHA_CONFIRMADA: 4, CERRADA: 5 })[enrollmentForUI(item)];
+      if (trainingSort === "opening") return rank(a) - rank(b) || opening(a) - opening(b);
       if (trainingSort === "open") return Number(enrollmentForUI(b) === "ABIERTA") - Number(enrollmentForUI(a) === "ABIERTA") || opening(a) - opening(b);
       if (trainingSort === "recent") return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
       if (trainingSource === "platform:fdci" && ["ABRE_HOY", "PROXIMAMENTE"].includes(enrollmentForUI(a)) && ["ABRE_HOY", "PROXIMAMENTE"].includes(enrollmentForUI(b))) return opening(a) - opening(b);
@@ -481,21 +483,22 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
       const now = new Date();
       const current = personalized.items.filter((item) => view === "vacantes"
         ? ["ACTIVE", "UPCOMING"].includes(publicationLifecycleForUI(item, now))
-        : ["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForUI(item, now)));
+        : !isFinishedTrainingForDisplay(item, now) && ["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForUI(item, now)));
       return view === "capacitaciones" ? current.sort(trainingCompare) : current;
     }
     let items = (view === "vacantes" ? simeCatalog.items : view === "capacitaciones" ? trainingPilot.publications : displayedData?.publications || []).filter(item => !officialMetadata(item)?.canonicalId || resolveOfficialAlias(item, data?.publications || []).id === item.id);
     if (view === "vacantes") items = items.filter((item) => hasOfficialTopic(item, "INSCRIPCION_SIME") || item.source === "SIME" && hasOfficialTopic(item, "CLASIFICACION_PENDIENTE"));
-    if (view === "capacitaciones") items = items.filter((item) => item.kind === "capacitacion");
+    if (view === "capacitaciones") items = removeRedundantCourseFallbacks(items.filter((item) => item.kind === "capacitacion"));
     if (view === "junta") items = items.filter((item) => item.kind === "junta");
     if (view === "informacion") items = items.filter((item) => item.kind === "informacion");
     if (view === "guardados") items = items.filter((item) => savedMap.has(item.id));
-    if (filter === "para-mi" && view !== "informacion" && view !== "vacantes") items = items.filter(view === "capacitaciones" ? (item) => relevantTraining(item) && ["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForUI(item)) : matches);
-    if (filter === "abiertas") items = items.filter((item) => view === "capacitaciones" ? enrollmentForUI(item) === "ABIERTA" : item.status === "inscripción abierta");
-    if (filter === "proximamente") items = items.filter((item) => view === "capacitaciones" ? ["ABRE_HOY", "PROXIMAMENTE"].includes(enrollmentForUI(item)) : item.status === "próximamente");
+    if (filter === "para-mi" && view !== "informacion" && view !== "vacantes") items = items.filter(view === "capacitaciones" ? (item) => relevantTraining(item) && !isFinishedTrainingForDisplay(item) && ["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForUI(item)) : matches);
+    if (filter === "abiertas") items = items.filter((item) => view === "capacitaciones" ? !isFinishedTrainingForDisplay(item) && enrollmentForUI(item) === "ABIERTA" : item.status === "inscripción abierta");
+    if (filter === "proximamente") items = items.filter((item) => view === "capacitaciones" ? !isFinishedTrainingForDisplay(item) && ["ABRE_HOY", "PROXIMAMENTE"].includes(enrollmentForUI(item)) : item.status === "próximamente");
     if (filter === "sin-fecha" && view === "capacitaciones") items = items.filter((item) => enrollmentForUI(item) === "SIN_FECHA_CONFIRMADA");
     if (filter === "hoy") items = items.filter((item) => view === "capacitaciones" ? enrollmentForUI(item) === "ABRE_HOY" || (enrollmentForUI(item) === "ABIERTA" && opensToday(item)) : opensToday(item));
-    if (filter === "finalizadas" && view !== "vacantes") items = items.filter((item) => ["finalizada", "cerrada", "vencida"].includes(normalize(item.status)));
+    if (filter === "finalizadas" && view === "capacitaciones") items = items.filter((item) => isFinishedTrainingForDisplay(item));
+    else if (filter === "finalizadas" && view !== "vacantes") items = items.filter((item) => ["finalizada", "cerrada", "vencida"].includes(normalize(item.status)));
     if (filter === "guardadas") items = items.filter((item) => savedMap.has(item.id));
     if (filter === "llamados") items = items.filter((item) => normalize(item.category).includes("llamado"));
     if (filter === "padrones") items = items.filter((item) => normalize(item.category).includes("padron"));
@@ -1063,7 +1066,7 @@ function Filters({ filter, setFilter: onFilterChange, junta, setJunta, character
   const activeFilterCount = kind === "capacitaciones" ? Number(source !== "todas") + Number(filter !== "todas") + Number(character !== "todos") + Number(date !== "") + Number(compatibility !== "todas") + Number(circuit !== "todos") : Number(junta !== "todas") + Number(character !== "todos") + Number(query.trim() !== "");
   const clearTrainingFilters = () => { setSource("todas"); setCharacter("todos"); setDate(""); setCompatibility("todas"); setCircuit("todos"); setFilter("todas"); };
   const clearDesignationFilters = () => { setJunta("todas"); setCharacter("todos"); setQuery(""); setFilter("todas"); };
-  const tabs = kind === "capacitaciones" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["proximamente", "Próximas"], ["abiertas", "Abiertas"]] as const : kind === "junta" ? [["para-mi", "Para mí"], ["todas", "Todo"], ["llamados", "Llamados abiertos"], ["padrones", "Padrones"], ["comunicados", "Comunicados"], ["nuevas", "Novedades"]] as const : kind === "vacantes" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["finalizadas", "Finalizadas"]] as const : [["para-mi", "Para mí"], ["todas", "Todas"]] as const;
+  const tabs = kind === "capacitaciones" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["proximamente", "Próximas"], ["abiertas", "Abiertas"], ["finalizadas", "Finalizadas"]] as const : kind === "junta" ? [["para-mi", "Para mí"], ["todas", "Todo"], ["llamados", "Llamados abiertos"], ["padrones", "Padrones"], ["comunicados", "Comunicados"], ["nuevas", "Novedades"]] as const : kind === "vacantes" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["finalizadas", "Finalizadas"]] as const : [["para-mi", "Para mí"], ["todas", "Todas"]] as const;
   return <section className="mb-6 rounded-2xl border border-[#c8e1f1] bg-white p-3 shadow-sm">
     {kind === "capacitaciones" && <><p className="mb-1 text-xs font-black uppercase tracking-wide text-[#52708c]">Plataformas</p><div className="flex flex-wrap gap-2 pb-1">{[["platform:fdci", "FDCI"], ["platform:infod", "INFoD"], ["platform:cenet", "CeNET"], ["todas", "Ver todas"]].map(([id, label]) => <FilterChip key={id} onClick={() => setSource(id)} selected={source === id} className="min-h-10 px-4 text-sm font-bold">{label}</FilterChip>)}</div>{source !== "todas" && <p className="mt-1 text-xs font-semibold text-[#315d7a]">{source === "platform:fdci" ? "FDCI" : source === "platform:infod" ? "INFoD / AulaS-TIC" : "CeNET / INET"} <button onClick={() => setSource("todas")} className="ml-1 underline">× Quitar filtro</button></p>}</>}
     <div className="mt-2 flex gap-2 overflow-x-auto border-t border-[#e3eff7] pt-2">{tabs.map(([id, label]) => <FilterChip key={id} onClick={() => setFilter(id)} selected={filter === id} className="min-h-9 shrink-0 px-3 text-xs font-bold">{label}</FilterChip>)}</div>

@@ -51,8 +51,9 @@ export function parseCenetTrainings(html: string, now = new Date()): PublicTrain
     const sourceUrl = "https://cenet.inet.edu.ar/mod/page/view.php?id=30493";
     const metadata: TrainingMetadata = { entity: "course", trainingId: `cenet:${year}:${cohort.number}:${id}`, cohort: cohort.number, category, registrationOpensAt: cohort.opens, registrationHasTime: false, registrationClosesAt: cohort.closes, courseStartsAt: cohort.starts, courseEndsAt: cohort.ends, source: "CeNET / INET", sourceUrl, registrationUrl: /^https:\/\//i.test(registrationUrl) ? registrationUrl : undefined, dateStatus: tentative ? "tentative" : "confirmed", certifiedHours: hours, recipients, content: summary, organization: "Centro Nacional de Educación Tecnológica (INET)" };
     const calculatedStatus = statusFor(cohort.opens, cohort.closes, cohort.starts, cohort.ends, now);
-    const status = tentative && calculatedStatus === "inscripción abierta" && !advertised ? "consultar" : calculatedStatus;
-    return { id: `cenet:${year}:${cohort.number}:${id}`, externalId: `${year}:${cohort.number}:${id}`, title, summary: [summary, recipients, hours].filter(Boolean).join(" · "), level, area, modality: "Virtual", startsAt: cohort.starts || null, endsAt: cohort.closes || null, status, officialUrl: sourceUrl, metadata, raw: tag };
+    const status = tentative && calculatedStatus === "finalizada" ? "inscripción cerrada"
+      : tentative && calculatedStatus === "inscripción abierta" && !advertised ? "consultar" : calculatedStatus;
+    return { id: `cenet:${year}:${cohort.number}:${id}`, externalId: `${year}:${cohort.number}:${id}`, title, summary: [summary, recipients, hours].filter(Boolean).join(" · "), level, area, modality: "Virtual", startsAt: cohort.starts || null, endsAt: cohort.ends || null, status, officialUrl: sourceUrl, metadata, raw: tag };
   }).filter((item) => Boolean(item.title));
 }
 
@@ -123,12 +124,11 @@ export function parseInfdTrainings(html: string, pageUrl: string, dates: ReturnT
     const courseStartsAt = specificStart ? parseSpecificDate(specificStart[1]) : undefined;
     const duration = following.match(/Duraci[oó]n:\s*([^.<]+)/i)?.[1]?.split(/Se certifican|Destinatarios|Modalidad|INICIO:/i)[0].trim();
     const certifiedHours = following.match(/Se certifican:?\s*(\d+\s*(?:horas|h\b)[^.<]*)/i)?.[1]?.split(/Duraci[oó]n:|Destinatarios:|Modalidad:|INICIO:/i)[0].trim();
-    const weeks = Number(duration?.match(/(\d+)\s*semanas?/i)?.[1] || 0);
-    // A duration can classify the current phase, but it is not an official exact end date.
-    const estimatedEnd = courseStartsAt && weeks ? Date.parse(courseStartsAt) + weeks * 7 * 864e5 : 0;
     const explicitClosed = /^inscripci[oó]n cerrada\b/i.test(following);
-    const status = explicitClosed || (registrationClosesAt && now.getTime() > Date.parse(registrationClosesAt))
-      ? courseStartsAt && estimatedEnd > now.getTime() && now.getTime() >= Date.parse(courseStartsAt) ? "en curso" : estimatedEnd && now.getTime() >= estimatedEnd ? "finalizada" : "inscripción cerrada"
+    const explicitFinished = /\b(?:curso|cursado|propuesta)\b[^.]{0,40}\b(?:finalizad[oa]|concluid[oa]|terminad[oa])\b/i.test(following);
+    const status = explicitFinished ? "finalizada"
+      : explicitClosed || (registrationClosesAt && now.getTime() > Date.parse(registrationClosesAt))
+      ? "inscripción cerrada"
       : registrationOpensAt || registrationClosesAt ? statusFor(registrationOpensAt, registrationClosesAt, courseStartsAt, undefined, now) : "consultar";
     const modality = following.match(/Modalidad:\s*([^.<]+)/i)?.[1]?.split(/Duraci[oó]n:|Destinatarios:|Se certifican|INICIO:/i)[0].trim() || (/autoasistid/i.test(pageText) ? "Virtual autoasistida" : "Virtual");
     const id = slug(`${new URL(pageUrl).pathname}-${title}`), metadata: TrainingMetadata = {
@@ -136,7 +136,7 @@ export function parseInfdTrainings(html: string, pageUrl: string, dates: ReturnT
       ...(dates.registrationOpensAt ? { generalWindowOpensAt: inPageYear(dates.registrationOpensAt) } : {}), ...(dates.registrationClosesAt ? { generalWindowClosesAt: inPageYear(dates.registrationClosesAt) } : {}),
       source: "INFoD / AulaS-TIC", sourceUrl: pageUrl, registrationUrl: registrationUrl?.startsWith("https://") ? registrationUrl : undefined, dateStatus: registrationOpensAt || registrationClosesAt ? "confirmed" : courseStartsAt ? "course_confirmed" : "unknown", recipients, duration, certifiedHours, content: following.slice(0, 1000), organization: "Instituto Nacional de Formación Docente",
     };
-    return { id: `infd:${id}`, externalId: id, title, summary: following.slice(0, 1800), level: recipients, area: title, modality, startsAt: courseStartsAt || null, endsAt: registrationClosesAt || null, status, officialUrl: pageUrl, metadata, raw: match[0] + following };
+    return { id: `infd:${id}`, externalId: id, title, summary: following.slice(0, 1800), level: recipients, area: title, modality, startsAt: courseStartsAt || null, endsAt: metadata.courseEndsAt || null, status, officialUrl: pageUrl, metadata, raw: match[0] + following };
   }).filter((item): item is PublicTraining => Boolean(item));
 }
 
