@@ -30,6 +30,7 @@
     "migrations/0035_news_automation_control.sql"
   ],
   "webConfig": "wrangler.cloudflare.jsonc",
+  "expectedAuthUrl": "https://docentetuc.com.ar",
   "expectedDatabaseName": "docentetuc-db",
   "expectedDatabaseId": "baaf5886-0123-4948-96da-aa7106424549",
   "expectedCrons": ["*/5 * * * *"],

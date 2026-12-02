@@ -52,6 +52,7 @@ test("la barrera de versión detecta bindings OAuth ausentes sin leer sus valore
   const activeVersionNames = [
     { name: "DB", type: "d1" },
     { name: "BETTER_AUTH_SECRET", type: "secret_text" },
+    { name: "BETTER_AUTH_URL", type: "plain_text" },
     { name: "GOOGLE_CLIENT_SECRET", type: "secret_text" },
   ];
   assert.deepEqual(missingAuthVersionBindings(activeVersionNames), ["GOOGLE_CLIENT_ID"]);
@@ -61,6 +62,13 @@ test("la barrera de versión detecta bindings OAuth ausentes sin leer sus valore
     { name: "GOOGLE_CLIENT_ID", type: "secret_text" },
   ]), []);
   assert.deepEqual(missingAuthVersionBindings(null), [...REQUIRED_AUTH_VERSION_BINDINGS]);
+});
+
+test("la configuración web consolidada fija el URL canónico y recupera el identificador OAuth histórico", () => {
+  const config = JSON.parse(readFileSync(new URL("../wrangler.cloudflare.jsonc", import.meta.url), "utf8"));
+  assert.equal(config.keep_vars, true);
+  assert.equal(config.vars.BETTER_AUTH_URL, "https://docentetuc.com.ar");
+  assert.ok(/^[^\s]+\.apps\.googleusercontent\.com$/.test(config.vars.GOOGLE_CLIENT_ID));
 });
 
 test("la configuración web de producción preserva variables y bindings existentes", () => {
