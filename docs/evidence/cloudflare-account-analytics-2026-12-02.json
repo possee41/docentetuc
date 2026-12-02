@@ -1,10 +1,204 @@
 {
-  "generatedAt": "2026-12-02T04:41:08.863Z",
-  "utcDayStart": "2026-12-02T00:00:00Z",
-  "account": "6bbc3dae7e111660f0c835677ceffb69",
-  "d1": {
-    "ok": false,
-    "reason": "D1_SHARED_BUDGET_INSUFFICIENT",
+  "latestRun": {
+    "createdAt": "2026-12-02T04:55:55Z",
+    "databaseId": 46813388656,
+    "headSha": "f8eea355a7f548c1194ceaee92fc47fa5360ffdd",
+    "url": "https://github.com/possee41/docentetuc/actions/runs/46813388656"
+  },
+  "latestReport": {
+    "generatedAt": "2026-12-02T04:56:12.78Z",
+    "utcDayStart": "2026-12-02T00:00:00Z",
+    "account": "6bbc3dae7e111660f0c835677ceffb69",
+    "source": "manual-report",
+    "d1": {
+      "ok": false,
+      "reason": "ANALYTICS_STALE",
+      "rowsRead": 8500317,
+      "rowsWritten": 78204,
+      "metricAgeMs": 2472780,
+      "groups": 22,
+      "byDatabase": {
+        "0bf56a29-73ee-4a93-878a-c17cb5b2e896": {
+          "rowsRead": 534995,
+          "rowsWritten": 78160,
+          "latestTimestamp": 1796177700000,
+          "groups": 3,
+          "observedThrough": "2026-12-02T02:15:00Z"
+        },
+        "853e2f5d-89b1-46a3-9c1c-5cbd46784756": {
+          "rowsRead": 214,
+          "rowsWritten": 0,
+          "latestTimestamp": 1796173200000,
+          "groups": 1,
+          "observedThrough": "2026-12-02T01:00:00Z"
+        },
+        "baaf5886-0123-4948-96da-aa7106424549": {
+          "rowsRead": 7965108,
+          "rowsWritten": 44,
+          "latestTimestamp": 1796184900000,
+          "groups": 18,
+          "observedThrough": "2026-12-02T04:15:00Z"
+        }
+      },
+      "accountFreeStorageLimitBytes": 5368709120,
+      "storage": {
+        "status": "OK",
+        "byDatabase": {
+          "0979f2c2-0e96-4b5c-811b-adcccc2dbd6d": {
+            "databaseSizeBytes": 1687552,
+            "date": "2026-12-02"
+          },
+          "0bf56a29-73ee-4a93-878a-c17cb5b2e896": {
+            "databaseSizeBytes": 20410368,
+            "date": "2026-12-02"
+          },
+          "3c2dd522-8f07-4536-ad92-c1b658f5e8bc": {
+            "databaseSizeBytes": 274432,
+            "date": "2026-12-02"
+          },
+          "3e84a257-cbac-4023-a0a3-148a3441dd62": {
+            "databaseSizeBytes": 200704,
+            "date": "2026-12-02"
+          },
+          "713a8c37-d123-43ce-9f9e-7789e60e3d21": {
+            "databaseSizeBytes": 110592,
+            "date": "2026-12-02"
+          },
+          "853e2f5d-89b1-46a3-9c1c-5cbd46784756": {
+            "databaseSizeBytes": 1081344,
+            "date": "2026-12-02"
+          },
+          "baaf5886-0123-4948-96da-aa7106424549": {
+            "databaseSizeBytes": 30507008,
+            "date": "2026-12-02"
+          },
+          "bee24175-2591-4fe3-a4ed-deb7f680f615": {
+            "databaseSizeBytes": 221184,
+            "date": "2026-12-02"
+          }
+        },
+        "totalBytes": 54493184,
+        "freeAccountLimitBytes": 5000000000,
+        "freePerDatabaseLimitBytes": 500000000,
+        "observedDate": "2026-12-02"
+      }
+    },
+    "workers": {
+      "status": "OK",
+      "usage": {
+        "requests": 842,
+        "errors": 0,
+        "subrequests": 36,
+        "maxCpuTimeP99Raw": 250782,
+        "latestTimestamp": 1796187342000,
+        "observedThrough": "2026-12-02T04:55:42Z",
+        "byScript": {
+          "__unknown__": {
+            "requests": 54,
+            "errors": 0,
+            "subrequests": 35,
+            "maxCpuTimeP99Raw": 36055
+          },
+          "docentetuc": {
+            "requests": 750,
+            "errors": 0,
+            "subrequests": 1,
+            "maxCpuTimeP99Raw": 250782
+          },
+          "docentetuc-import-canary-1-2": {
+            "requests": 1,
+            "errors": 0,
+            "subrequests": 0,
+            "maxCpuTimeP99Raw": 852
+          },
+          "docentetuc-sources-1-2": {
+            "requests": 36,
+            "errors": 0,
+            "subrequests": 0,
+            "maxCpuTimeP99Raw": 6543
+          },
+          "docentetuc-web-canary-1-2": {
+            "requests": 1,
+            "errors": 0,
+            "subrequests": 0,
+            "maxCpuTimeP99Raw": 66218
+          }
+        }
+      },
+      "budget": {
+        "ok": true,
+        "requests": 842,
+        "observedThrough": "2026-12-02T04:55:42Z",
+        "metricAgeMs": 30780,
+        "projectedRequests": 36842,
+        "requestHeadroom": 63158,
+        "limit": 100000,
+        "policy": {
+          "runRequests": 1000,
+          "webReserveRequests": 20000,
+          "concurrentReserveRequests": 10000,
+          "analyticsLagReserveRequests": 5000,
+          "maxMetricAgeMs": 1800000
+        }
+      },
+      "metricAgeMs": 30780,
+      "freeDailyRequestLimit": 100000,
+      "cpuTimeP99Unit": "Raw GraphQL value; not compared with the 10 ms per-invocation limit because unit conversion is not encoded in this report.",
+      "coverage": "Adaptive Analytics; metric coverage is subject to Cloudflare's sampling/ingestion window"
+    },
+    "durableObjects": {
+      "status": "NO_DATA",
+      "invocations": {
+        "status": "NO_DATA",
+        "value": null,
+        "observedThrough": null,
+        "groups": 0
+      },
+      "cpuTime": {
+        "status": "NO_DATA",
+        "value": null,
+        "observedThrough": null,
+        "groups": 0
+      },
+      "metricAgeMs": 0
+    },
+    "observability": {
+      "status": "NOT_QUERIED",
+      "detail": "Workers Observability log usage was not included in the datasets queried by this report."
+    },
+    "limits": {
+      "d1": {
+        "rowsRead": 5000000,
+        "rowsWritten": 100000
+      },
+      "workerRequestsPerUtcDay": 100000,
+      "workerCpuMsPerInvocation": 10,
+      "policy": {
+        "d1": {
+          "runRowsRead": 100000,
+          "runRowsWritten": 10000,
+          "webReserveRowsRead": 1500000,
+          "webReserveRowsWritten": 20000,
+          "concurrentReserveRowsRead": 1000000,
+          "concurrentReserveRowsWritten": 20000,
+          "analyticsLagReserveRowsRead": 500000,
+          "analyticsLagReserveRowsWritten": 10000,
+          "maxMetricAgeMs": 1800000
+        },
+        "workers": {
+          "runRequests": 1000,
+          "webReserveRequests": 20000,
+          "concurrentReserveRequests": 10000,
+          "analyticsLagReserveRequests": 5000,
+          "maxMetricAgeMs": 1800000
+        }
+      }
+    },
+    "safeToStart": false
+  },
+  "lastFreshD1Snapshot": {
+    "workflowRunId": 46811613516,
+    "generatedAt": "2026-12-02T04:41:08Z",
     "rowsRead": 8500317,
     "rowsWritten": 78204,
     "observedThrough": "2026-12-02T04:15:00Z",
@@ -13,21 +207,6 @@
     "projectedWrite": 138204,
     "readHeadroom": 0,
     "writeHeadroom": 0,
-    "limits": {
-      "rowsRead": 5000000,
-      "rowsWritten": 100000
-    },
-    "policy": {
-      "runRowsRead": 100000,
-      "runRowsWritten": 10000,
-      "webReserveRowsRead": 1500000,
-      "webReserveRowsWritten": 20000,
-      "concurrentReserveRowsRead": 1000000,
-      "concurrentReserveRowsWritten": 20000,
-      "analyticsLagReserveRowsRead": 500000,
-      "analyticsLagReserveRowsWritten": 10000,
-      "maxMetricAgeMs": 1800000
-    },
     "groups": 22,
     "byDatabase": {
       "0bf56a29-73ee-4a93-878a-c17cb5b2e896": {
@@ -51,130 +230,6 @@
         "groups": 18,
         "observedThrough": "2026-12-02T04:15:00Z"
       }
-    },
-    "accountFreeStorageLimitBytes": 5368709120,
-    "storage": {
-      "status": "OK",
-      "byDatabase": {
-        "0979f2c2-0e96-4b5c-811b-adcccc2dbd6d": {
-          "databaseSizeBytes": 1687552,
-          "date": "2026-12-02"
-        },
-        "0bf56a29-73ee-4a93-878a-c17cb5b2e896": {
-          "databaseSizeBytes": 20410368,
-          "date": "2026-12-02"
-        },
-        "3c2dd522-8f07-4536-ad92-c1b658f5e8bc": {
-          "databaseSizeBytes": 274432,
-          "date": "2026-12-02"
-        },
-        "3e84a257-cbac-4023-a0a3-148a3441dd62": {
-          "databaseSizeBytes": 200704,
-          "date": "2026-12-02"
-        },
-        "713a8c37-d123-43ce-9f9e-7789e60e3d21": {
-          "databaseSizeBytes": 110592,
-          "date": "2026-12-02"
-        },
-        "853e2f5d-89b1-46a3-9c1c-5cbd46784756": {
-          "databaseSizeBytes": 1081344,
-          "date": "2026-12-02"
-        },
-        "baaf5886-0123-4948-96da-aa7106424549": {
-          "databaseSizeBytes": 30507008,
-          "date": "2026-12-02"
-        },
-        "bee24175-2591-4fe3-a4ed-deb7f680f615": {
-          "databaseSizeBytes": 221184,
-          "date": "2026-12-02"
-        }
-      },
-      "totalBytes": 54493184,
-      "freeAccountLimitBytes": 5368709120,
-      "observedDate": "2026-12-02"
-    }
-  },
-  "workers": {
-    "status": "OK",
-    "usage": {
-      "requests": 832,
-      "errors": 0,
-      "subrequests": 36,
-      "maxCpuTimeP99Ms": 250782,
-      "latestTimestamp": 1796186316000,
-      "observedThrough": "2026-12-02T04:38:36Z",
-      "byScript": {
-        "__unknown__": {
-          "requests": 54,
-          "errors": 0,
-          "subrequests": 35
-        },
-        "docentetuc": {
-          "requests": 740,
-          "errors": 0,
-          "subrequests": 1
-        },
-        "docentetuc-import-canary-1-2": {
-          "requests": 1,
-          "errors": 0,
-          "subrequests": 0
-        },
-        "docentetuc-sources-1-2": {
-          "requests": 36,
-          "errors": 0,
-          "subrequests": 0
-        },
-        "docentetuc-web-canary-1-2": {
-          "requests": 1,
-          "errors": 0,
-          "subrequests": 0
-        }
-      }
-    },
-    "metricAgeMs": 152863,
-    "freeDailyRequestLimit": 100000,
-    "requestHeadroom": 99168,
-    "cpuLimitPerInvocationMs": 10,
-    "cpuLimitSource": "Cloudflare Workers Free plan limit",
-    "coverage": "Adaptive Analytics; metric coverage is subject to Cloudflare's sampling/ingestion window"
-  },
-  "durableObjects": {
-    "status": "OK",
-    "invocations": {
-      "status": "NO_DATA",
-      "value": null,
-      "observedThrough": null,
-      "groups": 0
-    },
-    "cpuTime": {
-      "status": "NO_DATA",
-      "value": null,
-      "observedThrough": null,
-      "groups": 0
-    },
-    "metricAgeMs": 0
-  },
-  "observability": {
-    "status": "NOT_EXPOSED_BY_THIS_REPORT",
-    "detail": "No account quota dataset is currently queried."
-  },
-  "limits": {
-    "d1": {
-      "rowsRead": 5000000,
-      "rowsWritten": 100000
-    },
-    "workerRequestsPerUtcDay": 100000,
-    "workerCpuMsPerInvocation": 10,
-    "policy": {
-      "runRowsRead": 100000,
-      "runRowsWritten": 10000,
-      "webReserveRowsRead": 1500000,
-      "webReserveRowsWritten": 20000,
-      "concurrentReserveRowsRead": 1000000,
-      "concurrentReserveRowsWritten": 20000,
-      "analyticsLagReserveRowsRead": 500000,
-      "analyticsLagReserveRowsWritten": 10000,
-      "maxMetricAgeMs": 1800000
     }
   }
 }

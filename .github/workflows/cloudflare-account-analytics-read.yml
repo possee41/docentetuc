@@ -1,8 +1,6 @@
 # Manual, read-only account quota report. Never invokes an application workflow.
 name: Cloudflare account analytics read
 on:
-  push:
-    branches: [codex/cloudflare-analytics-check-20261202]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,3 +23,4 @@ jobs:
         run: node scripts/cloudflare-resource-analytics-report.mjs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          QUOTA_SOURCE: account-read-only-report
