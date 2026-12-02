@@ -1,0 +1,50 @@
+name: Turso organization usage preflight
+
+on:
+  push:
+    branches: [feat/turso-secondary-db]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turso-platform-usage-read
+  cancel-in-progress: false
+
+jobs:
+  usage:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-usage]')))
+    runs-on: ubuntu-latest
+    environment: TURSO_INIT_AUTH_TOKEN
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check platform secret without revealing it
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+        run: |
+          if [ -z "$TURSO_PLATFORM_READ_TOKEN" ]; then
+            echo "Turso Platform API token is unavailable in the protected environment."
+            exit 1
+          fi
+          echo "Turso Platform API token is available."
+      - name: Read monthly organization usage and enforce headroom
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+          TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_USAGE_MAX_PERCENT: '75'
+          TURSO_USAGE_REPORT_FILE: turso-organization-usage.json
+        run: node scripts/check-turso-free-usage.mjs
+      - name: Upload sanitized usage report
+        if: always() && hashFiles('turso-organization-usage.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: turso-organization-usage
+          path: turso-organization-usage.json
+          if-no-files-found: error

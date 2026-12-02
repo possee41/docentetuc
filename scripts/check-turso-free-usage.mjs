@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+
 const token = process.env.TURSO_PLATFORM_READ_TOKEN;
 const organization = process.env.TURSO_ORGANIZATION_SLUG || "possee41";
 const maxPercent = Number(process.env.TURSO_USAGE_MAX_PERCENT || 75);
@@ -22,9 +24,12 @@ if (!usage || typeof usage !== "object") throw new Error("TURSO_USAGE_RESPONSE_I
 const metrics = Object.entries(limits).map(([name, limit]) => {
   const value = Number(usage[name]);
   if (!Number.isFinite(value) || value < 0) throw new Error(`TURSO_USAGE_METRIC_MISSING_${name}`);
-  return { name, used: value, limit, percent: Number((value / limit * 100).toFixed(3)) };
+  return { name, used: value, limit, remaining: Math.max(0, limit - value), percent: Number((value / limit * 100).toFixed(3)) };
 });
-console.log(JSON.stringify({ organization, planAssumption: "Free", maxPercent, metrics }));
+const report = { checkedAt: new Date().toISOString(), organization, planAssumption: "Free", maxPercent, metrics };
+const json = `${JSON.stringify(report, null, 2)}\n`;
+console.log(json.trimEnd());
+if (process.env.TURSO_USAGE_REPORT_FILE) await writeFile(process.env.TURSO_USAGE_REPORT_FILE, json, { mode: 0o600 });
 const exceeded = metrics.filter(metric => metric.percent >= maxPercent);
 if (exceeded.length) {
   console.error(`TURSO_USAGE_HEADROOM_LOW: ${exceeded.map(metric => metric.name).join(",")}`);
