@@ -1,0 +1,83 @@
+{
+  "capturedAt": "2026-12-02T06:56:20Z",
+  "repository": "possee41/docentetuc",
+  "branch": "feat/turso-secondary-db",
+  "sha": "2b237547d552bb7cdc38c52752827d672ef55eb8",
+  "database": {
+    "name": "docentetuc-public-test",
+    "region": "aws-sa-east-1",
+    "plan": "Free"
+  },
+  "githubEnvironment": {
+    "name": "TURSO_INIT_AUTH_TOKEN",
+    "allowedBranch": "feat/turso-secondary-db",
+    "adminBypass": false,
+    "requiredSecretsPresent": [
+      "TURSO_DATABASE_URL",
+      "TURSO_INIT_AUTH_TOKEN",
+      "TURSO_READ_AUTH_TOKEN"
+    ],
+    "secretValuesRecorded": false
+  },
+  "runs": {
+    "initialization": {
+      "runId": 46827690387,
+      "result": "success",
+      "writes": "synthetic fixture and isolated catalog schema only"
+    },
+    "verification": {
+      "runId": 46828000293,
+      "result": "success",
+      "headSha": "2b237547d552bb7cdc38c52752827d672ef55eb8",
+      "workerBuild": "success",
+      "wranglerDryRun": "success; no deployment",
+      "syntheticTests": "success"
+    }
+  },
+  "clientMeasurement": {
+    "fixturePublications": 1,
+    "fixtureSyncRows": 1,
+    "fixtureSha256": "eb876e18e9486845a92aebb6a06eafdf47bc86379a33d89db0e37f9857f3342f",
+    "initialCatalogReadMs": 1084.477,
+    "repeatQuerySamplesMs": [574.203, 185.935, 183.616, 184.333, 183.435],
+    "repeatQueryMedianMs": 184.333,
+    "queriesInMeasurementScript": 12,
+    "applicationRequestBodyBytes": 17127,
+    "applicationResponseBytes": 11875,
+    "serializedCatalogBytes": 1250,
+    "approximateDatabasePagesBytes": 40960
+  },
+  "tursoDashboard": {
+    "range": "Last 30 days",
+    "rowsRead": 147,
+    "includedRowsRead": 500000000,
+    "rowsWritten": 22,
+    "includedRowsWritten": 10000000,
+    "sync": "0 B / 3 GB",
+    "storage": "40.96 KB / 5 GB",
+    "nextInvoiceUsd": 0,
+    "todayUtcDatabaseQueries": 34,
+    "todayUtcAverageQueryMs": 10.9,
+    "catalogQueryAverageMs": 6.98,
+    "catalogQueryAverageRowsRead": 11,
+    "catalogQueryAverageRowsWritten": 0,
+    "todayUtcInbound": "30.11 KB",
+    "todayUtcOutbound": "13.39 KB"
+  },
+  "checks": {
+    "realReadTokenQuery": "success",
+    "readTokenWriteTransaction": "rejected",
+    "readAfterRejectedWrite": "success",
+    "unreachableEndpoint": "fails closed",
+    "automaticD1Fallback": false,
+    "actualTursoOutageInjected": false,
+    "productionD1Queried": false,
+    "productionDeployed": false,
+    "cronConfigured": false
+  },
+  "notes": [
+    "Dashboard counters are account-provider measurements over the displayed Last 30 days window; they include initialization and verification traffic and are not a per-request billing attribution.",
+    "Application byte counters measure HTTP body bytes observed by the SDK fetch wrapper, not TLS framing or all network overhead.",
+    "The invalid-endpoint test verifies fail-closed handling without simulating a provider-wide outage."
+  ]
+}
