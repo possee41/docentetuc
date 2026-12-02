@@ -61,7 +61,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - name: Require the reviewed candidate SHA before exposing metrics token
-        env: { REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }} }
+        env:
+          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
         run: test "$REVIEWED_SHA" = "$GITHUB_SHA"
       - name: Read fresh Cloudflare quotas
         env:
@@ -87,7 +88,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - name: Require the reviewed candidate SHA before exposing usage token
-        env: { REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }} }
+        env:
+          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
         run: test "$REVIEWED_SHA" = "$GITHUB_SHA"
       - name: Read fresh organization-wide Turso quotas
         env:
