@@ -103,10 +103,6 @@ try {
   assert.ok(revisionTarget, "SYNTHETIC_PADRON_NOT_FOUND");
   await tx.execute({ sql:`INSERT INTO juntas_document_revisions (revision_id,publication_id,content_hash,recorded_at,snapshot_json,projection_hash)
     VALUES (?,?,?,?,?,?)`, args:[9000000000000 + Date.now(), revisionTarget, `rev-${runId}`, new Date().toISOString(), JSON.stringify({ id:revisionTarget,source:"Padrones y Comunicados",kind:"junta",category:"Padrones",title:"Padrón sintético",official_url:"https://example.invalid/padron",metadata:"{}",content_hash:`rev-${runId}`,status:"vigente",normalized_status:"AVAILABLE" }), ""] });
-  await tx.commit();
-  tx = undefined;
-  seedCommitted = true;
-
   const newsCount = Math.min(100, Math.floor(count / 100));
   const newsStatements = [], sourceStatements = [];
   const newsSql = `INSERT INTO news_items (id,status,editorial_title,editorial_summary,editorial_body,topic,relevance,featured,published_at,created_at,updated_at)
@@ -120,6 +116,9 @@ try {
   }
   if (newsStatements.length) await tx.batch(newsStatements);
   if (sourceStatements.length) await tx.batch(sourceStatements);
+  await tx.commit();
+  tx = undefined;
+  seedCommitted = true;
 
   await measure("search_capacitaciones", async () => {
     const query = publicationSearchQuery("capacitación docente", undefined, 20, "capacitacion");
@@ -147,7 +146,7 @@ try {
   });
   await measure("board_comunicados_filtered", async () => {
     const query = buildComunicadoPageQuery({ cursor:"", range:"all", junta:"todas", q:"sintética" });
-    const result = await tx.execute({ sql:query.sql, args:query.params });
+    const result = await readClient.execute({ sql:query.sql, args:query.params });
     return { rows:result.rows.length };
   });
   await measure("padrones_and_coverage", async () => {

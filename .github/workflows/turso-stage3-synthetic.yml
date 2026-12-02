@@ -51,6 +51,11 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}
         run: node scripts/upgrade-turso-public-catalog.mjs --apply
+      - name: Remove only abandoned synthetic rows from prior stage 3 runs
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}
+        run: node scripts/cleanup-turso-stage3.mjs
       - name: Measure public queries against a rollback-only synthetic catalog
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
@@ -58,6 +63,12 @@ jobs:
           TURSO_READ_AUTH_TOKEN: ${{ secrets.TURSO_READ_AUTH_TOKEN }}
           TURSO_BENCHMARK_ROWS: '10000'
         run: node --experimental-strip-types scripts/benchmark-turso-public-catalog-remote.mjs
+      - name: Ensure this run's synthetic rows are removed
+        if: always()
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}
+        run: node scripts/cleanup-turso-stage3.mjs
       - name: Upload sanitized remote measurements
         if: always() && hashFiles('turso-stage3-remote-report.json') != ''
         uses: actions/upload-artifact@v4
