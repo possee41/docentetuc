@@ -72,4 +72,8 @@ Los otros cinco son `no-explicit-any` en `lib/comunicado-documents.test.ts` (lí
 
 ## Validación local
 
-Las pruebas focalizadas cubren los feeds activos, TLS fallido, deduplicación entre secciones, extracción HTML oficial, límites atómicos diarios del Worker/D1, continuidad del ledger, publicación automática y compuertas. El detalle final de ejecución se actualiza al publicar el SHA de esta rama. No se usó Canary productiva ni D1 productiva.
+Las pruebas de aplicación dieron **617/617**. Las pruebas focalizadas dieron **45/45**, cubriendo feeds activos, TLS fallido, deduplicación entre secciones, extracción HTML oficial, límites diarios atómicos del Worker/D1, continuidad del ledger, publicación automática y compuertas. `pnpm build` y lint focalizado pasaron. El guard de release devolvió `ok=true` para `f8bc6449061b41f0226fadba269da055446901de`; el Worker News compiló con `wrangler deploy --dry-run` y no se publicó.
+
+`pnpm lint` global sigue reportando exactamente 6 errores y 6 warnings; los seis errores son los tres casos descritos arriba. Wrangler 4.92.0 mostró además una advertencia ya existente porque no reconoce `observability.redact_query_string` en `wrangler.news-production.json`; el bundle del Worker terminó correctamente. Un barrido opcional de `scripts/*.test.mjs` informó fallos en pruebas de Juntas/FDCI/otras áreas y en comparaciones con referencias antiguas; no se usó como gate de Noticias ni se modificaron esos módulos. El guard de release, la suite de aplicación y los tests focalizados de Noticias pasaron con el checkout limpio.
+
+No se usó Canary productiva, no se hicieron consultas D1 productivas y no se inició ningún despliegue.
