@@ -7,7 +7,8 @@ import type { Publication } from "./types.ts";
 export type SimeCatalogFilters = { query: string; junta: string; character: string; view: "todas" | "finalizadas" };
 export const SIME_CATALOG_SCAN_SIZE = 120;
 export const SIME_CATALOG_PAGE_SIZE = 20;
-export const SIME_CATALOG_SQL = `SELECT * FROM publications WHERE kind='vacante' AND source='SIME' AND id<? ORDER BY id DESC LIMIT ${SIME_CATALOG_SCAN_SIZE + 1}`;
+// The (source, external_id) index bounds this cursor walk to SIME rows.
+export const SIME_CATALOG_SQL = `SELECT * FROM publications WHERE source='SIME' AND kind='vacante' AND external_id<? ORDER BY external_id DESC LIMIT ${SIME_CATALOG_SCAN_SIZE + 1}`;
 
 export function parseSimeCatalogFilters(params: URLSearchParams) {
   const filters: SimeCatalogFilters = { query: params.get("query") || "", junta: params.get("junta") || "todas", character: params.get("character") || "todos", view: params.get("view") === "finalizadas" ? "finalizadas" : "todas" };
@@ -31,12 +32,12 @@ type CatalogDB = { prepare(sql: string): { bind(...values: string[]): { all<T>()
 
 export async function simeCatalogPage(db: CatalogDB, filters: SimeCatalogFilters, cursor = "", now = new Date()) {
   if (cursor && !/^sime:\d+$/.test(cursor)) throw new Error("Cursor inválido.");
-  const rows = await db.prepare(SIME_CATALOG_SQL).bind(cursor || "\uffff").all<Publication>();
+  const rows = await db.prepare(SIME_CATALOG_SQL).bind(cursor ? cursor.slice("sime:".length) : "\uffff").all<Publication>();
   const items: Publication[] = [];
   let scanned = 0;
   for (const item of rows.results.slice(0, SIME_CATALOG_SCAN_SIZE)) {
     scanned++;
-    if (passesSimeCatalogFilters(item, filters, now)) items.push(item);
+    if (item.kind === "vacante" && passesSimeCatalogFilters(item, filters, now)) items.push(item);
     if (items.length === SIME_CATALOG_PAGE_SIZE) break;
   }
   return { items, scanned, nextCursor: scanned < rows.results.length ? rows.results[scanned - 1].id : null };

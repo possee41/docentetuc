@@ -12,7 +12,16 @@ export async function GET(request: Request) {
     if (cursor && !/^sime:\d+$/.test(cursor)) throw new Error("Cursor inválido.");
   } catch { return Response.json({ error: "Consulta inválida." }, { status: 400 }); }
   try {
-    return Response.json(await simeCatalogPage(getD1(), filters, cursor), { headers: { "Cache-Control": "no-store" } });
+    const cache = (globalThis.caches as unknown as { default?: Cache } | undefined)?.default;
+    const cacheKey = new Request(request.url, { method: "GET" });
+    const cached = cache ? await cache.match(cacheKey) : undefined;
+    if (cached) return cached;
+
+    const response = Response.json(await simeCatalogPage(getD1(), filters, cursor), {
+      headers: { "Cache-Control": "public, max-age=0, s-maxage=60, stale-while-revalidate=120" },
+    });
+    if (cache) await cache.put(cacheKey, response.clone());
+    return response;
   } catch (error) {
     console.error("[api/sime] GET failed", error);
     return Response.json({ error: "No pudimos consultar SIME." }, { status: 503 });

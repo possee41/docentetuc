@@ -11,8 +11,8 @@ const filters: SimeCatalogFilters = { query: "", junta: "todas", character: "tod
 
 test("recorre SIME por junta, palabras y estado sin duplicados ni tope oculto", async () => {
   const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec("CREATE TABLE publications(id TEXT PRIMARY KEY,source TEXT,kind TEXT,title TEXT,summary TEXT,level TEXT,area TEXT,junta TEXT,location TEXT,shift TEXT,character TEXT,metadata TEXT,status TEXT,normalized_status TEXT,starts_at TEXT,ends_at TEXT,updated_at TEXT)");
-  const insert = sqlite.prepare("INSERT INTO publications VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+  sqlite.exec("CREATE TABLE publications(id TEXT PRIMARY KEY,source TEXT,external_id TEXT,kind TEXT,title TEXT,summary TEXT,level TEXT,area TEXT,junta TEXT,location TEXT,shift TEXT,character TEXT,metadata TEXT,status TEXT,normalized_status TEXT,starts_at TEXT,ends_at TEXT,updated_at TEXT); CREATE INDEX idx_publications_source_external ON publications(source,external_id)");
+  const insert = sqlite.prepare("INSERT INTO publications VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
   sqlite.exec("BEGIN");
   for (let n = 1; n <= 501; n++) {
     const juntaId = n % 4 + 1;
@@ -20,7 +20,7 @@ test("recorre SIME por junta, palabras y estado sin duplicados ni tope oculto", 
     let item = normalizeSimeVacancy(vacancy, boardNames[juntaId - 1], juntaId, undefined, now);
     applySimeDetail(item, { descripcion: "Inscripción online por SIME" }, now.toISOString());
     item = normalizeSimeVacancy(vacancy, boardNames[juntaId - 1], juntaId, item.metadata, now);
-    insert.run(item.id, item.source, item.kind, item.title, item.summary, item.level, item.area, item.junta, item.location, item.shift, item.character, item.metadata || "{}", item.status, item.status, item.startsAt, item.endsAt, now.toISOString());
+    insert.run(item.id, item.source, item.externalId, item.kind, item.title, item.summary, item.level, item.area, item.junta, item.location, item.shift, item.character, item.metadata || "{}", item.status, item.status, item.startsAt, item.endsAt, now.toISOString());
   }
   sqlite.exec("COMMIT");
   const db = { prepare: (sql: string) => ({ bind: (...values: string[]) => ({ all: async <T>() => ({ results: sqlite.prepare(sql).all(...values) as T[] }) }) }) };
@@ -44,6 +44,8 @@ test("recorre SIME por junta, palabras y estado sin duplicados ni tope oculto", 
   assert.equal(all.scanned, 501);
   assert.ok(all.ids.includes("sime:2"));
   assert.ok(all.ids.includes("sime:500"));
+  const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${"SELECT * FROM publications WHERE source='SIME' AND kind='vacante' AND external_id<? ORDER BY external_id DESC LIMIT 121"}`).all("\uffff") as { detail: string }[];
+  assert.ok(plan.some(row => row.detail.includes("idx_publications_source_external")), JSON.stringify(plan));
   for (const junta of ["inicial-primaria", "secundaria", "tecnica", "superior-especial-artistica"]) {
     assert.ok((await collect({ ...filters, junta })).ids.length > 100, junta);
   }
