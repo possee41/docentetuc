@@ -51,6 +51,7 @@ jobs:
     env:
       COMUNICADOS_APPROVED_SHA: ${{ needs.preflight.outputs.runtime_sha }}
       COMUNICADOS_DAILY_ENABLED: ${{ vars.COMUNICADOS_DAILY_ENABLED }}
+      COMUNICADOS_MAX_D1_ROWS_READ: '100000'
       COMUNICADOS_MANUAL_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.approved_sha == vars.COMUNICADOS_APPROVED_SHA && 'true' || 'false' }}
       GITHUB_REF: ${{ github.ref }}
       JUNTAS_RECEIVER_ORIGIN: https://docentetuc-sources-1-2.possee41.workers.dev
@@ -67,6 +68,11 @@ jobs:
           node-version: '24'
       - name: Verify approved immutable revision
         run: test "$(git rev-parse HEAD)" = "$COMUNICADOS_APPROVED_SHA"
+      - name: Check shared D1 Free budget before import
+        if: ${{ !inputs.preflight_only }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/check-d1-free-budget.mjs --max-read 4500000 --max-write 80000
       - name: Preflight identity (no writes)
         run: node --experimental-strip-types scripts/comunicados-production.mjs --preflight-only
       - name: One incremental Comunicados check after successful preflight

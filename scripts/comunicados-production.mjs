@@ -35,6 +35,8 @@ export function comunicadosConfig(env, sha, { closing = false } = {}) {
 
 export async function runComunicadosProduction(env, sha, { fetcher = fetch, maintenance = runJuntasMaintenance, clock = () => Date.now(), closing = false, preflightOnly = false, preflight = false, report = () => {} } = {}) {
   const config = comunicadosConfig(env, sha, { closing });
+  const maxRowsRead = Number(env.COMUNICADOS_MAX_D1_ROWS_READ || 100_000);
+  if (!Number.isInteger(maxRowsRead) || maxRowsRead < 1000 || maxRowsRead > 500_000) throw Error('COMUNICADOS_BUDGET_INVALID');
   const state = { phase: 'identity', rootId: null, checkpointOp: null, checkpointStatus: null,
     officialRequests: 0, publicationAttempts: 0, lease: 'closed' };
   const emit = (event, extra = {}) => { try { report({ event, ...state, ...extra }); } catch { /* Telemetry cannot open the gate or bypass a limit. */ } };
@@ -114,7 +116,7 @@ export async function runComunicadosProduction(env, sha, { fetcher = fetch, main
         return response;
       } catch (error) { emit('official_network_error', { errorCode: errorCode(error) }); throw error; }
     };
-    const result = await maintenance({ db, sources, comunicadosOnlyFair: true, maxRequests: 25, maxPublicationWrites: 20, sourceFetch,
+    const result = await maintenance({ db, sources, comunicadosOnlyFair: true, maxRequests: 25, maxPublicationWrites: 20, maxRowsRead, sourceFetch,
       onRoot: rootId => { state.rootId = rootId; state.checkpointOp = null; state.checkpointStatus = null; state.phase = 'root'; emit('root_start'); },
       onRootResult: (rootId, row) => { state.rootId = rootId; state.checkpointStatus = row.health?.find(item => item.root_id === rootId)?.status || null;
         emit('root_result', { sourceRequests: row.sourceRequests, publicationAttemptsInRoot: row.publicationAttempts }); },
@@ -122,10 +124,15 @@ export async function runComunicadosProduction(env, sha, { fetcher = fetch, main
     if (!Number.isInteger(result.sourceRequests) || result.sourceRequests > 25 || !Number.isInteger(result.publicationAttempts) || result.publicationAttempts > 20 ||
       result.sourceRequests < state.officialRequests || result.publicationAttempts !== state.publicationAttempts)
       throw Error('COMUNICADOS_BUDGET_INVALID');
+    if (result.budgetExceeded === true) {
+      emit('d1_budget_exceeded', { d1: db.metrics?.() || null });
+      throw Error('COMUNICADOS_D1_BUDGET_EXCEEDED');
+    }
     emit('maintenance_complete', { sourceRequests: result.sourceRequests });
     return { created: result.created, updated: result.updated, unchanged: result.unchanged,
       sourceRequests: state.officialRequests, publicationAttempts: state.publicationAttempts,
-      coverage: result.coverage, failures: result.failures, boardRequests: result.boardRequests, boardWrites: result.boardWrites, closed: true };
+      coverage: result.coverage, failures: result.failures, boardRequests: result.boardRequests, boardWrites: result.boardWrites,
+      budgetExceeded: result.budgetExceeded === true, d1: db.metrics?.() || null, closed: true };
   } catch (error) {
     failure = error;
     emit('failure', { errorCode: errorCode(error), httpStatus: Number(error?.cause?.status) || undefined });

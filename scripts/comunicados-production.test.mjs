@@ -34,11 +34,36 @@ test('siete raíces oficiales, cuatro Juntas, cupos y cierre ante éxito', async
     assert.ok(options.sources.every(source => source[1] === 'Comunicados'));
     assert.equal(options.maxRequests, 25);
     assert.equal(options.maxPublicationWrites, 20);
+    assert.equal(options.maxRowsRead, 100000);
     assert.equal(options.comunicadosOnlyFair, true);
     return { sourceRequests: 0, publicationAttempts: 0, created: 0, updated: 0, unchanged: 0, coverage: [], failures: [] };
   } });
   assert.deepEqual(actions, ['open', 'close']);
   assert.equal(result.closed, true);
+});
+
+test('agotamiento del presupuesto D1 falla la corrida y cierra la concesión', async () => {
+  const actions = [];
+  await assert.rejects(runComunicadosProduction(env, sha, { fetcher: transport(actions), maintenance: async () => ({
+    sourceRequests: 0, publicationAttempts: 0, created: 0, updated: 0, unchanged: 0,
+    coverage: [], failures: [], budgetExceeded: true,
+  }) }), /COMUNICADOS_D1_BUDGET_EXCEEDED/);
+  assert.deepEqual(actions, ['open', 'close']);
+});
+
+test('un presupuesto D1 ya agotado impide contactar fuentes', async () => {
+  const result = await runJuntasMaintenance({
+    db: { metrics: () => ({ rowsRead: 100000 }) },
+    maxRowsRead: 100000,
+    maxRequests: 25,
+    maxPublicationWrites: 20,
+    now: new Date('2026-12-01T12:00:00Z'),
+    sourceFetch: async () => { throw Error('SOURCE_FETCH_MUST_NOT_RUN'); },
+  });
+  assert.equal(result.completed, false);
+  assert.equal(result.budgetExceeded, true);
+  assert.equal(result.sourceRequests, 0);
+  assert.equal(result.publicationAttempts, 0);
 });
 
 test('vencimiento ISO tolera desfase pequeño y limita siempre la ventana local a 600 s', () => {
@@ -277,6 +302,17 @@ test('dos ciclos locales de Comunicados conservan IDs y no duplican registros', 
     assert.equal(sql.prepare("SELECT count(*) n FROM publications").get().n, 26);
     assert.deepEqual(sql.prepare("SELECT id FROM publications ORDER BY id").all().map(row => row.id), ids);
   } finally { sql.close(); }
+});
+
+test('runJuntasMaintenance corta antes de consultar si el presupuesto D1 ya está agotado', async () => {
+  const db = { metrics: () => ({ rowsRead: 100001, rowsWritten: 0, queries: 1 }),
+    prepare: () => { throw Error('MUST_NOT_QUERY'); } };
+  const result = await runJuntasMaintenance({ db, sources: [JUNTA_EXTERNAL_SOURCES.find(source => source[1] === 'Comunicados')],
+    maxRequests: 25, maxPublicationWrites: 20, maxRowsRead: 100000,
+    sourceFetch: async () => { throw Error('MUST_NOT_FETCH'); } });
+  assert.equal(result.budgetExceeded, true);
+  assert.equal(result.sourceRequests, 0);
+  assert.equal(result.publicationAttempts, 0);
 });
 
 test('workflow diario preparado a las 08:07 permanece inactivo y cierra siempre', () => {

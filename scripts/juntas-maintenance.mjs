@@ -5,7 +5,10 @@ import {createJuntasSourceFetch} from './juntas-source-fetch.mjs';
 const day=86400000;
 export async function runJuntasMaintenance(options){
   const {sources=JUNTA_EXTERNAL_SOURCES,now=new Date()}=options;
+  const maxRowsRead=options.maxRowsRead??null;
   if((options.maxRequests??25)!==25 || (options.maxPublicationWrites??20)!==20)throw Error('JUNTAS_MAINTENANCE_BUDGET_INVALID');
+  if(maxRowsRead!==null&&(!Number.isInteger(maxRowsRead)||maxRowsRead<1000||maxRowsRead>500000))throw Error('JUNTAS_MAINTENANCE_BUDGET_INVALID');
+  if(maxRowsRead!==null&&(options.db.metrics?.().rowsRead||0)>=maxRowsRead)return {completed:false,coverage:[],sourceRequests:0,publicationAttempts:0,created:0,updated:0,unchanged:0,skippedUnchanged:0,failures:[],budgetExceeded:true,results:[]};
   if(!Number.isFinite(now.getTime()) || !sources.length || sources.length>13 || new Set(sources.map(s=>s[0])).size!==sources.length ||
     sources.filter(s=>s[1]==='Comunicados').length>7 || sources.filter(s=>s[1]==='Padrones').length>4 ||
     sources.filter(s=>s[1]==='Llamados abiertos').length>2 || sources.some(s=>!['Comunicados','Padrones','Llamados abiertos'].includes(s[1])))throw Error('JUNTAS_MAINTENANCE_SCOPE_INVALID');
@@ -22,7 +25,7 @@ export async function runJuntasMaintenance(options){
   const boardForRoot=new Map(sources.map(source=>[source[0],source[2]]));
   const dailyWindow=now.getTime()-Date.parse(today+'T00:00:00-03:00')+1,weeklyWindow=dailyWindow+6*day;
   const rotate=rows=>{if(!rows.length)return rows;const offset=Math.floor(now.getTime()/day)%rows.length;return [...rows.slice(offset),...rows.slice(0,offset)];};
-  const results=[],probes=new Map();
+  const results=[],probes=new Map();let budgetExceeded=false;
   const started=performance.now(),clock=()=>new Date(now.getTime()+Math.max(0,performance.now()-started));
   const documentResponses=new Map();let sourceRequests=0,cachedDocumentReads=0;
   const sourceChecks=[];let activeRoot=null;
@@ -55,6 +58,7 @@ export async function runJuntasMaintenance(options){
     return checkedFetch(input,init);
   };
   const run=async(source,limits)=>{
+    if(maxRowsRead!==null&&(options.db.metrics?.().rowsRead||0)>=maxRowsRead){budgetExceeded=true;return null;}
     const remainingWrites=20-results.reduce((n,result)=>n+result.publicationAttempts,0);
     const remainingRequests=25-sourceRequests;
     const remainingBoard=boardLimit(source[2])-(boardRequests.get(source[2])||0);
@@ -151,5 +155,6 @@ export async function runJuntasMaintenance(options){
     sourceRequests,cachedDocumentReads,sourceChecks,httpTrace:transport.metrics().trace,requestBudgetUsed:sourceRequests,
     checkpointRequestSteps:results.reduce((n,r)=>n+r.sourceRequests,0),publicationAttempts:results.reduce((n,r)=>n+r.publicationAttempts,0),
     created:results.reduce((n,r)=>n+r.created,0),updated:results.reduce((n,r)=>n+r.updated,0),unchanged:results.reduce((n,r)=>n+r.unchanged,0),
-    skippedUnchanged:results.reduce((n,r)=>n+r.skippedUnchanged,0),failures:results.flatMap(r=>r.failures),results};
+    skippedUnchanged:results.reduce((n,r)=>n+r.skippedUnchanged,0),failures:results.flatMap(r=>r.failures),results,
+    budgetExceeded};
 }
