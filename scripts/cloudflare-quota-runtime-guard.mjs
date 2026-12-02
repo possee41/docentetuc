@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 
 const internalWorkerRequest = url => url.hostname.endsWith(".workers.dev") && url.pathname.startsWith("/api/internal/");
+const directD1Query = url => url.hostname === "api.cloudflare.com" && /\/client\/v4\/accounts\/[a-f0-9]{32}\/d1\/database\/[a-f0-9-]{36}\/query$/i.test(url.pathname);
 const d1Path = pathname => /\/api\/internal\/(?:public-source-import|sime-import|fdci-import|juntas-checkpoint|news-discovery)(?:\/|$)/.test(pathname);
 const safeLimit = (value, name, max) => {
   if (!/^\d+$/.test(String(value ?? ""))) throw Error(`${name}_REQUIRED`);
@@ -10,6 +11,16 @@ const safeLimit = (value, name, max) => {
 };
 
 function d1Metrics(url, requestBody, payload) {
+  if (directD1Query(url)) {
+    if (!Array.isArray(payload?.result)) throw Error("D1_GUARD_METRICS_MISSING");
+    return payload.result.reduce((total, item) => {
+      const read = item?.meta?.rows_read, written = item?.meta?.rows_written ?? item?.meta?.changes;
+      if (!Number.isSafeInteger(read) || read < 0 || !Number.isSafeInteger(written) || written < 0)
+        throw Error("D1_GUARD_METRICS_MISSING");
+      total.rowsRead += read; total.rowsWritten += written;
+      return total;
+    }, { rowsRead: 0, rowsWritten: 0 });
+  }
   const mode = requestBody?.mode;
   if (url.pathname.includes("/news-discovery")) {
     const candidates = requestBody?.articles;
@@ -32,6 +43,30 @@ function d1Metrics(url, requestBody, payload) {
   return { rowsRead: read, rowsWritten: written };
 }
 
+export function assertBoundDirectD1Query(sql) {
+  if (typeof sql !== "string" || sql.length > 100_000) throw Error("D1_GUARD_QUERY_INVALID");
+  const normalized = sql.replace(/\s+/g, " ").trim();
+  const table = normalized.match(/\b(?:FROM|INTO|UPDATE|JOIN)\s+["`\[]?([a-z_]+)/i)?.[1]?.toLowerCase();
+  const keyPredicate = /\b(?:id|root_id|file_id|user_id|publication_id|news_item_id|normalized_url|source)\s*(?:=|>|>=|IN\s*\()/i.test(normalized);
+  const boundedSmallTable = new Set(["juntas_import_checkpoint", "sync_state", "external_notice_cycle"]);
+  if (/^SELECT\b/i.test(normalized)) {
+    const hasLimit = /\bLIMIT\s+(?:\d{1,4}|json_extract\(\?\s*,\s*'\$'\))/i.test(normalized);
+    if (!keyPredicate && !boundedSmallTable.has(table)) throw Error("D1_GUARD_QUERY_UNBOUNDED");
+    if (/\bLIMIT\s+\d{5,}/i.test(normalized)) throw Error("D1_GUARD_QUERY_LIMIT_EXCEEDED");
+    if (!hasLimit && !/\b(?:id|root_id|file_id|user_id|publication_id|news_item_id|normalized_url|source)\s*(?:=|IN\s*\()/i.test(normalized))
+      throw Error("D1_GUARD_QUERY_UNBOUNDED");
+    return;
+  }
+  if (/^(?:UPDATE|DELETE)\b/i.test(normalized) && !keyPredicate)
+    throw Error("D1_GUARD_QUERY_UNBOUNDED");
+  if (/^INSERT\b/i.test(normalized)) {
+    const tuples = (normalized.match(/\)\s*,\s*\(/g) || []).length + 1;
+    if (tuples > 100) throw Error("D1_GUARD_QUERY_LIMIT_EXCEEDED");
+    return;
+  }
+  throw Error("D1_GUARD_QUERY_UNSUPPORTED");
+}
+
 export function createQuotaGuardedFetch(fetcher, env = process.env) {
   const maxRowsRead = safeLimit(env.D1_RUNTIME_MAX_ROWS_READ, "D1_RUNTIME_MAX_ROWS_READ", 500_000);
   const maxRowsWritten = safeLimit(env.D1_RUNTIME_MAX_ROWS_WRITTEN, "D1_RUNTIME_MAX_ROWS_WRITTEN", 50_000);
@@ -43,19 +78,24 @@ export function createQuotaGuardedFetch(fetcher, env = process.env) {
     let url;
     try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); }
     catch { return fetcher(input, init); }
-    if (!internalWorkerRequest(url)) return fetcher(input, init);
-    if (counters.workerRequests >= maxWorkerRequests) throw Error("WORKER_RUNTIME_BUDGET_EXCEEDED");
-    const trackD1 = d1Path(url.pathname);
+    const isWorker = internalWorkerRequest(url), isDirectD1 = directD1Query(url);
+    if (!isWorker && !isDirectD1) return fetcher(input, init);
+    if (isWorker && counters.workerRequests >= maxWorkerRequests) throw Error("WORKER_RUNTIME_BUDGET_EXCEEDED");
+    const trackD1 = isDirectD1 || d1Path(url.pathname);
     if (trackD1 && (counters.rowsRead + maxRowsPerRequest > maxRowsRead ||
       counters.rowsWritten + maxWritesPerRequest > maxRowsWritten)) throw Error("D1_RUNTIME_BUDGET_EXHAUSTED");
-    counters.workerRequests++;
+    let directBody;
+    if (isDirectD1) {
+      try { directBody = JSON.parse(init.body || "{}"); } catch { throw Error("D1_GUARD_REQUEST_INVALID"); }
+      assertBoundDirectD1Query(directBody.sql);
+    }
+    if (isWorker) counters.workerRequests++;
     const response = await fetcher(input, init);
     if (!trackD1 || !response.ok) return response;
     let payload;
     try { payload = await response.clone().json(); }
     catch { throw Error("D1_GUARD_ACK_INVALID"); }
-    let requestBody = {};
-    try { requestBody = JSON.parse(init.body || "{}"); } catch { throw Error("D1_GUARD_REQUEST_INVALID"); }
+    const requestBody = directBody || (() => { try { return JSON.parse(init.body || "{}"); } catch { throw Error("D1_GUARD_REQUEST_INVALID"); } })();
     const metrics = d1Metrics(url, requestBody, payload);
     if (metrics.rowsRead > maxRowsPerRequest || metrics.rowsWritten > maxWritesPerRequest)
       throw Error("D1_GUARD_SINGLE_REQUEST_LIMIT_EXCEEDED");
