@@ -1,71 +1,141 @@
 import { pathToFileURL } from "node:url";
-// Read-only guard: refuse a manual Comunicados run when the D1 Free daily
-// read/write budget is already close to exhaustion. It only queries Cloudflare
-// GraphQL analytics; it never reads or writes D1 data.
+
+// Fail-closed D1 account quota preflight. It only reads Cloudflare GraphQL
+// Analytics; the token is deliberately never included in output or errors.
+export const D1_FREE_LIMITS = Object.freeze({ rowsRead: 5_000_000, rowsWritten: 100_000 });
+export const DEFAULT_D1_GUARD_POLICY = Object.freeze({
+  runRowsRead: 100_000,
+  runRowsWritten: 10_000,
+  webReserveRowsRead: 1_500_000,
+  webReserveRowsWritten: 20_000,
+  concurrentReserveRowsRead: 1_000_000,
+  concurrentReserveRowsWritten: 20_000,
+  analyticsLagReserveRowsRead: 500_000,
+  analyticsLagReserveRowsWritten: 10_000,
+  maxMetricAgeMs: 30 * 60_000,
+});
 const DEFAULT_ACCOUNT = "6bbc3dae7e111660f0c835677ceffb69";
-const DEFAULT_DATABASE = "baaf5886-0123-4948-96da-aa7106424549";
-const DEFAULT_MAX_READ = 4_500_000;
-const DEFAULT_MAX_WRITE = 80_000;
+const GROUP_LIMIT = 10_000;
+const validCount = value => {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : null;
+};
 
-export function evaluateD1Budget({ rowsRead, rowsWritten, maxRead = DEFAULT_MAX_READ, maxWrite = DEFAULT_MAX_WRITE }) {
-  const read = Number(rowsRead), write = Number(rowsWritten);
-  if (!Number.isFinite(read) || read < 0 || !Number.isFinite(write) || write < 0) {
-    return { ok: false, rowsRead: null, rowsWritten: null, maxRead, maxWrite, reason: "ANALYTICS_INVALID" };
-  }
-  const ok = read < maxRead && write < maxWrite;
-  return { ok, rowsRead: read, rowsWritten: write, maxRead, maxWrite,
-    readHeadroom: Math.max(0, maxRead - read), writeHeadroom: Math.max(0, maxWrite - write) };
-}
-
-export function sumD1AnalyticsGroups(groups, { limit = 10_000 } = {}) {
-  if (!Array.isArray(groups)) throw Error("ANALYTICS_INVALID");
-  if (groups.length >= limit) throw Error("ANALYTICS_GROUP_LIMIT_REACHED");
+export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT } = {}) {
+  if (!Array.isArray(groups) || groups.length === 0) throw Error("ANALYTICS_NO_DATA");
+  if (!Number.isInteger(limit) || limit <= 0 || groups.length >= limit) throw Error("ANALYTICS_GROUP_LIMIT_REACHED");
   return groups.reduce((total, group) => {
-    const rowsRead = Number(group?.sum?.rowsRead);
-    const rowsWritten = Number(group?.sum?.rowsWritten);
-    if (!Number.isFinite(rowsRead) || rowsRead < 0 || !Number.isFinite(rowsWritten) || rowsWritten < 0) {
+    const rowsRead = validCount(group?.sum?.rowsRead);
+    const rowsWritten = validCount(group?.sum?.rowsWritten);
+    const timestamp = Date.parse(group?.dimensions?.datetimeFifteenMinutes || "");
+    const databaseId = group?.dimensions?.databaseId;
+    if (rowsRead === null || rowsWritten === null || !Number.isFinite(timestamp) || typeof databaseId !== "string" || !databaseId) {
+      throw Error("ANALYTICS_INVALID");
+    }
+    if (!Number.isSafeInteger(total.rowsRead + rowsRead) || !Number.isSafeInteger(total.rowsWritten + rowsWritten)) {
       throw Error("ANALYTICS_INVALID");
     }
     total.rowsRead += rowsRead;
     total.rowsWritten += rowsWritten;
+    total.latestTimestamp = Math.max(total.latestTimestamp, timestamp);
+    total.databases.add(databaseId);
+    total.groups++;
     return total;
-  }, { rowsRead: 0, rowsWritten: 0 });
+  }, { rowsRead: 0, rowsWritten: 0, latestTimestamp: -Infinity, databases: new Set(), groups: 0 });
+}
+
+export function evaluateD1Budget({
+  rowsRead, rowsWritten, observedThrough, now = Date.now(),
+  policy = DEFAULT_D1_GUARD_POLICY, limits = D1_FREE_LIMITS,
+}) {
+  const read = validCount(rowsRead), write = validCount(rowsWritten);
+  const observed = typeof observedThrough === "number" ? observedThrough : Date.parse(observedThrough || "");
+  if (read === null || write === null || !Number.isFinite(observed) || !Number.isFinite(now) ||
+      !policy || !limits || Object.values(policy).some(value => !Number.isFinite(value) || value < 0) ||
+      Object.values(limits).some(value => !Number.isSafeInteger(value) || value <= 0)) {
+    return { ok: false, reason: "ANALYTICS_INVALID", rowsRead: read, rowsWritten: write };
+  }
+  const metricAgeMs = now - observed;
+  if (metricAgeMs < 0) return { ok: false, reason: "ANALYTICS_FUTURE_TIMESTAMP", rowsRead: read, rowsWritten: write, metricAgeMs };
+  if (metricAgeMs > policy.maxMetricAgeMs) return { ok: false, reason: "ANALYTICS_STALE", rowsRead: read, rowsWritten: write, metricAgeMs };
+
+  // Analytics is aggregated in 15-minute buckets. The fixed lag reserve is
+  // independent of observed data and covers the blind interval plus late data.
+  // Web, unrelated concurrent consumers, and this run are held back separately.
+  const projectedRead = read + policy.runRowsRead + policy.analyticsLagReserveRowsRead +
+    policy.webReserveRowsRead + policy.concurrentReserveRowsRead;
+  const projectedWrite = write + policy.runRowsWritten + policy.analyticsLagReserveRowsWritten +
+    policy.webReserveRowsWritten + policy.concurrentReserveRowsWritten;
+  const ok = projectedRead < limits.rowsRead && projectedWrite < limits.rowsWritten;
+  return {
+    ok,
+    ...(ok ? {} : { reason: "D1_SHARED_BUDGET_INSUFFICIENT" }),
+    rowsRead: read,
+    rowsWritten: write,
+    observedThrough: new Date(observed).toISOString(),
+    metricAgeMs,
+    projectedRead,
+    projectedWrite,
+    readHeadroom: Math.max(0, limits.rowsRead - projectedRead),
+    writeHeadroom: Math.max(0, limits.rowsWritten - projectedWrite),
+    limits,
+    policy,
+  };
+}
+
+function utcDayStart(now) {
+  const date = new Date(now);
+  if (!Number.isFinite(date.getTime())) throw Error("CLOCK_INVALID");
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())).toISOString();
+}
+
+export function d1AccountUsageQuery() {
+  return `query($account:String!,$since:Time!,$until:Time!){
+    viewer { accounts(filter:{accountTag:$account}) {
+      d1AnalyticsAdaptiveGroups(limit:${GROUP_LIMIT}, filter:{datetime_geq:$since,datetime_leq:$until}) {
+        sum { rowsRead rowsWritten }
+        dimensions { databaseId datetimeFifteenMinutes }
+      }
+    } }
+  }`;
+}
+
+export async function readD1AccountUsage({ token, account, now = Date.now(), fetcher = fetch }) {
+  if (typeof token !== "string" || !token) throw Error("CLOUDFLARE_API_TOKEN_REQUIRED");
+  const until = new Date(now).toISOString();
+  const since = utcDayStart(now);
+  const response = await fetcher("https://api.cloudflare.com/client/v4/graphql", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: d1AccountUsageQuery(), variables: { account, since, until } }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw Error(response.status === 401 || response.status === 403 ? "ANALYTICS_AUTH_FAILED" : "ANALYTICS_FAILED");
+  const payload = await response.json();
+  if (payload?.errors?.length) throw Error("ANALYTICS_FAILED");
+  const accounts = payload?.data?.viewer?.accounts;
+  if (!Array.isArray(accounts) || accounts.length !== 1) throw Error("ANALYTICS_INVALID");
+  const totals = sumD1AnalyticsGroups(accounts[0]?.d1AnalyticsAdaptiveGroups);
+  const result = { ...totals, observedThrough: totals.latestTimestamp };
+  if (result.latestTimestamp > now) throw Error("ANALYTICS_FUTURE_TIMESTAMP");
+  if (now - result.latestTimestamp > DEFAULT_D1_GUARD_POLICY.maxMetricAgeMs) throw Error("ANALYTICS_STALE");
+  return result;
 }
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => { const index = args.indexOf(name); return index >= 0 && args[index + 1] ? args[index + 1] : fallback; };
-const today = new Date().toISOString().slice(0, 10);
-const since = option("--since", `${today}T00:00:00Z`);
-const until = option("--until", new Date().toISOString());
-const maxRead = Number(option("--max-read", DEFAULT_MAX_READ));
-const maxWrite = Number(option("--max-write", DEFAULT_MAX_WRITE));
 const account = option("--account", process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_ACCOUNT);
-const database = option("--database", process.env.CLOUDFLARE_D1_DATABASE_ID || DEFAULT_DATABASE);
-const token = process.env.CLOUDFLARE_API_TOKEN || "";
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (!token) throw Error("CLOUDFLARE_API_TOKEN_REQUIRED");
-    if (!Number.isFinite(maxRead) || !Number.isFinite(maxWrite) || maxRead <= 0 || maxWrite <= 0) throw Error("BUDGET_INVALID");
-    const groupLimit = 10_000;
-    const query = `query($account:String!,$database:String!,$since:Time!,$until:Time!){
-      viewer { accounts(filter:{accountTag:$account}) {
-        d1QueriesAdaptiveGroups(limit:${groupLimit}, filter:{databaseId:$database,datetime_geq:$since,datetime_leq:$until}) {
-          count sum { rowsRead rowsWritten }
-        }
-      } }
-    }`;
-    const response = await fetch("https://api.cloudflare.com/client/v4/graphql", { method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ query, variables: { account, database, since, until } }) });
-    const payload = await response.json();
-    if (!response.ok || payload.errors?.length) throw Error("ANALYTICS_FAILED");
-    const groups = payload.data?.viewer?.accounts?.[0]?.d1QueriesAdaptiveGroups || [];
-    const totals = sumD1AnalyticsGroups(groups, { limit: groupLimit });
-    const result = { since, until, ...evaluateD1Budget({ ...totals, maxRead, maxWrite }) };
-    console.log(JSON.stringify(result));
+    const now = Date.now();
+    const usage = await readD1AccountUsage({ token: process.env.CLOUDFLARE_API_TOKEN, account, now });
+    const result = evaluateD1Budget({ ...usage, now });
+    console.log(JSON.stringify({ ...result, groups: usage.groups, databases: usage.databases.size }));
     if (!result.ok) process.exitCode = 1;
   } catch (error) {
+    // Never echo raw API messages, request payloads, or credentials.
     console.error(error?.message || "D1_BUDGET_CHECK_FAILED");
     process.exitCode = 2;
   }

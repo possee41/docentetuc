@@ -1,0 +1,28 @@
+{
+  "engine": "Workerd D1 isolated",
+  "sourceRows": 5539,
+  "noticeRows": 793,
+  "roots": [
+    {"root":"com-primaria","notices":240,"beforeRowsRead":5779,"afterRowsRead":481,"beforeRowsWritten":0,"afterRowsWritten":0},
+    {"root":"com-secundaria","notices":80,"beforeRowsRead":5619,"afterRowsRead":161,"beforeRowsWritten":0,"afterRowsWritten":0},
+    {"root":"com-tecnica","notices":117,"beforeRowsRead":5656,"afterRowsRead":234,"beforeRowsWritten":0,"afterRowsWritten":0},
+    {"root":"com-superior","notices":34,"beforeRowsRead":5573,"afterRowsRead":69,"beforeRowsWritten":0,"afterRowsWritten":0},
+    {"root":"com-superior-nivel","notices":117,"beforeRowsRead":5656,"afterRowsRead":235,"beforeRowsWritten":0,"afterRowsWritten":0},
+    {"root":"com-superior-artistica","notices":62,"beforeRowsRead":5601,"afterRowsRead":125,"beforeRowsWritten":0,"afterRowsWritten":0},
+    {"root":"com-superior-especial","notices":143,"beforeRowsRead":5682,"afterRowsRead":287,"beforeRowsWritten":0,"afterRowsWritten":0}
+  ],
+  "beforeSevenRootsRowsRead": 39566,
+  "afterSevenRootsRowsRead": 1592,
+  "reductionPercent": 95.98,
+  "oldQueryPlan": [
+    "SEARCH publications USING INDEX idx_publications_source_external (source=?)",
+    "USE TEMP B-TREE FOR ORDER BY"
+  ],
+  "newQueryPlan": [
+    "SEARCH publications USING INDEX idx_publications_source_id (source=? AND id>? AND id<?)",
+    "USE TEMP B-TREE FOR ORDER BY"
+  ],
+  "equivalentResults": true,
+  "writes": 0,
+  "scope": "Synthetic isolated D1 benchmark; not a production after-measurement"
+}
