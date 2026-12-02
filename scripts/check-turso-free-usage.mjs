@@ -45,6 +45,29 @@ const metrics = Object.entries(limits).map(([name, limit]) => {
   if (!Number.isFinite(value) || value < 0) throw new Error(`TURSO_USAGE_METRIC_MISSING_${name}`);
   return { name, used: value, limit, remaining: Math.max(0, limit - value), percent: Number((value / limit * 100).toFixed(3)) };
 });
+let databaseStats = { status: "not-requested" };
+if (scope === "database-only" && process.env.TURSO_DATABASE_STATS === "true") {
+  const statsResponse = await fetch(`https://api.turso.tech/v1/organizations/${organization}/databases/${encodeURIComponent(database)}/stats`, { headers });
+  if (statsResponse.ok) {
+    const statsPayload = await statsResponse.json();
+    const groups = new Map();
+    for (const item of Array.isArray(statsPayload?.top_queries) ? statsPayload.top_queries : []) {
+      const sql = String(item?.query || "").trim().replace(/\s+/g, " ");
+      const operation = /^(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b/i.exec(sql)?.[1]?.toUpperCase() || "OTHER";
+      const table = operation === "INSERT" ? /\bINTO\s+([\w.]+)/i.exec(sql)?.[1]
+        : operation === "UPDATE" ? /^UPDATE\s+([\w.]+)/i.exec(sql)?.[1]
+        : operation === "DELETE" ? /\bFROM\s+([\w.]+)/i.exec(sql)?.[1]
+        : operation === "SELECT" ? /\bFROM\s+([\w.]+)/i.exec(sql)?.[1] : undefined;
+      const key = `${operation}${table ? ` ${table}` : ""}`;
+      const current = groups.get(key) || { operation, ...(table ? { table } : {}), rowsRead: 0, rowsWritten: 0, queryVariants: 0 };
+      current.rowsRead += Number(item?.rows_read) || 0;
+      current.rowsWritten += Number(item?.rows_written) || 0;
+      current.queryVariants++;
+      groups.set(key, current);
+    }
+    databaseStats = { status: "ok", topQueryGroups: [...groups.values()].sort((a, b) => b.rowsWritten - a.rowsWritten) };
+  } else databaseStats = { status: `http-${statsResponse.status}` };
+}
 const checkedAt = new Date();
 const monthStart = new Date(Date.UTC(checkedAt.getUTCFullYear(), checkedAt.getUTCMonth(), 1)).toISOString().slice(0, 10);
 const transferUsage = payload?.database?.usage || usage;
@@ -53,6 +76,7 @@ const report = { checkedAt: checkedAt.toISOString(), organization, database: sco
   planAssumption: "Free", maxPercent, metrics,
   transfer: Object.fromEntries(["input_bytes_count", "output_bytes_count"].filter(key => Number.isFinite(Number(transferUsage[key])))
     .map(key => [key, Number(transferUsage[key])])),
+  databaseStats,
   organizationBudgetEnforced: scope === "organization" };
 const json = `${JSON.stringify(report, null, 2)}\n`;
 console.log(json.trimEnd());
