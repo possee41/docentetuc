@@ -22,12 +22,14 @@ const publicRow = (overrides: Record<string, unknown> = {}) => ({
 test("Turso resource guard requires organization headroom, Free plan, and disabled overages", async () => {
   const bodies = [
     { organization: { usage: { rows_read: 100, rows_written: 200, storage_bytes: 300, bytes_synced: 400 } } },
-    { subscription: { plan: "free", overages: false, timeline: "monthly" } },
+    { subscription: { plan: "starter", overages: false, timeline: "monthly" } },
   ];
   let requests = 0;
   const allowed = await checkTursoFreeResourceBudget({ TURSO_PLATFORM_READ_TOKEN: "test" }, async () =>
     new Response(JSON.stringify(bodies[requests++]), { status: 200 }));
   assert.ok(allowed.ok);
+  assert.equal(allowed.plan, "starter");
+  assert.equal(allowed.freeTier, true);
   assert.equal(allowed.metrics?.length, 4);
   const denied = await checkTursoFreeResourceBudget({ TURSO_PLATFORM_READ_TOKEN: "test" }, async () =>
     new Response("{}", { status: 403 }));

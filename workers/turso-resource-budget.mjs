@@ -31,7 +31,8 @@ export async function checkTursoFreeResourceBudget(env, fetcher = fetch) {
     const subscription = subscriptionPayload?.subscription;
     if (!subscription || typeof subscription.plan !== "string" || typeof subscription.overages !== "boolean")
       return { ok: false, reason: "SUBSCRIPTION_RESPONSE_INVALID" };
-    if (subscription.plan.toLowerCase() !== "free") return { ok: false, reason: "FREE_PLAN_REQUIRED" };
+    const plan = subscription.plan.toLowerCase();
+    if (plan !== "free" && plan !== "starter") return { ok: false, reason: "FREE_PLAN_REQUIRED" };
     if (subscription.overages) return { ok: false, reason: "OVERAGES_MUST_BE_DISABLED" };
 
     const metrics = Object.entries(TURSO_FREE_RESOURCE_LIMITS).map(([name, limit]) => {
@@ -42,7 +43,7 @@ export async function checkTursoFreeResourceBudget(env, fetcher = fetch) {
     if (metrics.some(metric => metric === null)) return { ok: false, reason: "USAGE_METRIC_MISSING" };
     const low = metrics.filter(metric => metric.percent >= maxPercent);
     if (low.length) return { ok: false, reason: "USAGE_HEADROOM_LOW", metrics: low };
-    return { ok: true, organization, plan: "free", overages: false, maxPercent, metrics };
+    return { ok: true, organization, plan, freeTier: true, overages: false, maxPercent, metrics };
   } catch {
     return { ok: false, reason: "USAGE_API_UNAVAILABLE" };
   }

@@ -15,43 +15,62 @@ const limits = {
   bytes_synced: 3_000_000_000,
 };
 const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
-let response = await fetch(`https://api.turso.tech/v1/organizations/${organization}/usage`, {
-  headers,
-});
-let scope = "organization";
-let payload;
-if (response.status === 403 && database) {
-  scope = "database-only";
-  const now = new Date();
-  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  const url = new URL(`https://api.turso.tech/v1/organizations/${organization}/databases/${encodeURIComponent(database)}/usage`);
-  url.searchParams.set("from", from.toISOString());
-  url.searchParams.set("to", new Date().toISOString());
-  response = await fetch(url, { headers });
-}
-if (!response.ok) throw new Error(`TURSO_USAGE_API_HTTP_${response.status}`);
-payload = await response.json();
-const usage = scope === "organization" ? payload?.organization?.usage
-  : payload?.total || payload?.database?.total || payload?.database?.usage;
-if (!usage || typeof usage !== "object") {
-  const safeShape = { topLevel: Object.keys(payload || {}), database: Object.keys(payload?.database || {}),
-    total: Object.keys(payload?.total || payload?.database?.total || {}), usage: Object.keys(payload?.database?.usage || {}) };
-  console.error(`TURSO_USAGE_RESPONSE_SHAPE ${JSON.stringify(safeShape)}`);
-  throw new Error("TURSO_USAGE_RESPONSE_INVALID");
+async function get(url) {
+  try {
+    const response = await fetch(url, { headers });
+    return { status: response.status, payload: response.ok ? await response.json() : null };
+  } catch {
+    return { status: "unavailable", payload: null };
+  }
 }
 
-const metrics = Object.entries(limits).map(([name, limit]) => {
-  const value = Number(usage[name]);
-  if (!Number.isFinite(value) || value < 0) throw new Error(`TURSO_USAGE_METRIC_MISSING_${name}`);
-  return { name, used: value, limit, remaining: Math.max(0, limit - value), percent: Number((value / limit * 100).toFixed(3)) };
-});
+// Validate the protected secret without returning claims or token material.
+const tokenValidation = await get("https://api.turso.tech/v1/auth/validate");
+const organizationUsageRequest = await get(`https://api.turso.tech/v1/organizations/${organization}/usage`);
+let databaseUsageRequest = { status: "not-requested", payload: null };
+let scope = organizationUsageRequest.payload?.organization?.usage && typeof organizationUsageRequest.payload.organization.usage === "object"
+  ? "organization" : "unavailable";
+let usagePayload = organizationUsageRequest.payload;
+let usage = usagePayload?.organization?.usage;
+let databasePeriod;
+if (organizationUsageRequest.status === 403 && database) {
+  scope = "unavailable";
+  const now = new Date();
+  const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const to = now;
+  const url = new URL(`https://api.turso.tech/v1/organizations/${organization}/databases/${encodeURIComponent(database)}/usage`);
+  url.searchParams.set("from", from.toISOString());
+  url.searchParams.set("to", to.toISOString());
+  databasePeriod = { from: from.toISOString(), to: to.toISOString() };
+  databaseUsageRequest = await get(url);
+  if (databaseUsageRequest.payload) {
+    usagePayload = databaseUsageRequest.payload;
+    usage = usagePayload?.total || usagePayload?.database?.total || usagePayload?.database?.usage;
+    if (usage) scope = "database-only";
+  }
+}
+
+const subscriptionRequest = await get(`https://api.turso.tech/v1/organizations/${organization}/subscription`);
+const subscriptionValue = subscriptionRequest.payload?.subscription;
+const subscription = subscriptionValue && typeof subscriptionValue.plan === "string" && typeof subscriptionValue.overages === "boolean"
+  ? { status: "ok", plan: subscriptionValue.plan.toLowerCase(), overages: subscriptionValue.overages,
+    timeline: subscriptionValue.timeline, billingPeriodStart: subscriptionValue.current_billing_period_start,
+    billingPeriodEnd: subscriptionValue.current_billing_period_end }
+  : { status: subscriptionRequest.payload ? "invalid-response" : `http-${subscriptionRequest.status}` };
+
+const metrics = usage && typeof usage === "object"
+  ? Object.entries(limits).map(([name, limit]) => {
+      const value = Number(usage[name]);
+      if (!Number.isFinite(value) || value < 0) throw new Error(`TURSO_USAGE_METRIC_MISSING_${name}`);
+      return { name, used: value, limit, remaining: Math.max(0, limit - value), percent: Number((value / limit * 100).toFixed(3)) };
+    })
+  : [];
 let databaseStats = { status: "not-requested" };
 if (scope === "database-only" && process.env.TURSO_DATABASE_STATS === "true") {
-  const statsResponse = await fetch(`https://api.turso.tech/v1/organizations/${organization}/databases/${encodeURIComponent(database)}/stats`, { headers });
-  if (statsResponse.ok) {
-    const statsPayload = await statsResponse.json();
+  const statsResponse = await get(`https://api.turso.tech/v1/organizations/${organization}/databases/${encodeURIComponent(database)}/stats`);
+  if (statsResponse.payload) {
     const groups = new Map();
-    for (const item of Array.isArray(statsPayload?.top_queries) ? statsPayload.top_queries : []) {
+    for (const item of Array.isArray(statsResponse.payload?.top_queries) ? statsResponse.payload.top_queries : []) {
       const sql = String(item?.query || "").trim().replace(/\s+/g, " ");
       const operation = /^(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b/i.exec(sql)?.[1]?.toUpperCase() || "OTHER";
       const table = operation === "INSERT" ? /\bINTO\s+([\w.]+)/i.exec(sql)?.[1]
@@ -68,27 +87,22 @@ if (scope === "database-only" && process.env.TURSO_DATABASE_STATS === "true") {
     databaseStats = { status: "ok", topQueryGroups: [...groups.values()].sort((a, b) => b.rowsWritten - a.rowsWritten) };
   } else databaseStats = { status: `http-${statsResponse.status}` };
 }
-let subscription = { status: "organization-scope-required" };
-if (scope === "organization") {
-  const subscriptionResponse = await fetch(`https://api.turso.tech/v1/organizations/${organization}/subscription`, { headers });
-  if (subscriptionResponse.ok) {
-    const subscriptionPayload = await subscriptionResponse.json();
-    const value = subscriptionPayload?.subscription;
-    subscription = value && typeof value.plan === "string" && typeof value.overages === "boolean"
-      ? { status: "ok", plan: value.plan.toLowerCase(), overages: value.overages, timeline: value.timeline }
-      : { status: "invalid-response" };
-  } else subscription = { status: `http-${subscriptionResponse.status}` };
-}
+
 const checkedAt = new Date();
-const monthStart = new Date(Date.UTC(checkedAt.getUTCFullYear(), checkedAt.getUTCMonth(), 1)).toISOString().slice(0, 10);
-const transferUsage = payload?.database?.usage || usage;
+const billingPeriod = subscription.status === "ok" && subscription.billingPeriodStart && subscription.billingPeriodEnd
+  ? { from: subscription.billingPeriodStart, to: subscription.billingPeriodEnd }
+  : databasePeriod || null;
+const transferUsage = usagePayload?.database?.usage || usage;
+const freePlanConfirmed = subscription.status === "ok" && ["free", "starter"].includes(subscription.plan);
 const report = { checkedAt: checkedAt.toISOString(), organization, database: scope === "database-only" ? database : undefined,
-  scope, billingPeriod: `calendar month from ${monthStart} UTC through check time`,
-  planAssumption: "Free", maxPercent, metrics,
-  transfer: Object.fromEntries(["input_bytes_count", "output_bytes_count"].filter(key => Number.isFinite(Number(transferUsage[key])))
+  scope, billingPeriod, maxPercent, tokenValidation: { status: tokenValidation.status },
+  access: { organizationUsage: organizationUsageRequest.status, databaseUsage: databaseUsageRequest.status,
+    subscription: subscriptionRequest.status },
+  metrics,
+  transfer: Object.fromEntries(["input_bytes_count", "output_bytes_count"].filter(key => Number.isFinite(Number(transferUsage?.[key])))
     .map(key => [key, Number(transferUsage[key])])),
-  databaseStats, subscription,
-  organizationBudgetEnforced: scope === "organization" };
+  databaseStats, subscription: { ...subscription, freePlanConfirmed },
+  organizationBudgetEnforced: scope === "organization" && metrics.length === Object.keys(limits).length };
 const json = `${JSON.stringify(report, null, 2)}\n`;
 console.log(json.trimEnd());
 if (process.env.TURSO_USAGE_REPORT_FILE) await writeFile(process.env.TURSO_USAGE_REPORT_FILE, json, { mode: 0o600 });
@@ -98,10 +112,14 @@ if (exceeded.length) {
   process.exitCode = 2;
 }
 if (scope !== "organization") {
-  console.error("TURSO_USAGE_ORG_SCOPE_REQUIRED: database-only metrics cannot enforce the organization-wide budget");
+  console.error("TURSO_USAGE_ORG_SCOPE_REQUIRED: only organization usage can enforce the shared budget");
   process.exitCode = 3;
 }
-if (scope === "organization" && (subscription.status !== "ok" || subscription.plan !== "free" || subscription.overages !== false)) {
-  console.error("TURSO_ZERO_COST_POLICY_NOT_CONFIRMED");
+if (scope === "organization" && !freePlanConfirmed) {
+  console.error("TURSO_ZERO_COST_PLAN_NOT_CONFIRMED");
   process.exitCode = 4;
+}
+if (scope === "organization" && subscription.overages !== false) {
+  console.error("TURSO_OVERAGES_NOT_DISABLED_OR_UNCONFIRMED");
+  process.exitCode = 5;
 }
