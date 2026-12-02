@@ -82,6 +82,11 @@ despliegue. No se modifican D1, cuentas, perfiles, secretos ni automatizaciones.
 
 ## Preparación para integración consolidada — 2026-12-02
 
+- Línea base leída antes de cualquier cambio: deployment
+  `d7006109-6e00-4a51-a797-21c13f1a3a4f`, versión
+  `310e3867-3eef-4ff3-80f9-6d26b843a581` al 100 % (consulta de solo lectura del
+  1/12/2026). Si esta sigue siendo la versión activa al promover, es el objetivo
+  de rollback; volver a leer el tráfico inmediatamente antes de cada cambio.
 - La versión activa consultada de solo lectura (`310e3867…`) conserva `DB`,
   `BETTER_AUTH_SECRET` y `GOOGLE_CLIENT_SECRET`, pero no incluye los bindings
   `GOOGLE_CLIENT_ID` ni `BETTER_AUTH_URL`.
