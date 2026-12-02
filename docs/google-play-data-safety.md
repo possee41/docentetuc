@@ -49,26 +49,26 @@ Perfil docente es privado y se usa para filtros/matching. Perfil público es sep
 
 1. **Instalaciones heredadas:** no existe prueba criptográfica retroactiva. Mantener sus datos separados y ofrecer soporte; verificar el procedimiento operativo de soporte y decidir una política de retención para filas huérfanas.
 2. **Pérdida de credencial nueva:** si se borran cookies del navegador antes de borrar los datos, la app no puede acreditar posesión. Confirmar el procedimiento de recuperación/soporte y la retención de estos casos antes de declarar eliminación integral.
-3. **Dominio OAuth de producción.** El código exige `BETTER_AUTH_URL` como origen HTTPS, sin ruta, y rechaza `workers.dev`/`pages.dev` en runtime de producción. El dominio propio verificado no está definido en este repositorio. No cambiar esta protección ni asumir que producción fue comprobada.
+3. **Dominio OAuth de producción.** El código exige un origen HTTPS, sin ruta, y rechaza `workers.dev`/`pages.dev` en runtime de producción. Si falta `BETTER_AUTH_URL` en producción, el candidato usa el origen de marca `https://docentetuc.com.ar`; en desarrollo sigue siendo obligatorio configurar el origen. La versión activa consultada no contiene `GOOGLE_CLIENT_ID`; `/api/auth/status` sigue informando `configured=false`. No considerar habilitado el login hasta restaurar ese binding y verificar el cliente OAuth.
 4. Confirmar URL, proveedor/modelo y secretos de ejecución en el Worker publicado sin revelar valores; verificar redirecciones OAuth y configuración del cliente en Google Cloud.
 5. Confirmar tratamiento, subprocesadores y conservación de datos por Cloudflare, Google, proveedor IA, Open-Meteo, navegador/servicio push y soporte por correo; incluir logs de acceso/errores.
 6. Revisar las categorías exactas de Play para información personal, identificadores, fotos, contenido de usuarios/mensajes, actividad y, condicionalmente, ubicación aproximada. Confirmar si los proveedores cuentan como procesadores de servicio o como intercambio sujeto a declarar.
 7. Revisar el APK/AAB y SDK/TWA finales. Este documento no inspecciona el artefacto de publicación ni sustituye la revisión de la consola.
 8. Confirmar que la página web pública de eliminación y el flujo desde la app funcionen desde el dominio que se elegirá para producción.
 
-## OAuth: URL pública aún no decidida
+## OAuth: origen candidato, configuración activa pendiente
 
 `lib/auth-config.ts` acepta en producción solo una URL base HTTPS que contenga el origen, sin ruta/query/fragmento, y rechaza cualquier host terminado en `.workers.dev` o `.pages.dev`. El código espera ese mismo origen para `baseURL` y `trustedOrigins`.
 
-Better Auth no requiere por sí mismo que el dominio esté registrado a nombre de DocenteTuc: forma la redirección desde `BETTER_AUTH_URL` y usa `/api/auth/callback/google`. Google sí exige que las URI/orígenes sean exactos y que se utilicen dominios propios o expresamente autorizados; para una app externa de producción exige una página principal en dominio verificado. El dominio `workers.dev` documentado no pasa la guarda local de producción. No se inventa aquí un dominio de reemplazo.
+Better Auth forma la redirección desde `BETTER_AUTH_URL` y usa `/api/auth/callback/google`. Google exige que las URI/orígenes sean exactos y que se utilicen dominios propios o expresamente autorizados; para una app externa de producción exige una página principal en dominio verificado. El origen candidato de DocenteTuc es `https://docentetuc.com.ar`; la versión activa comprobada aún no está configurada.
 
-Cuando se elija el dominio HTTPS propio `https://<DOMINIO_VERIFICADO>`, la configuración que habrá que completar será:
+Antes de habilitar OAuth, confirmar de forma privada el cliente y registrar:
 
-- OAuth client — JavaScript origin: `https://<DOMINIO_VERIFICADO>` (solo origen).
-- OAuth client — redirect URI: `https://<DOMINIO_VERIFICADO>/api/auth/callback/google`.
-- `BETTER_AUTH_URL`: `https://<DOMINIO_VERIFICADO>`.
-- Google Auth Platform — home page y privacy policy: `https://<DOMINIO_VERIFICADO>/` y `https://<DOMINIO_VERIFICADO>/privacidad`.
-- Google Play Console — recurso web de eliminación: `https://<DOMINIO_VERIFICADO>/eliminar-datos`.
+- OAuth client — JavaScript origin: `https://docentetuc.com.ar` (solo origen).
+- OAuth client — redirect URI: `https://docentetuc.com.ar/api/auth/callback/google`.
+- `BETTER_AUTH_URL`: `https://docentetuc.com.ar`.
+- Google Auth Platform — home page y privacy policy: `https://docentetuc.com.ar/` y `https://docentetuc.com.ar/privacidad`.
+- Google Play Console — recurso web de eliminación: `https://docentetuc.com.ar/eliminar-datos`.
 
 Privacidad/eliminación son URLs públicas enlazadas en branding/Play Console, no JavaScript origins ni redirect URIs OAuth. El origen y callback de desarrollo local (`http://localhost:5173` y `http://localhost:5173/api/auth/callback/google`) son configuración de desarrollo y no reemplazan los valores de producción.
 
