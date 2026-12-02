@@ -35,3 +35,11 @@ test("News queda acotado a cinco candidatos y cuenta cada llamada interna", asyn
   assert.deepEqual(guard.metrics(), { workerRequests: 1, rowsRead: 1000, rowsWritten: 100 });
   await assert.rejects(guard.fetch(news, { method: "POST", body: JSON.stringify({ articles: Array(2).fill({}), maxCandidates: 2 }) }), /D1_GUARD_NEWS_BATCH_INVALID/);
 });
+
+test("aplica el mismo techo a las respuestas de Cloudflare D1 REST", async () => {
+  const guard = createQuotaGuardedFetch(async () => Response.json({ success: true,
+    result: [{ success: true, results: [], meta: { rows_read: 12, rows_written: 1, changes: 1 } }] }), env());
+  const d1 = "https://api.cloudflare.com/client/v4/accounts/6bbc3dae7e111660f0c835677ceffb69/d1/database/baaf5886-0123-4948-96da-aa7106424549/query";
+  await guard.fetch(d1, { method: "POST", body: JSON.stringify({ sql: "SELECT 1", params: [] }) });
+  assert.deepEqual(guard.metrics(), { workerRequests: 0, rowsRead: 12, rowsWritten: 1 });
+});
