@@ -1,5 +1,7 @@
 name: Turso isolated canary preflight
 on:
+  push:
+    branches: [feat/turso-secondary-db]
   workflow_dispatch:
 permissions:
   contents: read
@@ -8,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   cloudflare-quota:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db'
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-canary-preflight]')))
     uses: possee41/docentetuc/.github/workflows/cloudflare-quota-gate.yml@c1d3b679fc2d57ad8af01548f5b8b744eff1e9e9
     with:
       source: turso-isolated-canary
@@ -17,7 +19,7 @@ jobs:
       worker_run_requests: 1
     secrets: inherit
   turso-quota:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db'
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-canary-preflight]')))
     runs-on: ubuntu-latest
     environment: TURSO_INIT_AUTH_TOKEN
     timeout-minutes: 5
@@ -45,7 +47,7 @@ jobs:
           TURSO_USAGE_MAX_PERCENT: '75'
         run: node scripts/check-turso-free-usage.mjs
   synthetic-validation:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db'
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-canary-preflight]')))
     needs: [cloudflare-quota, turso-quota]
     runs-on: ubuntu-latest
     timeout-minutes: 10
