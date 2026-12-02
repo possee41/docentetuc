@@ -1,0 +1,65 @@
+name: Turso stage 3 synthetic validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      budget_preflight_confirmed:
+        description: Confirm the Free plan and current Turso usage were checked before running
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turso-public-test
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && inputs.budget_preflight_confirmed
+    runs-on: ubuntu-latest
+    environment: TURSO_INIT_AUTH_TOKEN
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.19.0
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify required secrets without printing their values
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}
+          TURSO_READ_AUTH_TOKEN: ${{ secrets.TURSO_READ_AUTH_TOKEN }}
+        run: |
+          if [ -z "$TURSO_DATABASE_URL" ] || [ -z "$TURSO_INIT_AUTH_TOKEN" ] || [ -z "$TURSO_READ_AUTH_TOKEN" ]; then
+            echo "Required Turso test environment secrets are unavailable."
+            exit 1
+          fi
+          echo "Required Turso test environment secrets are available."
+      - name: Apply additive public catalog migration to the existing test database
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}
+        run: node scripts/upgrade-turso-public-catalog.mjs --apply
+      - name: Measure public queries against a rollback-only synthetic catalog
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}
+          TURSO_READ_AUTH_TOKEN: ${{ secrets.TURSO_READ_AUTH_TOKEN }}
+          TURSO_BENCHMARK_ROWS: '10000'
+        run: node --experimental-strip-types scripts/benchmark-turso-public-catalog-remote.mjs
+      - name: Upload sanitized remote measurements
+        if: always() && hashFiles('turso-stage3-remote-report.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: turso-stage3-synthetic-report
+          path: turso-stage3-remote-report.json
+          if-no-files-found: error
