@@ -12,6 +12,7 @@ const { Miniflare } = require("../node_modules/.pnpm/miniflare@4.20260515.0/node
 test("public-app: caché real aislada, privacidad, expiración y consumo D1", async (t) => {
   const bundled = await build({ external: ['node:buffer'], stdin: { resolveDir: process.cwd(), loader: "ts", contents: `
     import {GET} from './app/api/public-app/route.ts';
+    import {GET as GETTrainings} from './app/api/public-app/trainings/route.ts';
     const realNow=Date.now, started=realNow();
     export default {async fetch(request,env){
       if(request.method!=='GET') return new Response('Method not allowed',{status:405});
@@ -27,10 +28,11 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
           metrics.rowsRead+=r.meta.rows_read;metrics.rowsWritten+=r.meta.rows_written;return r;
         },async raw(){const r=await this.all();return r.results.map(row=>Object.values(row));}};
       }};
-      const start=performance.now(),response=await GET(request),body=await response.json();
+      const handler=request.url.includes('/api/public-app/trainings')?GETTrainings:GET;
+      const start=performance.now(),response=await handler(request),body=await response.json();
       const result={status:response.status,body,headers:Object.fromEntries(response.headers),metrics,wallMs:performance.now()-start};
       if(request.headers.has('x-test-inspect')){
-        const u=new URL(request.url),key=new Request(u.origin+'/api/public-app?__cache='+globalThis.__settings.PUBLIC_APP_CACHE_VERSION);
+        const u=new URL(request.url),key=new Request(u.origin+u.pathname+'?__cache='+globalThis.__settings.PUBLIC_APP_CACHE_VERSION);
         const stored=await caches.default.match(key);
         result.stored=stored?{body:await stored.json(),headers:Object.fromEntries(stored.headers),keyHeaders:[...key.headers]}:null;
       }
@@ -66,6 +68,14 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       value.clientWallMs = performance.now() - start;
       return value;
     };
+    const callTrainings = async (version, headers = {}, suffix = "") => {
+      const start = performance.now();
+      const r = await mf.dispatchFetch("https://public-cache.test/api/public-app/trainings" + suffix,
+        { headers: { "x-test-version": version, ...headers } });
+      const value = await r.json();
+      value.clientWallMs = performance.now() - start;
+      return value;
+    };
     const state = r => r.headers["x-public-app-cache"];
     const privacy = r => {
       assert.equal(r.body.profile, null); assert.equal(r.body.publicProfile, null);
@@ -77,10 +87,8 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
     let original;
     await t.test("MISS y HIT: mismo contrato público, sin datos/headers de dos usuarios", async () => {
       original = await call("privacy", { cookie: "session=synthetic-cookie-A", authorization: "Bearer synthetic-token-A", "x-docentetuc-device": "synthetic-device-A", "x-test-inspect": "1" });
-      assert.equal(original.status, 200); assert.equal(state(original), "MISS"); assert.equal(original.metrics.queries, 3);
-      assert.ok(original.body.publications.length > 400);
-      assert.ok(original.body.publications.some(item => item.kind === "capacitacion"));
-      assert.equal(new Set(original.body.publications.map(item => item.id)).size, original.body.publications.length); privacy(original);
+      assert.equal(original.status, 200); assert.equal(state(original), "MISS"); assert.equal(original.metrics.queries, 2);
+      assert.equal(original.body.publications.length, 400); privacy(original);
       assert.deepEqual(original.stored.body, original.body);
       assert.deepEqual(original.stored.keyHeaders, []);
       assert.equal(original.stored.headers["set-cookie"], undefined);
@@ -90,11 +98,37 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       assert.equal(state(hit), "HIT"); assert.deepEqual(hit.body, original.body); privacy(hit);
       assert.deepEqual(hit.metrics, { queries: 0, rowsRead: 0, rowsWritten: 0 });
     });
+    await t.test("catálogo diferido: carga completa, caché aislada y cero D1 en HIT", async () => {
+      const miss = await callTrainings("training", { "x-test-inspect": "1" });
+      assert.equal(miss.status, 200);
+      assert.equal(miss.headers["x-public-app-cache"], "MISS");
+      assert.equal(miss.metrics.queries, 1);
+      assert.equal(miss.metrics.rowsWritten, 0);
+      assert.equal(miss.body.items.length, 1800);
+      assert.ok(miss.body.items.every(item => item.kind === "capacitacion"));
+      const bytes = Buffer.byteLength(JSON.stringify(miss.body));
+      assert.ok(bytes > 0);
+      assert.equal(miss.stored.headers["cache-control"], "public, max-age=60");
+      const hit = await callTrainings("training");
+      assert.equal(hit.status, 200);
+      assert.equal(hit.headers["x-public-app-cache"], "HIT");
+      assert.deepEqual(hit.body, miss.body);
+      assert.deepEqual(hit.metrics, { queries: 0, rowsRead: 0, rowsWritten: 0 });
+      const expired = await callTrainings("training", { "x-test-offset": "60000" });
+      assert.equal(expired.headers["x-public-app-cache"], "MISS");
+      assert.equal(expired.metrics.queries, 1);
+      const bypass = await callTrainings("training", {}, "?source=fdci");
+      assert.equal(bypass.headers["x-public-app-cache"], "BYPASS");
+      assert.equal(bypass.metrics.queries, 1);
+      console.log(JSON.stringify({ deferredTrainingPublications: miss.body.items.length, payloadBytes: bytes,
+        miss: miss.metrics, missHandlerWallMs: miss.wallMs, hit: hit.metrics, hitHandlerWallMs: hit.wallMs,
+        expired: expired.metrics, parameterized: bypass.metrics }));
+    });
     await t.test("parámetros desconocidos, métodos y otras rutas no crean entradas", async () => {
       const first = await call("params");
       for (const suffix of ["?junta=primaria", "?junta=secundaria", "?__cache=poison"]) {
         const r = await call("params", {}, suffix);
-        assert.equal(state(r), "BYPASS"); assert.equal(r.metrics.queries, 3); assert.deepEqual(r.body, first.body);
+        assert.equal(state(r), "BYPASS"); assert.equal(r.metrics.queries, 2); assert.deepEqual(r.body, first.body);
       }
       assert.equal(state(await call("params")), "HIT");
       assert.equal((await mf.dispatchFetch("https://public-cache.test/api/public-app", { method: "POST" })).status, 405);
@@ -109,7 +143,7 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       const inside = await call("expiry", { "x-test-offset": "59999" });
       assert.equal(state(inside), "HIT"); assert.deepEqual(inside.body, original.body);
       const expired = await call("expiry", { "x-test-offset": "60000" });
-      assert.equal(state(expired), "MISS"); assert.equal(expired.metrics.queries, 3);
+      assert.equal(state(expired), "MISS"); assert.equal(expired.metrics.queries, 2);
       assert.ok(expired.body.publications.every(p => p.title === "Contenido público actualizado"));
       assert.equal(state(await call("expiry", { "x-test-offset": "60001" })), "HIT");
     });
@@ -126,7 +160,7 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       await call("switch");
       for (const enabled of ["0", "false"]) {
         const r = await call("switch", { "x-test-enabled": enabled });
-        assert.equal(state(r), "BYPASS"); assert.equal(r.metrics.queries, 3);
+        assert.equal(state(r), "BYPASS"); assert.equal(r.metrics.queries, 2);
       }
       assert.equal(state(await call("switch-new", { "x-test-inspect": "1" })), "MISS");
       const off = await call("switch-off", { "x-test-enabled": "0", "x-test-inspect": "1" });
@@ -144,7 +178,7 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
         medianClientWallMs: samples.map(r => r.clientWallMs).sort((a,b) => a-b)[2],
         cache: samples.map(state) });
       const b = summarize(before), a = summarize(after);
-      assert.equal(b.queries, 15); assert.equal(a.queries, 3);
+      assert.equal(b.queries, 10); assert.equal(a.queries, 2);
       assert.equal(a.rowsRead * 5, b.rowsRead); assert.equal(a.rowsWritten, 0);
       for (const r of [...before, ...after]) { assert.deepEqual(r.body, before[0].body); privacy(r); }
       console.log(JSON.stringify({ syntheticPublications: 7200, before: b, after: a, cpu: "not measured", workerInvocationsSaved: 0 }));

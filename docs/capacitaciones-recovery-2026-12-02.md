@@ -61,60 +61,77 @@ fue SIME. Este bloqueo de actualización es independiente del fallo de
 visualización. No se modificaron ni ejecutaron workflows, no se reanudó el
 ledger y no se importaron datos.
 
-## Solución
+## Solución inicial y continuación
 
-El commit `81deb49` modifica únicamente la entrega del catálogo público:
+El commit `81deb49` identificó la omisión de la selección de 400; la primera
+propuesta añadía capacitaciones al payload general. La continuación local
+reemplaza esa propuesta por carga diferida para no aumentar el inicio de otras
+secciones:
 
-- Mantiene intacta `APP_PUBLICATIONS_QUERY` y su uso compartido con IA.
-- Conserva las 400 filas de la selección general.
-- Añade una consulta separada, acotada a 1.000 filas, para
-  `kind=capacitacion`.
-- Deduplica por ID cuando una capacitación ya está en la selección general.
-- Transporta los mismos campos existentes: enlace oficial, metadata,
-  inscripción, modalidad, fechas, cupos, estado y compatibilidad.
-- No cambia componentes, filtros ni estilos.
+- `/api/public-app` conserva su selección general de 400 y sus consumidores,
+  incluida IA.
+- `/api/public-app/trainings` carga las capacitaciones solo al entrar a esa
+  sección. El endpoint usa una consulta y proyecta los mismos campos públicos,
+  metadata y enlaces.
+- La respuesta se cachea en Cache API por 60 segundos; un HIT no consulta D1.
+  La UI mantiene un TTL de cliente de 60 segundos, AbortController y reintento.
+- Se combinan por ID las publicaciones del payload inicial y las diferidas,
+  sin duplicados. Los filtros existentes (Todas, Próximas, Abiertas, Para mí,
+  plataforma, fecha, circuito y compatibilidad) reciben el catálogo combinado.
+- En error, la interfaz conserva las publicaciones que ya tenía y muestra un
+  aviso con opción de reintento; no presenta un error como catálogo vacío
+  confiable.
+- La query no limita filas: el límite anterior de 1.000 podía truncar el
+  catálogo sin indicarlo. Si se excede el máximo D1 de 50 MB por resultado, la
+  ruta falla explícitamente con 503; no devuelve datos parciales. No se
+  añadieron índices ni migraciones.
 
 Las fuentes se reconocen mediante la función existente:
 `Capacitación Docente` → FDCI, `INFoD / AulaS-TIC` → INFoD y `CeNET / INET` →
 CeNET.
 
-## Costo estimado
+## Costo local observado
 
-Medición de solo lectura de los 385 registros:
+El fixture Miniflare/workerd devolvió 1.800 capacitaciones sintéticas completas
+(1.572.933 bytes JSON), sin truncamiento. En la prueba focalizada, un MISS
+ejecutó una consulta D1, reportó 7.200 filas leídas y cero escritas; el HIT
+ejecutó cero consultas y leyó/escribió cero filas. Al vencer el TTL o usar una
+URL parametrizada se ejecuta nuevamente una consulta. Otra comparación local
+de cinco solicitudes generales registró 10 consultas y 114.610 filas leídas
+sin caché, frente a 2 consultas y 22.922 filas con MISS + cuatro HIT.
 
-- JSON serializado de capacitaciones: **1.889.946 bytes**, máximo por fila
-  19.035 bytes.
-- Payload previo observado: ~2,68 MB.
-- Payload candidato estimado: ~4,57 MB.
-- Miss de caché: una consulta D1 adicional y ~385 filas.
-- Hit de caché: cero consultas D1; TTL existente de 60 segundos.
-
-No se añaden índices, migraciones, tablas, dependencias, cargas ni escrituras.
-La query acotada usa `kind='capacitacion'` y `LIMIT 1000`.
+Son cifras del D1 local sintético, no uso ni CPU facturados de Cloudflare. El
+tiempo del handler es wall time local y no se presenta como CPU. No se consultó
+ni escribió D1 productiva. El payload inicial de otras secciones no incorpora
+el catálogo diferido; su transferencia ocurre al abrir Capacitaciones y es
+proporcional al catálogo. No se añadieron índices, migraciones, tablas ni
+escrituras.
 
 ## Validación
 
 | Control | Resultado |
 |---|---|
-| Capacitaciones en payload simulado | **385** (270 FDCI, 50 CeNET, 65 INFoD) |
-| IDs repetidos | 0 |
-| Filas generales preservadas | Sí |
-| Links y metadata | Preservados |
-| `lib/*.test.ts` | **604/604** |
-| Pruebas focalizadas de Capacitaciones/API/cache | **59/59** |
-| TypeScript | 0 errores |
-| Build | Correcto |
-| `prepare-worker` | Correcto |
-| Guard de release | OK, 25 archivos / 34 migraciones |
+| Catálogo sintético completo | **1.800/1.800**; 1.572.933 bytes JSON |
+| Duplicados al combinar | 0 |
+| Consultas D1, MISS / HIT | 1 / 0 |
+| Filas D1 local, MISS / HIT | 7.200 / 0 leídas; 0 escritas |
+| Test endpoint y payload base | 1/1 |
+| Tests cache, consulta pública y CPU estructural | 12/12 |
+| TypeScript | Aprobado |
+| Build integrado | Aprobado |
+| Preparación del Worker | Aprobada |
+| Suite `lib/*.test.ts` excluyendo guard de release | 603/603 |
+| Suite completa | 603 aprobadas; guard de release rechazó el worktree sucio requerido para el candidato |
 
 El build público de producción sigue mostrando cero cursos porque el candidato
 no se desplegó. La validación funcional del cambio se realizó con el handler
 real contra D1 local representativa.
 
-## Alcance y bloqueos
+## Alcance y bloqueos al momento del diagnóstico inicial
 
-- Solo se tocaron `lib/public-app.ts`, su nueva prueba y pruebas auxiliares del
-  contrato/cache público.
+- La solución inicial tocaba `lib/public-app.ts` y pruebas del contrato/cache;
+  la continuación posterior amplió el alcance solo a la ruta/UI diferida y su
+  documentación, detalladas abajo.
 - Sin cambios a SIME, Comunicados, autenticación, PublicSnapshot, Noticias,
   automatizaciones, D1, migraciones ni Durable Objects.
 - Sin push ni despliegue; producción permanece en `310e3867…`.
@@ -122,10 +139,81 @@ real contra D1 local representativa.
   CeNET sigue bloqueada por `DAILY_HALTED_REVIEW_REQUIRED`. Resolverlo requiere
   una decisión/acción de operación separada; no se desbloqueó aquí.
 
-## Veredicto
+## Veredicto al momento del diagnóstico inicial
 
-**Candidato APTO para revisión e integración controlada de la visualización.**
-La sección volverá a listar las 385 capacitaciones almacenadas con sus filtros
-existentes al desplegar el candidato. La frescura de fuentes no está resuelta:
-los registros mostrarán el estado de sincronización existente. No se despliega
-sin autorización explícita.
+La solución inicial era apta para revisión, pero aumentaba el payload general.
+La continuación local reemplazó esa aproximación por la carga diferida descrita
+abajo. La frescura de fuentes no está resuelta: los registros mostrarán el
+estado de sincronización existente. No se despliega sin autorización explícita.
+
+## Continuación local — 2026-12-01
+
+La carga diferida quedó implementada en `app/api/public-app/trainings/route.ts`,
+`components/use-training-catalog.ts`, `lib/public-app.ts` y la sección de
+Capacitaciones. El build incluye la ruta dedicada en el fast path del Worker.
+Las cuatro vistas de la UI usan el arreglo combinado; `Para mí` conserva la
+consulta paginada de personalización existente. INFoD y CeNET comparten el
+endpoint por `kind=capacitacion`; no se cambiaron sus recolectores ni se hicieron
+importaciones.
+
+La automatización diaria no se desbloqueó. `DAILY_HALTED_REVIEW_REQUIRED` es una
+protección ante estado persistente `halted` o `inFlight`. El coordinador guarda
+la intención antes de enviar una escritura al receptor y detiene el ciclo si
+no puede confirmar el acuse; quitar el bloqueo sin reconciliar el estado remoto
+podría duplicar u omitir publicaciones. En esta tarea no se consultó el estado
+productivo, no se borró/reinició ledger ni se ejecutó workflow. Para reanudar,
+hay que cotejar cada `inFlight` con el acuse y el estado del receptor y resolver
+la operación de forma idempotente antes de continuar. No se cambió el guard.
+
+Validación final local: `git diff --check`, TypeScript directo, build y
+`prepare-worker` aprobaron; endpoint, caché/workerd y CPU estructural aprobaron
+(13 pruebas focalizadas en total). El conjunto amplio dio 603/603 al excluir el
+guard de publicación, que rechaza el worktree sucio requerido para el
+candidato. No hubo medición de CPU nativa ni de cuota Cloudflare. FDCI sigue
+desactivado; la visualización queda preparada para publicación posterior,
+mientras la frescura depende de resolver el ledger y autorizar la sincronización.
+
+## Conciliación remota de fuentes — 2026-12-02
+
+Se consultaron los branches de estado y D1 mediante lecturas. No se escribieron
+ledgers, no se llamaron endpoints POST y no se ejecutaron Actions.
+
+| Fuente | Ledger remoto | Confirmaciones vs. D1 | Último éxito persistido |
+|---|---|---|---|
+| INFoD | generación 143, `halted=true`, `inFlight=null`, pendiente 0, cola vacía; 64 confirmaciones | 64/64 IDs y hashes coinciden; D1 contiene 65 capacitaciones | 2026-11-09 20:38:16 UTC |
+| CeNET | generación 105, `halted=true`, `inFlight=null`, pendiente 0, cola vacía; 44 confirmaciones | 44/44 IDs y hashes coinciden; D1 contiene 50 capacitaciones | 2026-11-09 21:00:13 UTC |
+
+Los 1 registros INFoD y 6 CeNET adicionales de D1 no están en el mapa de
+confirmaciones; se preservan. La recepción usa upsert por ID y solo escribe si
+cambia el hash o se restaura un registro removido, así que una futura
+reconciliación puede reobservarlos sin duplicar filas.
+
+La historia de ambos ledgers ubica la transición a `halted=true` en el 10/11,
+justo después de los runs 42867167827 (INFoD) y 42872232236 (CeNET), que
+terminaron con `DAILY_GATE_CLOSE_FAILED`. Antes de esa transición ya tenían
+`inFlight=null`, cola vacía, cero pendientes y los mismos mapas de hashes que
+antes de esos runs. El código registra `inFlight` antes de cada POST al
+receptor; por ello no hay evidencia de un POST de sincronización ambiguo en
+esos ciclos. La causa original anterior al fallo de cierre no quedó en Actions:
+el `finally` sustituye el error previo por `DAILY_GATE_CLOSE_FAILED`. Los runs
+posteriores terminan en `DAILY_HALTED_REVIEW_REQUIRED` antes de abrir el gate.
+
+En D1, `import_gateway_identity` coincidió con `docentetuc-db` y su UUID
+autorizado. `import_gate_lease` no tenía fila activa en la lectura. El estado
+de sincronización sigue `OK` por el último éxito antiguo: INFoD 64, CeNET 44 y
+FDCI 244 en `sync_state`; las publicaciones visibles en D1 son 65, 50 y 270,
+respectivamente. FDCI conserva 270 publicaciones y último éxito el 11/10.
+
+El repositorio informa `FDCI_WORKFLOW_ENABLED=false` y
+`FDCI_AUTOMATION_ENABLED=false`; además, el cron FDCI está comentado. Por eso
+no hay recolección diaria FDCI habilitada. La vía de importación FDCI separada
+requiere un dispatch explícito y sus gates propios.
+
+La reparación idempotente preparada es acotada por fuente: conservar todos los
+mapas y colas; después de una autorización operativa separada, mover cada
+ledger limpio exactamente una generación por CAS, cambiando solo `halted` a
+false; permitir una ejecución de fuente y validar el acuse por ID/hash. No
+reanudar juntos INFoD y CeNET ni cambiar flags de Actions en esta tarea: dado
+que sus schedules están configurados como activos, limpiar el halt provocaría
+la siguiente sincronización programada. La autorización actual fue de lectura,
+así que los ledgers permanecen detenidos y la frescura aún no se recuperó.

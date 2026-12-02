@@ -34,13 +34,13 @@ test('fast public endpoint leaves private/API/RSC operations to existing authent
 test('MISS prepares one immutable body without clone; cache and client independently receive identical 2 MB content',async()=>{
  const saved=Object.getOwnPropertyDescriptor(globalThis,'caches'),clone=Response.prototype.clone;
  const records=Array.from({length:400},(_,i)=>({id:'local-'+i,metadata:JSON.stringify({text:'\\"ñ'.repeat(1500)})}));
-  const encoded=records.map(row=>[row.id,Buffer.from(JSON.stringify(row)).toString('hex')]);let reads=0,stored=null,storedHeaders=null;
+  const encoded=records.map(row=>[Buffer.from(JSON.stringify(row)).toString('hex')]);let reads=0,stored=null,storedHeaders=null;
  const cache={async match(){return stored?new Response(stored,{headers:storedHeaders}):undefined;},async put(key,response){assert.equal(key.headers.has('authorization'),false);assert.equal(response.headers.get('cache-control'),'public, max-age=60');storedHeaders=new Headers(response.headers);stored=await response.arrayBuffer();}};
  Object.defineProperty(globalThis,'caches',{configurable:true,value:{default:cache}});Response.prototype.clone=()=>{throw Error('RESPONSE_TEE_MUST_NOT_BE_USED');};
  try{
-    const db={prepare(sql){return{raw:async()=>{assert.match(sql,/AS row_hex/);reads++;return sql.includes("p.kind='capacitacion'")?[]:encoded;},all:async()=>{reads++;return{results:[]};}};}};
+    const db={prepare(sql){return{raw:async()=>{assert.match(sql,/AS row_hex/);reads++;return encoded;},all:async()=>{reads++;return{results:[]};}};}};
   const response=await getPublicApp(new Request('https://local.invalid/api/public-app'),()=>db);
-   assert.equal(response.status,200);assert.equal(response.headers.get('x-public-app-cache'),'MISS');assert.equal(reads,3);
+   assert.equal(response.status,200);assert.equal(response.headers.get('x-public-app-cache'),'MISS');assert.equal(reads,2);
   const client=await response.arrayBuffer();assert.ok(client.byteLength>1_900_000);assert.deepEqual(new Uint8Array(client),new Uint8Array(stored));assert.deepEqual(JSON.parse(new TextDecoder().decode(client)).publications,records);
   const hit=await getPublicApp(new Request('https://local.invalid/api/public-app'),()=>{throw Error('CACHE_HIT_MUST_NOT_READ_D1');});assert.equal(hit.headers.get('x-public-app-cache'),'HIT');assert.deepEqual(new Uint8Array(await hit.arrayBuffer()),new Uint8Array(stored));
  }finally{Response.prototype.clone=clone;if(saved)Object.defineProperty(globalThis,'caches',saved);else delete globalThis.caches;}

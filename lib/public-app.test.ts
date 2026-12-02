@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { getPublicApp, PUBLIC_APP_TRANSPORT_QUERY } from "./public-app.ts";
+import { getPublicApp, getPublicAppTrainings, PUBLIC_APP_TRANSPORT_QUERY, publicAppApi } from "./public-app.ts";
 
 const columns = [
   "id", "source", "external_id", "kind", "category", "title", "summary", "level", "area", "junta",
@@ -46,7 +46,7 @@ function createDb() {
   return { sqlite, db, add };
 }
 
-test("public-app añade las tres plataformas sin perder la selección general ni duplicar IDs", async () => {
+test("el payload general permanece acotado y la ruta diferida devuelve el catálogo completo", async () => {
   const h = createDb();
   try {
     for (let i = 0; i < 19; i++) h.add("informacion", "Información oficial", "2026-11-30 10:00:00");
@@ -60,26 +60,39 @@ test("public-app añade las tres plataformas sin perder la selección general ni
       for (let i = start; i < count; i++) h.add("capacitacion", source, "2026-11-09 20:00:00");
     }
 
-    const base = await h.db.prepare(PUBLIC_APP_TRANSPORT_QUERY).raw<[string, string]>();
+    const base = await h.db.prepare(PUBLIC_APP_TRANSPORT_QUERY).raw<[string]>();
     assert.equal(base.length, 400);
-    assert.equal(base.filter(([, hex]) => JSON.parse(Buffer.from(hex, "hex").toString("utf8")).kind === "capacitacion").length, 1);
+    assert.equal(base.filter(([hex]) => JSON.parse(Buffer.from(hex, "hex").toString("utf8")).kind === "capacitacion").length, 1);
 
     const response = await getPublicApp(new Request("https://local.invalid/api/public-app"), () => h.db,
       { PUBLIC_APP_CACHE_ENABLED: "false" });
     assert.equal(response.status, 200);
-    const payload = await response.json() as { publications: Array<Record<string, unknown>>; sync: unknown[] };
-    const trainings = payload.publications.filter(item => item.kind === "capacitacion");
+    const basePayload = await response.json() as { publications: Array<Record<string, unknown>>; sync: unknown[] };
+    assert.equal(basePayload.publications.length, 400, "el payload inicial y las otras secciones conservan su presupuesto");
+    const trainingResponse = await getPublicAppTrainings(new Request("https://local.invalid/api/public-app/trainings"),
+      () => h.db, { PUBLIC_APP_CACHE_ENABLED: "false" });
+    assert.equal(trainingResponse.status, 200);
+    const trainingPayload = await trainingResponse.json() as { items: Array<Record<string, unknown>> };
+    const trainings = trainingPayload.items;
     assert.equal(trainings.length, 385);
     assert.deepEqual(Object.fromEntries(counts.map(([source]) => [source,
       trainings.filter(item => item.source === source).length])),
     { "Capacitación Docente": 270, "CeNET / INET": 50, "INFoD / AulaS-TIC": 65 });
-    assert.equal(new Set(payload.publications.map(item => item.id)).size, payload.publications.length);
-    assert.ok(payload.publications.some(item => item.id === selectedTrainingId));
+    const baseIds = new Set(basePayload.publications.map(item => item.id));
+    const combined = [...basePayload.publications, ...trainings.filter(item => !baseIds.has(item.id))];
+    assert.equal(new Set(combined.map(item => item.id)).size, combined.length);
+    assert.equal(combined.filter(item => item.kind === "capacitacion").length, 385);
+    assert.ok(combined.some(item => item.id === selectedTrainingId));
     assert.ok(trainings.every(item => typeof item.official_url === "string" && item.official_url.startsWith("https://official.example/")));
     assert.ok(trainings.every(item => typeof item.metadata === "string"));
-    assert.equal(payload.publications.filter(item => item.kind === "junta").length, 345);
-    assert.equal(payload.publications.filter(item => item.kind === "vacante").length, 35);
-    assert.equal(payload.publications.filter(item => item.kind === "informacion").length, 19);
+    assert.equal(basePayload.publications.filter(item => item.kind === "junta").length, 345);
+    assert.equal(basePayload.publications.filter(item => item.kind === "vacante").length, 35);
+    assert.equal(basePayload.publications.filter(item => item.kind === "informacion").length, 19);
+    const fastPath = publicAppApi(new Request("https://local.invalid/api/public-app/trainings"), () => h.db,
+      { PUBLIC_APP_CACHE_ENABLED: "false" });
+    assert.ok(fastPath);
+    assert.equal((await fastPath).status, 200);
+    assert.equal(publicAppApi(new Request("https://local.invalid/api/public-app/trainings", { method: "POST" }), () => h.db), null);
   } finally {
     h.sqlite.close();
   }
