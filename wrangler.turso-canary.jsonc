@@ -1,0 +1,21 @@
+{
+  "name": "docentetuc-turso-canary",
+  "main": "dist/server/worker-entry.mjs",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "preview_urls": false,
+  "workers_dev": true,
+  "vars": {
+    "PUBLIC_APP_BACKEND": "turso",
+    "PUBLIC_APP_CACHE_ENABLED": "true",
+    "TURSO_PUBLIC_APP_VERSION": "canary-v1"
+  },
+  "no_bundle": true,
+  "rules": [{ "type": "ESModule", "globs": ["**/*.js", "**/*.mjs"] }],
+  "assets": { "directory": "dist/client" },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "docentetuc-turso-canary-isolated",
+    "database_id": "00000000-0000-4000-8000-000000000000"
+  }]
+}

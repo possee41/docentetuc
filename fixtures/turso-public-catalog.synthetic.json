@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-02T00:00:00.000Z",
+  "publications": [
+    {
+      "id": "fixture:informacion:1",
+      "source": "Fixture pública",
+      "external_id": "1",
+      "kind": "informacion",
+      "category": "Aviso",
+      "title": "Aviso público de ejemplo",
+      "summary": "Registro sintético para validar la conexión aislada.",
+      "level": "",
+      "area": "",
+      "junta": "",
+      "location": "",
+      "shift": "",
+      "character": "",
+      "starts_at": null,
+      "ends_at": null,
+      "status": "vigente",
+      "official_url": "https://example.invalid/aviso",
+      "content_hash": "fixture-hash-1",
+      "source_updated_at": null,
+      "first_seen_at": "2026-12-02T00:00:00.000Z",
+      "updated_at": "2026-12-02T00:00:00.000Z",
+      "metadata": "{}",
+      "circuit": "UNKNOWN",
+      "source_circuit_raw": "",
+      "circuit_inference_source": "unknown",
+      "last_seen_at": "2026-12-02T00:00:00.000Z",
+      "last_changed_at": "2026-12-02T00:00:00.000Z",
+      "source_published_at": null,
+      "registration_open_at": null,
+      "registration_close_at": null,
+      "expires_at": null,
+      "source_status": "UNKNOWN",
+      "normalized_status": "UNKNOWN",
+      "removed_at": null,
+      "circuit_confidence": 0
+    }
+  ],
+  "sync": [
+    {
+      "source": "Fixture pública",
+      "synced_at": "2026-12-02T00:00:00.000Z",
+      "last_attempt_at": "2026-12-02T00:00:00.000Z",
+      "last_successful_sync_at": "2026-12-02T00:00:00.000Z",
+      "sync_status": "OK"
+    }
+  ]
+}

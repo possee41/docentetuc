@@ -1,0 +1,12 @@
+{
+  "name": "docentetuc-turso-sync-canary",
+  "main": "workers/turso-public-catalog-sync.mjs",
+  "compatibility_date": "2026-05-15",
+  "vars": { "TURSO_SYNC_ENABLED": "false" },
+  "triggers": { "crons": ["0 */6 * * *"] },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "docentetuc-turso-sync-canary-isolated",
+    "database_id": "00000000-0000-4000-8000-000000000000"
+  }]
+}

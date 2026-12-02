@@ -1,0 +1,62 @@
+import { createClient } from "@libsql/client/web";
+import { APP_PUBLICATIONS_QUERY } from "./app-publications-query.ts";
+import { PUBLIC_COLUMNS } from "./public-app-columns.ts";
+import type { PublicAppSettings } from "./public-app.ts";
+
+const ROW_LIMIT = 500;
+
+// This is deliberately a projection. It contains public publication rows and
+// source health only; user accounts and user-to-publication relationships stay in D1.
+export const TURSO_PUBLIC_APP_QUERY = `
+  SELECT 'publication' AS row_type,
+    json_object(${PUBLIC_COLUMNS.map(column => `'${column}',${column}`).join(",")}) AS row_json
+  FROM (${APP_PUBLICATIONS_QUERY})
+  UNION ALL
+  SELECT 'sync' AS row_type,
+    json_object('source',source,'synced_at',synced_at,'last_attempt_at',last_attempt_at,
+      'last_successful_sync_at',last_successful_sync_at,'sync_status',sync_status) AS row_json
+  FROM (SELECT source,synced_at,last_attempt_at,last_successful_sync_at,sync_status
+    FROM sync_state ORDER BY source LIMIT 64) ORDER BY row_type`;
+
+export type TursoPublicCatalog = {
+  publications: string[];
+  sync: Record<string, unknown>[];
+};
+
+export function validateTursoSettings(settings: PublicAppSettings) {
+  const databaseUrl = settings.TURSO_DATABASE_URL?.trim();
+  const authToken = settings.TURSO_READ_AUTH_TOKEN?.trim();
+  if (!databaseUrl || !authToken) throw new Error("TURSO_PUBLIC_CATALOG_NOT_CONFIGURED");
+  let parsed: URL;
+  try { parsed = new URL(databaseUrl.replace(/^libsql:/, "https:")); }
+  catch { throw new Error("TURSO_DATABASE_URL_INVALID"); }
+  if (!["https:", "http:"].includes(parsed.protocol) || !parsed.hostname
+    || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error("TURSO_DATABASE_URL_INVALID");
+  }
+  if (parsed.protocol === "http:" && !["localhost", "127.0.0.1"].includes(parsed.hostname)) {
+    throw new Error("TURSO_DATABASE_URL_INSECURE");
+  }
+  return { databaseUrl, authToken };
+}
+
+export async function readTursoPublicCatalog(settings: PublicAppSettings): Promise<TursoPublicCatalog> {
+  const { databaseUrl, authToken } = validateTursoSettings(settings);
+  const client = createClient({ url: databaseUrl, authToken });
+  try {
+    const result = await client.execute(TURSO_PUBLIC_APP_QUERY);
+    if (result.rows.length > ROW_LIMIT) throw new Error("TURSO_PUBLIC_CATALOG_ROW_LIMIT");
+    const publications: string[] = [], sync: Record<string, unknown>[] = [];
+    for (const row of result.rows) {
+      const rowType = String(row.row_type ?? "");
+      const rowJson = String(row.row_json ?? "");
+      if (!rowJson) throw new Error("TURSO_PUBLIC_CATALOG_INVALID_ROW");
+      if (rowType === "publication") publications.push(rowJson);
+      else if (rowType === "sync") sync.push(JSON.parse(rowJson) as Record<string, unknown>);
+      else throw new Error("TURSO_PUBLIC_CATALOG_INVALID_ROW_TYPE");
+    }
+    return { publications, sync };
+  } finally {
+    client.close();
+  }
+}
