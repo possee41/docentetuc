@@ -26,6 +26,12 @@ async function get(url) {
 
 // Validate the protected secret without returning claims or token material.
 const tokenValidation = await get("https://api.turso.tech/v1/auth/validate");
+const tokenListRequest = await get(`https://api.turso.tech/v1/organizations/${organization}/api-tokens`);
+const configuredToken = Array.isArray(tokenListRequest.payload?.tokens)
+  ? tokenListRequest.payload.tokens.find(item => item?.name === "docentetuc-analytics-org") : null;
+const tokenMetadata = { status: tokenListRequest.status, targetTokenPresent: Boolean(configuredToken),
+  organization: configuredToken?.organization,
+  groupRestricted: Boolean(configuredToken?.group), scopes: Array.isArray(configuredToken?.scopes) ? configuredToken.scopes : undefined };
 const organizationUsageRequest = await get(`https://api.turso.tech/v1/organizations/${organization}/usage`);
 let databaseUsageRequest = { status: "not-requested", payload: null };
 let scope = organizationUsageRequest.payload?.organization?.usage && typeof organizationUsageRequest.payload.organization.usage === "object"
@@ -95,7 +101,7 @@ const billingPeriod = subscription.status === "ok" && subscription.billingPeriod
 const transferUsage = usagePayload?.database?.usage || usage;
 const freePlanConfirmed = subscription.status === "ok" && ["free", "starter"].includes(subscription.plan);
 const report = { checkedAt: checkedAt.toISOString(), organization, database: scope === "database-only" ? database : undefined,
-  scope, billingPeriod, maxPercent, tokenValidation: { status: tokenValidation.status },
+  scope, billingPeriod, maxPercent, tokenValidation: { status: tokenValidation.status }, tokenMetadata,
   access: { organizationUsage: organizationUsageRequest.status, databaseUsage: databaseUsageRequest.status,
     subscription: subscriptionRequest.status },
   metrics,
