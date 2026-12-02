@@ -1,0 +1,45 @@
+# Shared fail-closed account quota gate. Caller workflow concurrency must use
+# the same account-wide group so its lock remains held through the operation.
+name: Cloudflare account quota gate
+on:
+  workflow_call:
+    inputs:
+      source:
+        description: Source key reported in the quota snapshot
+        required: true
+        type: string
+      d1_run_rows_read:
+        description: Maximum D1 read rows reserved for this operation
+        required: true
+        type: number
+      d1_run_rows_written:
+        description: Maximum D1 write rows reserved for this operation
+        required: true
+        type: number
+      worker_run_requests:
+        description: Maximum Workers requests reserved for this operation
+        required: true
+        type: number
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    environment: juntas-production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Require fresh account-wide resource headroom
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          QUOTA_SOURCE: ${{ inputs.source }}
+          D1_GUARD_RUN_ROWS_READ: ${{ inputs.d1_run_rows_read }}
+          D1_GUARD_RUN_ROWS_WRITTEN: ${{ inputs.d1_run_rows_written }}
+          WORKER_GUARD_RUN_REQUESTS: ${{ inputs.worker_run_requests }}
+        run: node scripts/cloudflare-resource-analytics-report.mjs
