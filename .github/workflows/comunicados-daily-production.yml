@@ -12,7 +12,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: daily-production-source-writes
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
   preflight:
@@ -37,9 +37,31 @@ jobs:
             const {data:env}=await github.rest.repos.getEnvironment({owner,repo,environment_name:'juntas-production'});
             if(env.protection_rules?.some(rule=>rule.type==='required_reviewers'))throw Error('COMUNICADOS_UNATTENDED_ENVIRONMENT_BLOCKED');
             core.setOutput('runtime_sha',process.env.COMUNICADOS_APPROVED_SHA);
-  maintain:
+  quota:
     needs: preflight
     if: needs.preflight.result == 'success'
+    runs-on: ubuntu-latest
+    environment: juntas-production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Require fresh account-wide D1 headroom
+        run: node scripts/cloudflare-resource-analytics-report.mjs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          QUOTA_SOURCE: comunicados
+          D1_GUARD_RUN_ROWS_READ: '100000'
+          D1_GUARD_RUN_ROWS_WRITTEN: '10000'
+          WORKER_GUARD_RUN_REQUESTS: '1000'
+  maintain:
+    needs: [preflight, quota]
+    if: needs.preflight.result == 'success' && needs.quota.result == 'success'
     runs-on: ubuntu-latest
     environment: juntas-production
     timeout-minutes: 11

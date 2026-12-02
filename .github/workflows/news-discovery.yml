@@ -20,10 +20,22 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: daily-public-source-writes
+  group: cloudflare-account-resource-writes
   cancel-in-progress: false
 jobs:
+  quota:
+    if: >-
+      github.repository == 'possee41/docentetuc' && github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && ((inputs.target == 'canary' && github.ref == 'refs/heads/release/news-canary') || (inputs.target == 'production' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))) ||
+       (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    uses: ./.github/workflows/cloudflare-quota-gate.yml
+    with:
+      source: noticias
+      d1_run_rows_read: 10000
+      d1_run_rows_written: 1000
+      worker_run_requests: 1000
   canary:
+    needs: quota
     if: >-
       github.repository == 'possee41/docentetuc' &&
       github.event_name == 'workflow_dispatch' &&
@@ -60,6 +72,7 @@ jobs:
         run: node --experimental-strip-types scripts/news-via-receiver.mjs
 
   production:
+    needs: quota
     if: >-
       github.repository == 'possee41/docentetuc' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.target == 'production') &&
