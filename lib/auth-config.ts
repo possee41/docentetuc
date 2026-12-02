@@ -23,6 +23,7 @@ export type AuthConfigurationResult =
 export const REQUIRED_AUTH_VERSION_BINDINGS = [
   "DB",
   "BETTER_AUTH_SECRET",
+  "BETTER_AUTH_URL",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
 ] as const;
