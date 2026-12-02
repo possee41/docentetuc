@@ -65,11 +65,23 @@ jobs:
         with:
           ref: ${{ vars.NEWS_CANARY_APPROVED_SHA }}
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .quota-tools
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - name: Collect feeds in Node and persist at most five candidates
-        run: node --experimental-strip-types scripts/news-via-receiver.mjs
+        env:
+          D1_RUNTIME_GUARD_ENABLED: 'true'
+          D1_RUNTIME_MAX_ROWS_READ: '10000'
+          D1_RUNTIME_MAX_ROWS_WRITTEN: '1000'
+          WORKER_RUNTIME_MAX_REQUESTS: '1000'
+          D1_RUNTIME_MAX_ROWS_PER_REQUEST: '5000'
+          D1_RUNTIME_MAX_WRITES_PER_REQUEST: '100'
+        run: node --import=./.quota-tools/scripts/cloudflare-quota-runtime-guard.mjs --experimental-strip-types scripts/news-via-receiver.mjs
 
   production:
     needs: quota
@@ -113,8 +125,20 @@ jobs:
         with:
           ref: ${{ vars.NEWS_PRODUCTION_APPROVED_SHA }}
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .quota-tools
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - name: Collect feeds in Node and persist at most five candidates
-        run: node --experimental-strip-types scripts/news-via-receiver.mjs
+        env:
+          D1_RUNTIME_GUARD_ENABLED: 'true'
+          D1_RUNTIME_MAX_ROWS_READ: '10000'
+          D1_RUNTIME_MAX_ROWS_WRITTEN: '1000'
+          WORKER_RUNTIME_MAX_REQUESTS: '1000'
+          D1_RUNTIME_MAX_ROWS_PER_REQUEST: '5000'
+          D1_RUNTIME_MAX_WRITES_PER_REQUEST: '100'
+        run: node --import=./.quota-tools/scripts/cloudflare-quota-runtime-guard.mjs --experimental-strip-types scripts/news-via-receiver.mjs

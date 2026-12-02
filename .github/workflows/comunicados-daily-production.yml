@@ -82,12 +82,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .quota-tools
+          persist-credentials: false
       - name: Verify approved immutable revision
         run: test "$(git rev-parse HEAD)" = "$COMUNICADOS_APPROVED_SHA"
       - name: Preflight identity and seven checkpoints
         run: node --experimental-strip-types scripts/comunicados-production.mjs --preflight-only
       - name: One incremental Comunicados check after successful preflight
-        run: node --experimental-strip-types scripts/comunicados-production.mjs
+        env:
+          D1_RUNTIME_GUARD_ENABLED: 'true'
+          D1_RUNTIME_MAX_ROWS_READ: '100000'
+          D1_RUNTIME_MAX_ROWS_WRITTEN: '10000'
+          WORKER_RUNTIME_MAX_REQUESTS: '1000'
+          D1_RUNTIME_MAX_ROWS_PER_REQUEST: '5000'
+          D1_RUNTIME_MAX_WRITES_PER_REQUEST: '100'
+        run: node --import=./.quota-tools/scripts/cloudflare-quota-runtime-guard.mjs --experimental-strip-types scripts/comunicados-production.mjs
       - name: Close the Juntas grant after failure or cancellation
         if: always()
         run: node --experimental-strip-types scripts/comunicados-production.mjs --close

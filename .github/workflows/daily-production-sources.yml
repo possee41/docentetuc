@@ -81,6 +81,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .quota-tools
+          persist-credentials: false
       - name: Verify exact schedule mapping and immutable approved runtime
         run: |
           node --input-type=module <<'NODE'
@@ -99,7 +104,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DAILY_IMPORT_SECRET: ${{ secrets.IMPORT_SECRET }}
-        run: node --experimental-strip-types scripts/daily-sources.mjs
+          D1_RUNTIME_GUARD_ENABLED: 'true'
+          D1_RUNTIME_MAX_ROWS_READ: '100000'
+          D1_RUNTIME_MAX_ROWS_WRITTEN: '10000'
+          WORKER_RUNTIME_MAX_REQUESTS: '1000'
+          D1_RUNTIME_MAX_ROWS_PER_REQUEST: '5000'
+          D1_RUNTIME_MAX_WRITES_PER_REQUEST: '100'
+        run: node --import=./.quota-tools/scripts/cloudflare-quota-runtime-guard.mjs --experimental-strip-types scripts/daily-sources.mjs
 
       - uses: actions/upload-artifact@v4
         if: always() && env.SYNC_SOURCE == 'sime'
