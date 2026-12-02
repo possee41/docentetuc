@@ -93,7 +93,7 @@ function utcDayStart(now) {
 export function d1AccountUsageQuery() {
   return `query($account:String!,$since:Time!,$until:Time!){
     viewer { accounts(filter:{accountTag:$account}) {
-      d1AnalyticsAdaptiveGroups(limit:${GROUP_LIMIT}, filter:{datetime_geq:$since,datetime_leq:$until}, orderBy:[datetime_ASC]) {
+      d1AnalyticsAdaptiveGroups(limit:${GROUP_LIMIT}, filter:{datetime_geq:$since,datetime_leq:$until}) {
         sum { rowsRead rowsWritten }
         dimensions { databaseId datetimeFifteenMinutes }
       }
