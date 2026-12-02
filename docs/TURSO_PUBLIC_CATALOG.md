@@ -30,6 +30,12 @@ La consulta de inicio existente usa `json_valid`, `json_extract`, `datetime`, or
 
 La interfaz de inicio usa todavía su selección existente; las búsquedas completas de `app/api/search` y los chequeos autenticados continúan en D1. Así D1 sigue siendo fuente de verdad hasta que los importadores escriban una proyección pública con frescura medida y se añada una ruta paginada de búsqueda en Turso. Las relaciones privadas permanecen en D1 y pueden hidratarse solo por IDs al adoptar una ruta pública Turso; no se exportan ni mezclan.
 
+## Frescura y ampliación gradual
+
+En la referencia consolidada, las ejecuciones de fuentes no forman una cadencia uniforme que permita prometer un refresco cada seis horas: el workflow SIME tiene el `schedule` comentado y es manual; FDCI recibe corridas manuales; el registro de fuentes diarias también es solo una guía manual. Una copia periódica de seis horas no es adecuada para vacantes ni capacitaciones con inscripción inmediata. La transición debe disparar una publicación incremental a Turso al terminar cada importación de fuente y, además, hacer una reconciliación completa en una ventana aprobada. Cada API debe exponer `last_successful_sync_at`; el corte requiere un máximo de desfase acordado y medido por fuente. Hasta implementar ese disparador y una invalidación coherente de la caché, D1 permanece como fuente de verdad y los datos públicos de Turso son solo réplica.
+
+La ampliación va en pasos: (1) catálogo completo sintético en la base aislada y prueba de compatibilidad/errores; (2) proyección de fuentes reales solo después de autorizar presupuesto y habilitar la guarda central de cuenta antes de lecturas D1; (3) búsqueda pública paginada en Turso, dejando las relaciones personales en D1 y cargando por IDs solo los campos privados necesarios; (4) transición de cada importador público para escribir en el mismo flujo a la fuente de verdad elegida y su proyección, con reconciliación, desfase y rollback medidos. El catálogo de Turso permite mantener la portada cuando D1 no responde, pero `/api/search`, entrenamientos bajo demanda y operaciones autenticadas aún dependen de D1, así que la cobertura de disponibilidad es parcial.
+
 ## Preparación de una prueba aislada
 
 1. Crear manualmente una base vacía en Turso Free llamada `docentetuc-public-catalog-canary`, en una región cercana a `gru` o al principal tráfico. Crear tokens restringidos a esa base: uno temporal SQL de lectura/escritura para inicialización (revocarlo al terminar), uno de solo lectura para la API, y otro para sincronización con acceso de lectura a `publications`/`sync_state`, cambios a `publications` y `sync_state`, más cambios a las tablas de lock y budget. El nombre de base es sugerido; comprobar en el panel que permanezca en Free y que los sobrecargos estén deshabilitados. No compartir ni copiar aquí los tokens.
@@ -41,7 +47,9 @@ La interfaz de inicio usa todavía su selección existente; las búsquedas compl
    ```
 
 4. Guardar `TURSO_DATABASE_URL`, `TURSO_READ_AUTH_TOKEN` y `TURSO_SYNC_AUTH_TOKEN` como secretos del entorno aislado de canary; no escribirlos en los JSONC versionados. Ningún cron está configurado.
-5. Inicializar con fixture exclusivamente sintética y revisar conteo/hash/respuesta, luego medir latencia, filas leídas/escritas y bytes desde la cuenta Turso aislada. Todavía no se pudo hacer una medición cloud real porque no hay URL ni token de Turso en el entorno de trabajo. Ningún canary está desplegado por este candidato.
+5. Inicializar con fixture exclusivamente sintética y revisar conteo/hash/respuesta, luego medir latencia p50/p95/p99, filas leídas/escritas, bytes sincronizados y uso de almacenamiento desde la cuenta Turso aislada. Todavía no se pudo hacer una medición cloud real porque no hay URL ni token de Turso en el entorno de trabajo. Ningún canary está desplegado por este candidato.
+
+Para controlar la cuota mensual sin habilitar gastos, dejar deshabilitados los overages en el panel, registrar al inicio de cada prueba los contadores Free de lecturas, escrituras, almacenamiento y sincronización y detener el canary al alcanzar el presupuesto interno acordado. La documentación oficial publica para Free 500 millones de filas leídas, 10 millones escritas, 5 GB de almacenamiento y 3 GB de sincronización mensual; los límites y los contadores del panel deben verificarse antes de cada etapa. El código actual tiene presupuesto defensivo de D1 por corrida/día y límites de filas/respuesta, pero todavía no hace un hard-stop mensual basado en métricas de uso de Turso. No habilitar tráfico amplio hasta que el operador pueda leer el contador real del proveedor y se incorpore/valide ese kill switch.
 
 ## Rollback
 
