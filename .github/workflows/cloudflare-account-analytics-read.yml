@@ -1,6 +1,8 @@
 # Manual, read-only account quota report. Never invokes an application workflow.
 name: Cloudflare account analytics read
 on:
+  push:
+    branches: [codex/cloudflare-analytics-check-20261202]
   workflow_dispatch:
 permissions:
   contents: read
