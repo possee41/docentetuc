@@ -77,8 +77,10 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
     let original;
     await t.test("MISS y HIT: mismo contrato público, sin datos/headers de dos usuarios", async () => {
       original = await call("privacy", { cookie: "session=synthetic-cookie-A", authorization: "Bearer synthetic-token-A", "x-docentetuc-device": "synthetic-device-A", "x-test-inspect": "1" });
-      assert.equal(original.status, 200); assert.equal(state(original), "MISS"); assert.equal(original.metrics.queries, 2);
-      assert.equal(original.body.publications.length, 400); privacy(original);
+      assert.equal(original.status, 200); assert.equal(state(original), "MISS"); assert.equal(original.metrics.queries, 3);
+      assert.ok(original.body.publications.length > 400);
+      assert.ok(original.body.publications.some(item => item.kind === "capacitacion"));
+      assert.equal(new Set(original.body.publications.map(item => item.id)).size, original.body.publications.length); privacy(original);
       assert.deepEqual(original.stored.body, original.body);
       assert.deepEqual(original.stored.keyHeaders, []);
       assert.equal(original.stored.headers["set-cookie"], undefined);
@@ -92,7 +94,7 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       const first = await call("params");
       for (const suffix of ["?junta=primaria", "?junta=secundaria", "?__cache=poison"]) {
         const r = await call("params", {}, suffix);
-        assert.equal(state(r), "BYPASS"); assert.equal(r.metrics.queries, 2); assert.deepEqual(r.body, first.body);
+        assert.equal(state(r), "BYPASS"); assert.equal(r.metrics.queries, 3); assert.deepEqual(r.body, first.body);
       }
       assert.equal(state(await call("params")), "HIT");
       assert.equal((await mf.dispatchFetch("https://public-cache.test/api/public-app", { method: "POST" })).status, 405);
@@ -107,7 +109,7 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       const inside = await call("expiry", { "x-test-offset": "59999" });
       assert.equal(state(inside), "HIT"); assert.deepEqual(inside.body, original.body);
       const expired = await call("expiry", { "x-test-offset": "60000" });
-      assert.equal(state(expired), "MISS"); assert.equal(expired.metrics.queries, 2);
+      assert.equal(state(expired), "MISS"); assert.equal(expired.metrics.queries, 3);
       assert.ok(expired.body.publications.every(p => p.title === "Contenido público actualizado"));
       assert.equal(state(await call("expiry", { "x-test-offset": "60001" })), "HIT");
     });
@@ -124,7 +126,7 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
       await call("switch");
       for (const enabled of ["0", "false"]) {
         const r = await call("switch", { "x-test-enabled": enabled });
-        assert.equal(state(r), "BYPASS"); assert.equal(r.metrics.queries, 2);
+        assert.equal(state(r), "BYPASS"); assert.equal(r.metrics.queries, 3);
       }
       assert.equal(state(await call("switch-new", { "x-test-inspect": "1" })), "MISS");
       const off = await call("switch-off", { "x-test-enabled": "0", "x-test-inspect": "1" });
@@ -142,7 +144,7 @@ test("public-app: caché real aislada, privacidad, expiración y consumo D1", as
         medianClientWallMs: samples.map(r => r.clientWallMs).sort((a,b) => a-b)[2],
         cache: samples.map(state) });
       const b = summarize(before), a = summarize(after);
-      assert.equal(b.queries, 10); assert.equal(a.queries, 2);
+      assert.equal(b.queries, 15); assert.equal(a.queries, 3);
       assert.equal(a.rowsRead * 5, b.rowsRead); assert.equal(a.rowsWritten, 0);
       for (const r of [...before, ...after]) { assert.deepEqual(r.body, before[0].body); privacy(r); }
       console.log(JSON.stringify({ syntheticPublications: 7200, before: b, after: a, cpu: "not measured", workerInvocationsSaved: 0 }));

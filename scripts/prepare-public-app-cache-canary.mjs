@@ -15,7 +15,7 @@ const output = resolve(root, ".wrangler/public-app-cache-canary");
 mkdirSync(output, { recursive: true });
 const result = await build({ stdin: { resolveDir: root, loader: "ts", contents: `
   import {GET} from './app/api/public-app/route.ts';
-  import {PUBLIC_APP_TRANSPORT_QUERY} from './lib/public-app.ts';
+  import {PUBLIC_APP_TRANSPORT_QUERY,PUBLIC_APP_TRAINING_TRANSPORT_QUERY} from './lib/public-app.ts';
   import {storage} from 'public-cache-test-context';
   const syncSQL='SELECT source, synced_at, last_attempt_at, last_successful_sync_at, sync_status FROM sync_state ORDER BY source';
   const closed=()=>new Response('CACHE_TEST_CLOSED',{status:503,headers:{'Cache-Control':'no-store'}});
@@ -31,7 +31,7 @@ const result = await build({ stdin: { resolveDir: root, loader: "ts", contents: 
       ||!['miss','hit','expired'].includes(step)) return new Response('NOT_FOUND',{status:404});
     const metrics={queries:0,rowsRead:0,rowsWritten:0,statements:[]};
     const db={prepare(sql){
-      const label=sql===PUBLIC_APP_TRANSPORT_QUERY?'publications':sql===syncSQL?'sync':null;
+      const label=sql===PUBLIC_APP_TRANSPORT_QUERY?'publications':sql===PUBLIC_APP_TRAINING_TRANSPORT_QUERY?'training':sql===syncSQL?'sync':null;
       if(!label) throw new Error('CACHE_TEST_SQL_DENIED');
       return {async all(){
         metrics.queries++;
