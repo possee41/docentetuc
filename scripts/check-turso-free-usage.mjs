@@ -31,10 +31,11 @@ if (response.status === 403 && database) {
 }
 if (!response.ok) throw new Error(`TURSO_USAGE_API_HTTP_${response.status}`);
 payload = await response.json();
-const usage = scope === "organization" ? payload?.organization?.usage : payload?.database?.total;
+const usage = scope === "organization" ? payload?.organization?.usage
+  : payload?.total || payload?.database?.total || payload?.database?.usage;
 if (!usage || typeof usage !== "object") {
   const safeShape = { topLevel: Object.keys(payload || {}), database: Object.keys(payload?.database || {}),
-    total: Object.keys(payload?.database?.total || {}), usage: Object.keys(payload?.database?.usage || {}) };
+    total: Object.keys(payload?.total || payload?.database?.total || {}), usage: Object.keys(payload?.database?.usage || {}) };
   console.error(`TURSO_USAGE_RESPONSE_SHAPE ${JSON.stringify(safeShape)}`);
   throw new Error("TURSO_USAGE_RESPONSE_INVALID");
 }
@@ -44,9 +45,14 @@ const metrics = Object.entries(limits).map(([name, limit]) => {
   if (!Number.isFinite(value) || value < 0) throw new Error(`TURSO_USAGE_METRIC_MISSING_${name}`);
   return { name, used: value, limit, remaining: Math.max(0, limit - value), percent: Number((value / limit * 100).toFixed(3)) };
 });
-const report = { checkedAt: new Date().toISOString(), organization, database: scope === "database-only" ? database : undefined,
-  scope, billingPeriod: `calendar month from ${new Date(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1).toISOString().slice(0, 10)} UTC through check time`,
+const checkedAt = new Date();
+const monthStart = new Date(Date.UTC(checkedAt.getUTCFullYear(), checkedAt.getUTCMonth(), 1)).toISOString().slice(0, 10);
+const transferUsage = payload?.database?.usage || usage;
+const report = { checkedAt: checkedAt.toISOString(), organization, database: scope === "database-only" ? database : undefined,
+  scope, billingPeriod: `calendar month from ${monthStart} UTC through check time`,
   planAssumption: "Free", maxPercent, metrics,
+  transfer: Object.fromEntries(["input_bytes_count", "output_bytes_count"].filter(key => Number.isFinite(Number(transferUsage[key])))
+    .map(key => [key, Number(transferUsage[key])])),
   organizationBudgetEnforced: scope === "organization" };
 const json = `${JSON.stringify(report, null, 2)}\n`;
 console.log(json.trimEnd());
