@@ -53,7 +53,8 @@ export function assertBoundDirectD1Query(sql) {
     const hasLimit = /\bLIMIT\s+(?:\d{1,4}|json_extract\(\?\s*,\s*'\$'\))/i.test(normalized);
     if (!keyPredicate && !boundedSmallTable.has(table)) throw Error("D1_GUARD_QUERY_UNBOUNDED");
     if (/\bLIMIT\s+\d{5,}/i.test(normalized)) throw Error("D1_GUARD_QUERY_LIMIT_EXCEEDED");
-    if (!hasLimit && !/\b(?:id|root_id|file_id|user_id|publication_id|news_item_id|normalized_url|source)\s*(?:=|IN\s*\()/i.test(normalized))
+    if (!hasLimit && !boundedSmallTable.has(table) &&
+      !/\b(?:id|root_id|file_id|user_id|publication_id|news_item_id|normalized_url|source)\s*(?:=|IN\s*\()/i.test(normalized))
       throw Error("D1_GUARD_QUERY_UNBOUNDED");
     return;
   }

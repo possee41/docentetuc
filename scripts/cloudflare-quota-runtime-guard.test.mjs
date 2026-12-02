@@ -51,5 +51,6 @@ test("rechaza consultas REST sin selector acotado antes de llamar a Cloudflare",
   await assert.rejects(guard.fetch(d1, { method: "POST", body: JSON.stringify({ sql: "SELECT * FROM publications", params: [] }) }), /D1_GUARD_QUERY_UNBOUNDED/);
   assert.equal(calls, 0);
   assert.doesNotThrow(() => assertBoundDirectD1Query("SELECT id FROM publications WHERE id>? ORDER BY id LIMIT 100"));
+  assert.doesNotThrow(() => assertBoundDirectD1Query("SELECT root_id,category FROM juntas_import_checkpoint ORDER BY root_id"));
   assert.throws(() => assertBoundDirectD1Query("SELECT id FROM training_reminders WHERE notified=0 ORDER BY remind_at LIMIT 25"), /D1_GUARD_QUERY_UNBOUNDED/);
 });
