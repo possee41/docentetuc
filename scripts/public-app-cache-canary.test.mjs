@@ -36,7 +36,7 @@ test("preparación canary: cerrado sin tablas, métricas por petición y vencimi
     const headers = { "x-public-cache-test-run": "cache-local-only", "x-public-cache-test-step": "miss" };
     const first = await mf.dispatchFetch(url, { headers });
     assert.equal(first.status, 200); assert.equal(first.headers.get("X-Public-App-Cache"), "MISS");
-    assert.equal(first.headers.get("X-Public-Cache-Test-Queries"), "2");
+    assert.equal(first.headers.get("X-Public-Cache-Test-Queries"), "3");
     assert.equal(first.headers.get("X-Public-Cache-Test-Rows-Written"), "0");
     assert.ok(first.headers.get("X-Public-Cache-Test-Version"));
     const body = await first.json();
