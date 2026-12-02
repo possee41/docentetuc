@@ -317,6 +317,7 @@ test('runJuntasMaintenance corta antes de consultar si el presupuesto D1 ya estÃ
 
 test('workflow diario preparado a las 08:07 permanece inactivo y cierra siempre', () => {
   const workflow = readFileSync(new URL('../.github/workflows/comunicados-daily-production.yml', import.meta.url), 'utf8');
+  const quotaScript = readFileSync(new URL('./check-d1-free-budget.mjs', import.meta.url), 'utf8');
   assert.match(workflow, /# schedule: \[\{ cron: '7 11 \* \* \*' \}\]/);
   assert.match(workflow, /github\.event_name == 'schedule'/);
   assert.match(workflow, /COMUNICADOS_DAILY_ENABLED == 'true'/);
@@ -328,4 +329,11 @@ test('workflow diario preparado a las 08:07 permanece inactivo y cierra siempre'
   assert.match(workflow, /Preflight identity \(no writes\)/);
   assert.match(workflow, /preflight_only/);
   assert.match(workflow, /!inputs\.preflight_only/);
+  assert.match(workflow, /Require fresh account-wide D1 headroom/);
+  assert.match(workflow, /run: node scripts\/check-d1-free-budget\.mjs/);
+  assert.match(quotaScript, /d1AnalyticsAdaptiveGroups/);
+  assert.match(workflow, /needs: \[preflight, quota\]/);
+  assert.match(workflow, /inputs\.preflight_only \|\| needs\.quota\.result == 'success'/);
+  const maintain = workflow.slice(workflow.indexOf('\n  maintain:'), workflow.indexOf('\n      JUNTAS_IMPORT_SECRET'));
+  assert.doesNotMatch(maintain, /CLOUDFLARE_API_TOKEN/);
 });
