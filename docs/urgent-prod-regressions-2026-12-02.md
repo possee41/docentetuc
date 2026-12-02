@@ -160,3 +160,33 @@ Verificar de nuevo el ID y el 100 % de tráfico. Este candidato no agrega
 migraciones ni cambia D1, por lo que el rollback de código no requiere revertir
 datos. La versión previa no tendría los dos bindings OAuth restaurados; el
 rollback preserva disponibilidad anterior, no la corrección de autenticación.
+
+## Validación del despliegue activo — 2026-12-02
+
+La comprobación de producción encontró un despliegue iniciado antes de esta
+integración, sin cambios productivos hechos por esta sesión:
+
+- Worker `docentetuc`, deployment `ddf51bd9-a35e-4229-8c2e-7c3b42368c9f`.
+- Versión `c379f8e7-5a91-434e-b8e8-a24d517493ee`, 100 % del tráfico.
+- El mensaje de versión vincula el código de producción con el commit
+  `dc583407604c9a01426c261a498d12029ec246ee`.
+- Ese commit es ancestro de la rama consolidada remota vigente. El árbol de la
+  aplicación SIME, navegación y capacitaciones coincide con el árbol validado
+  en `6344ff06d01d6fa101295e30de06f48a7e4bdfa1`; se incorpora esa referencia
+  junto con la protección de release en el merge consolidado.
+
+Comprobaciones visibles en la aplicación y endpoints públicos:
+
+- `/api/auth/status` responde 200 y `configured=true`. Una solicitud controlada
+  de inicio social responde con el host `accounts.google.com` y callback
+  `https://docentetuc.com.ar/api/auth/callback/google`.
+- Inscripciones SIME abre con «Todas» seleccionada y las tarjetas usan
+  `https://sime.educaciontuc.gov.ar:8089/Vacantes/Inscripcion#no-back-button`.
+- Capacitaciones muestra los 385 registros y renderiza resultados del catálogo.
+- La versión activa declara bindings de DB, URL de Better Auth y clientes OAuth;
+  los valores sensibles no se consultaron ni registraron.
+
+No se subió una versión ni se cambió tráfico productivo en esta sesión. No hubo
+migraciones ni escrituras de contenido. La rama consolidada conserva el SHA
+productivo como padre y añade la protección de promoción, sin alterar el árbol
+funcional que ya está desplegado.
