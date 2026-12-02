@@ -108,4 +108,6 @@ Para validar Cloudflare usé el workflow manual de Analytics desde la rama autor
 
 La forma segura de combinar hoy ambos controles es ejecutar Turso en `feat/turso-secondary-db` y Cloudflare en una rama que ya está autorizada para `juntas-production`, exigir éxito/frescura en ambos y detenerse ante cualquier fallo. No existe una rama autorizada para ambos environments. Una acción única requeriría cambiar la allowlist o transportar credenciales, así que no la forcé. El gate central de Cloudflare permanece fail-closed; la primera migración productiva sigue bloqueada hasta que Analytics entregue datos frescos y `safeToStart=true`.
 
+El canary combinado posterior a la rotación confirmó que el job Turso pasa con el secreto nuevo; el job Cloudflare fue rechazado por la misma política de rama antes de iniciar pasos y la validación sintética quedó omitida: [run 46882073295](https://github.com/possee41/docentetuc/actions/runs/46882073295). Esto mantiene ambas protecciones activas y deja visible la incompatibilidad de allowlists, sin habilitar la rama candidata para el environment productivo.
+
 Evidencia completa del candidato, conteos, revocaciones y estado de Cloudflare: [`read-scope-combination`](./evidence/2026-12-02-turso-stage4-readcombo-validation.json).

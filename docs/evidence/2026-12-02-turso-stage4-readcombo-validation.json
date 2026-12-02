@@ -31,6 +31,12 @@
       "organizationBudgetEnforced": true,
       "maxPercent": 75
     },
+    "combinedCanaryValidation": {
+      "runId": "46882073295",
+      "tursoQuotaJob": "success",
+      "cloudflareQuotaJob": "blocked-before-steps-by-environment-branch-policy",
+      "syntheticValidation": "skipped"
+    },
     "previousTokensRevoked": [
       { "name": "docentetuc-analytics-read", "scope": "possee41/default:read-only", "revoked": true },
       { "name": "docentetuc-analytics-org", "scope": "possee41:org:read", "revoked": true }
