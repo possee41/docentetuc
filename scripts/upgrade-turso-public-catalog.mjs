@@ -17,7 +17,8 @@ export async function upgradeCatalog({ databaseUrl, authToken }) {
     const required = ["news_items","news_sources","juntas_document_revisions","juntas_import_checkpoint"];
     const result = await client.execute(`SELECT name FROM sqlite_master WHERE type='table' AND name IN (${required.map(() => "?").join(",")})`);
     const actual = new Set(result.rows.map(row => String(row.name)));
-    if (required.some(name => !actual.has(name))) throw new Error("TURSO_PUBLIC_CATALOG_UPGRADE_INCOMPLETE");
+    const missing = required.filter(name => !actual.has(name));
+    if (missing.length) throw new Error(`TURSO_PUBLIC_CATALOG_UPGRADE_INCOMPLETE:${missing.join(",")}`);
     return { migratedTables: required.length, additive: true };
   } finally { client.close(); }
 }
