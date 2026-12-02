@@ -13,11 +13,11 @@ El secreto `TURSO_PLATFORM_READ_TOKEN` llegó al job protegido sin que se imprim
 - `GET /v1/organizations/possee41/databases/docentetuc-public-test/stats` respondió **404**; no obtuvimos desglose por consulta.
 - La suscripción y el estado de sobrecuotas no pudieron leerse con el token actual.
 
-La API de uso por base informó el 2 de diciembre de 2026, desde el 1 de diciembre UTC hasta la consulta: **326.533 filas leídas**, **181.645 escritas**, **90.112 bytes almacenados**, **0 bytes sincronizados**, **19.583.334 bytes de entrada** y **1.451.385 bytes de salida**. Coincide con los contadores del panel enviados por el operador. La transferencia de entrada/salida de la API es distinta de la cuota `bytes_synced`.
+La API de uso por base informó el 2 de diciembre de 2026, desde el 1 de diciembre UTC hasta la consulta: **326.535 filas leídas**, **181.653 escritas**, **90.112 bytes almacenados**, **0 bytes sincronizados**, **19.584.457 bytes de entrada** y **1.451.385 bytes de salida**. Es el valor observado más reciente para esta base; una lectura anterior coincidía con los contadores del panel enviados por el operador. La transferencia de entrada/salida de la API es distinta de la cuota `bytes_synced`.
 
 Usando los límites Free publicados —500 M lecturas, 10 M escrituras, 5 GB almacenamiento y 3 GB de sync—, el uso de **esta base de prueba** representa aproximadamente 0,065%, 1,816%, 0,002% y 0% respectivamente. Quedan 499.673.467 lecturas, 9.818.355 escrituras, 4.999.909.888 bytes de almacenamiento y 3.000.000.000 bytes de sync. **No son márgenes de toda la organización** mientras la API organizacional siga denegada; no se afirma que el gasto total de la organización sea cero a partir de esos valores.
 
-Evidencia sanitizada: [`platform-access`](./evidence/2026-12-02-turso-stage4-platform-access.json), [`database-usage`](./evidence/2026-12-02-turso-stage4-database-usage.json) y [corrida de lectura de cuotas](https://github.com/possee41/docentetuc/actions/runs/46838947787).
+Evidencia sanitizada: [`platform-access`](./evidence/2026-12-02-turso-stage4-platform-access.json), [`database-usage`](./evidence/2026-12-02-turso-stage4-database-usage.json), [`latest database usage`](./evidence/2026-12-02-turso-stage4-database-usage-latest.json) y [último preflight de lectura](https://github.com/possee41/docentetuc/actions/runs/46841590154).
 
 ## Por qué las escrituras superaron la estimación
 
@@ -25,7 +25,7 @@ La estimación de 20.402 era DML lógico de **una** corrida completa: 10.201 ins
 
 Antes de esas corridas, el panel mostraba 22 escrituras. El contador posterior de la base aumentó en 181.623; es **2,987 veces** el total lógico de esas corridas. Por eso el informe de Etapa 3 subestimaba el contador facturable: comparaba DML lógico de una corrida con el contador mensual acumulado después de varios intentos. El resto se parece a amplificación por índices: `publications` tiene tres índices secundarios y cada inserción/eliminación mantiene esos índices. Turso confirma que los índices agregan trabajo en inserciones y eliminaciones, pero la documentación no especifica un multiplicador facturable exacto; el endpoint `stats` no dio un desglose.
 
-El microprobe remoto hizo exactamente una inserción, una actualización y una eliminación de una fila sintética, con limpieza confirmada. Las cuatro lecturas inmediatas de uso devolvieron el mismo valor. La API no refleja cada operación de inmediato, por lo que ese probe **no permite fijar el multiplicador**. No se repitió el benchmark de 10.000 filas. Evidencia: [write accounting probe](./evidence/2026-12-02-turso-stage4-write-accounting-probe.json), [run 46839653897](https://github.com/possee41/docentetuc/actions/runs/46839653897).
+El microprobe remoto hizo exactamente una inserción, una actualización y una eliminación de una fila sintética, con limpieza confirmada. Las cuatro lecturas inmediatas de uso devolvieron el mismo valor. El último preflight, que hizo solo lecturas a la Platform API, observó +2 lecturas y +8 escrituras respecto a ese corte anterior. No hay atribución demostrada para el cambio (posible retraso de agregación u otra actividad de la base); por eso el probe **no permite fijar el multiplicador**. No se repitió el benchmark de 10.000 filas. Evidencia: [write accounting probe](./evidence/2026-12-02-turso-stage4-write-accounting-probe.json), [última medición](./evidence/2026-12-02-turso-stage4-database-usage-latest.json), [run 46839653897](https://github.com/possee41/docentetuc/actions/runs/46839653897) y [preflight posterior](https://github.com/possee41/docentetuc/actions/runs/46841590154).
 
 Para el presupuesto se debe usar la métrica facturable, no contar sentencias ni filas de entrada como si fueran equivalentes. Como señal de riesgo, tres corridas de fixture-equivalente a 10.000 filas consumieron cerca de 181,6k escrituras acumuladas. Repetir esa carga completa cada seis horas 120 veces al mes daría un escenario de alrededor de 7,26 M escrituras, cercano al umbral interno del 75% de Free. No es una proyección del tráfico real, pero demuestra que un reconciliador completo frecuente puede consumir el presupuesto. El refresco debe seguir eventos de importación y aplicar deltas, no depender de una copia completa cada seis horas.
 
@@ -63,7 +63,7 @@ Mantener un switch de lectura por catálogo. Si Turso está incompleto o no salu
 
 ## Verificaciones ejecutadas
 
-- API de uso por base: contadores reales de diciembre; organization-level 403; Platform API secret presente y nunca impreso.
+- API de uso por base: contadores reales de diciembre actualizados; organization-level 403; Platform API secret presente y nunca impreso. El preflight reportó el corte por base y falló cerrado por falta de scope organizacional.
 - Microprobe de escritura: tres operaciones sintéticas, cleanup completo, contadores inmediatos estables.
 - Pruebas dirigidas `lib/turso-public-catalog.test.ts`: **13/13** pasaron, incluidas cuota denegada antes de D1/Turso, plan Free y overages apagados.
 - `pnpm exec tsc --noEmit`: pasó.

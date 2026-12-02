@@ -1,0 +1,30 @@
+{
+  "checkedAt": "2026-12-02T08:28:37.213Z",
+  "organization": "possee41",
+  "database": "docentetuc-public-test",
+  "scope": "database-only",
+  "billingPeriod": "calendar month from 2026-12-01 UTC through check time",
+  "planAssumption": "Free",
+  "maxPercent": 75,
+  "metrics": [
+    { "name": "rows_read", "used": 326535, "limit": 500000000, "remaining": 499673465, "percent": 0.065 },
+    { "name": "rows_written", "used": 181653, "limit": 10000000, "remaining": 9818347, "percent": 1.817 },
+    { "name": "storage_bytes", "used": 90112, "limit": 5000000000, "remaining": 4999909888, "percent": 0.002 },
+    { "name": "bytes_synced", "used": 0, "limit": 3000000000, "remaining": 3000000000, "percent": 0 }
+  ],
+  "transfer": { "input_bytes_count": 19584457, "output_bytes_count": 1451385 },
+  "databaseStats": { "status": "http-404" },
+  "subscription": { "status": "organization-scope-required" },
+  "organizationBudgetEnforced": false,
+  "githubRunId": "46841590154",
+  "sourceSha": "bfb780881712ea689cbdb6ccc9c5f20f1403c280",
+  "workflowConclusion": "failure-closed-on-organization-scope",
+  "writesPerformedByThisUsageJob": false,
+  "comparisonWithPreviousSnapshot": {
+    "previousRunId": "46839653897",
+    "rowsReadDelta": 2,
+    "rowsWrittenDelta": 8,
+    "attribution": "undetermined; the probe reported unchanged immediate counters and this workflow performed only Platform API GET requests"
+  },
+  "note": "Database-scoped usage only; Free limits shown for reference do not establish organization-wide headroom."
+}
