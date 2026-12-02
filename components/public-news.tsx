@@ -84,13 +84,11 @@ export function HomeLatestNews() {
 
 export function PublicNewsSection() {
   const [detailId, setDetailId] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
   const [topic, setTopic] = useState("");
   const [relevance, setRelevance] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState(0);
   const [ready, setReady] = useState(false);
-  const [debouncedQuery, setDebouncedQuery] = useState(query);
   const [list, setList] = useState<NewsPage>({ items: [], nextPage: null, topics: [], sync: null });
   const [detail, setDetail] = useState<NewsDetail | null>(null);
   const [loading, setLoading] = useState(true), [error, setError] = useState(""), [retry, setRetry] = useState(0);
@@ -98,27 +96,26 @@ export function PublicNewsSection() {
   useEffect(() => {
     let active = true;
     const onPop = () => { const params = new URLSearchParams(location.search);
-      setDetailId(params.get("news")); setQuery(params.get("q") || ""); setDebouncedQuery(params.get("q") || ""); setTopic(params.get("topic") || "");
+      setDetailId(params.get("news")); setTopic(params.get("topic") || "");
       setRelevance(params.get("relevance") || ""); setPage(pageFromParams(params)); };
     queueMicrotask(() => { if (active) { onPop(); setReady(true); } });
     window.addEventListener("popstate", onPop);
     return () => { active = false; window.removeEventListener("popstate", onPop); };
   }, []);
-  useEffect(() => { const timer = setTimeout(() => setDebouncedQuery(query), 250); return () => clearTimeout(timer); }, [query]);
   useEffect(() => {
     if (!ready) return;
     const params = new URLSearchParams(location.search);
-    for (const [key, value] of [["q", debouncedQuery], ["topic", topic], ["relevance", relevance], ["page", page ? String(page) : ""]]) {
+    for (const [key, value] of [["topic", topic], ["relevance", relevance], ["page", page ? String(page) : ""]]) {
       if (value) params.set(key, value); else params.delete(key);
     }
     history.replaceState(history.state, "", `${location.pathname}?${params}`);
-  }, [ready, debouncedQuery, topic, relevance, page]);
+  }, [ready, topic, relevance, page]);
   useEffect(() => {
     if (!ready) return;
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 15_000);
     let active = true;
     queueMicrotask(() => { if (active) { setLoading(true); setError(""); } });
-    const params = new URLSearchParams({ q: debouncedQuery, topic, relevance, page: String(page) });
+    const params = new URLSearchParams({ topic, relevance, page: String(page) });
     const url = detailId ? `/api/news?id=${encodeURIComponent(detailId)}` : `/api/news?${params}`;
     void getNews<NewsDetail | NewsPage>(url, controller.signal).then((result) => {
       if (!active) return;
@@ -126,10 +123,9 @@ export function PublicNewsSection() {
     }).catch(() => { if (active) { setError("No pudimos cargar las noticias. Intentá nuevamente."); if (detailId) setDetail(null); else setList((old) => ({ ...old, items: [] })); } })
       .finally(() => { clearTimeout(timer); if (active) setLoading(false); });
     return () => { active = false; clearTimeout(timer); controller.abort(); };
-  }, [ready, detailId, debouncedQuery, topic, relevance, page, retry]);
+  }, [ready, detailId, topic, relevance, page, retry]);
 
   const filter = (key: string, value: string) => {
-    if (key === "q") setQuery(value);
     if (key === "topic") setTopic(value);
     if (key === "relevance") setRelevance(value);
     setPage(0);
@@ -177,14 +173,13 @@ export function PublicNewsSection() {
         </article>}
     </> : <>
       <div><p className="text-sm font-black uppercase tracking-widest text-[var(--accent-text)]">Actualidad docente</p><h1 className="mt-1 text-2xl font-black text-[var(--text-primary)]">Noticias</h1><p className="mt-1 text-sm text-[var(--text-secondary)]">Novedades revisadas por el equipo editorial de DocenteTuc.</p><p className="mt-1 text-xs text-[var(--text-muted)]">{list.sync?.lastSuccessfulAt ? `Última actualización exitosa: ${dateTime(list.sync.lastSuccessfulAt)}` : "Todavía no hay una actualización exitosa registrada."}{list.sync?.status === "partial" ? " · La última revisión quedó incompleta en algunas fuentes." : list.sync?.status === "failed" ? " · La última revisión falló; se conservan las noticias publicadas." : ""}{list.sync?.pendingCandidates ? ` · ${list.sync.pendingCandidates} noticias pendientes de procesamiento.` : ""}</p></div>
-      <div className="grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-primary)] p-3 lg:grid-cols-3 lg:p-4">
-        <div className="flex min-w-0 items-end gap-2"><label className="min-w-0 flex-1 text-sm font-bold text-[var(--text-primary)]">Buscar noticia<input value={query} maxLength={100} onChange={(event) => filter("q", event.target.value)} placeholder="Título o resumen" className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface-primary)] px-3 text-[var(--text-primary)]" /></label>
-          <button type="button" aria-controls="news-filters" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)} className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl border px-3 text-sm font-bold ${topic || relevance ? "border-[var(--accent-text)] bg-[var(--accent-soft)] text-[var(--accent-text)]" : "border-[var(--border)] text-[var(--text-primary)]"}`}><ListFilter className="size-4" />Filtros{topic || relevance ? ` (${Number(Boolean(topic)) + Number(Boolean(relevance))})` : ""}</button></div>
-        <div id="news-filters" className={`${filtersOpen ? "grid" : "hidden"} grid-cols-2 gap-2`}>
+      <div className="flex justify-end">
+        <button type="button" aria-controls="news-filters" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)} className={`inline-flex min-h-11 items-center gap-1 rounded-xl border px-3 text-sm font-bold ${topic || relevance ? "border-[var(--accent-text)] bg-[var(--accent-soft)] text-[var(--accent-text)]" : "border-[var(--border)] text-[var(--text-primary)]"}`}><ListFilter className="size-4" />Filtros{topic || relevance ? ` (${Number(Boolean(topic)) + Number(Boolean(relevance))})` : ""}</button>
+      </div>
+      <div id="news-filters" className={`${filtersOpen ? "grid rounded-2xl border border-[var(--border)] bg-[var(--surface-primary)] p-3 lg:p-4" : "hidden"} grid-cols-2 gap-2`}>
           <label className="min-w-0 text-sm font-bold text-[var(--text-primary)]">Tema<select value={topic} onChange={(event) => filter("topic", event.target.value)} className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface-primary)] px-2 text-[var(--text-primary)]"><option value="">Todos</option>{list.topics.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
           <label className="min-w-0 text-sm font-bold text-[var(--text-primary)]">Importancia<select value={relevance} onChange={(event) => filter("relevance", event.target.value)} className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface-primary)] px-2 text-[var(--text-primary)]"><option value="">Todas</option><option value="urgente">Urgente</option><option value="importante">Importante</option><option value="informativa">Informativa</option></select></label>
         </div>
-      </div>
       {loading ? <p role="status" className="text-[var(--text-secondary)]">Cargando noticias…</p> : error ? <div role="alert"><p>{error}</p><button onClick={() => setRetry((value) => value + 1)} className="mt-2 inline-flex min-h-11 items-center gap-2 font-bold"><RefreshCw className="size-4" />Reintentar</button></div>
         : list.items.length ? <div className="space-y-8">
           {urgentItems.length > 0 && <section aria-label="Noticias urgentes"><h2 className="mb-2 border-l-4 border-red-600 pl-3 text-lg font-black text-[var(--text-primary)]">Urgentes</h2><div className="grid gap-x-8 lg:grid-cols-2">{urgentItems.map((entry, index) => <NewsCard key={entry.id} item={entry} onOpen={() => open(entry.id)} wide={index === 0 && Boolean(entry.image)} />)}</div></section>}
