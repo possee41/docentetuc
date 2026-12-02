@@ -56,7 +56,7 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}
         run: node scripts/cleanup-turso-stage3.mjs
-      - name: Measure public queries against a rollback-only synthetic catalog
+      - name: Measure public queries against a temporary synthetic catalog
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}

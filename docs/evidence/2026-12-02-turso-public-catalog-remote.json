@@ -1,0 +1,135 @@
+{
+  "generatedAt": "2026-12-02T07:46:45.107Z",
+  "database": "docentetuc-public-test",
+  "mode": "synthetic rows committed for read tests then deleted by unique run prefix",
+  "syntheticRows": 10000,
+  "kinds": {
+    "vacante": 2500,
+    "capacitacion": 2500,
+    "junta": 2500,
+    "informacion": 2500
+  },
+  "syntheticNews": 100,
+  "queryMeasurements": [
+    {
+      "name": "search_capacitaciones",
+      "repetitions": 5,
+      "p50_ms": 118.53,
+      "p95_ms": 136.23,
+      "max_ms": 136.23,
+      "sampleRows": [
+        21,
+        21,
+        21,
+        21,
+        21
+      ]
+    },
+    {
+      "name": "search_cursor_page_2",
+      "repetitions": 3,
+      "p50_ms": 398.84,
+      "p95_ms": 413.77,
+      "max_ms": 413.77,
+      "sampleRows": [
+        21,
+        21,
+        21
+      ]
+    },
+    {
+      "name": "publication_detail",
+      "repetitions": 5,
+      "p50_ms": 116.69,
+      "p95_ms": 119.92,
+      "max_ms": 119.92,
+      "sampleRows": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "board_llamados",
+      "repetitions": 5,
+      "p50_ms": 122.17,
+      "p95_ms": 123.74,
+      "max_ms": 123.74,
+      "sampleRows": [
+        50,
+        50,
+        50,
+        50,
+        50
+      ]
+    },
+    {
+      "name": "board_comunicados_filtered",
+      "repetitions": 5,
+      "p50_ms": 124.97,
+      "p95_ms": 127.2,
+      "max_ms": 127.2,
+      "sampleRows": [
+        21,
+        21,
+        21,
+        21,
+        21
+      ]
+    },
+    {
+      "name": "padrones_and_coverage",
+      "repetitions": 5,
+      "p50_ms": 235.56,
+      "p95_ms": 244.02,
+      "max_ms": 244.02,
+      "sampleRows": [
+        50,
+        50,
+        50,
+        50,
+        50
+      ]
+    },
+    {
+      "name": "padron_revision_detail",
+      "repetitions": 3,
+      "p50_ms": 231.42,
+      "p95_ms": 232.64,
+      "max_ms": 232.64,
+      "sampleRows": [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "news_list_and_detail",
+      "repetitions": 3,
+      "p50_ms": 346.47,
+      "p95_ms": 696.41,
+      "max_ms": 696.41,
+      "sampleRows": [
+        13,
+        13,
+        13
+      ]
+    }
+  ],
+  "clientTransport": {
+    "httpRequests": 162,
+    "requestBytes": null,
+    "requestBytesNote": "outgoing request payload is not exposed by the libSQL transport wrapper",
+    "responseBytes": 3363869
+  },
+  "billableUsage": "Not available from libSQL client; check Turso organization usage dashboard after run",
+  "cpu": "Not exposed by the SQL client; require Turso dashboard metrics",
+  "cleanup": "complete",
+  "syntheticIdPrefix": "stage3-1796197581864-c6048e90",
+  "githubRunId": "46835342820",
+  "sourceSha": "ff4a975e80703e4a2043066e592dfc000db17df0",
+  "approximateRowsWritten": 20402,
+  "note": "Estimated DML row changes for insert plus cleanup; not a Turso billable usage counter."
+}
