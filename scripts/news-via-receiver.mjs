@@ -85,7 +85,26 @@ export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch
       return { ok: true, received: 1, created: result.created, updated: result.updated, unchanged: result.unchanged, published };
     } }), snapshot);
   let attempted = false;
-  try { attempted = true; await callGate('open', gate, receiverFetch, codeSha); return await operation(); }
+  const writeStatus = async (status, pendingCandidates = 0) => {
+    if (!snapshot) return;
+    const sources = Object.entries(snapshot.feeds).map(([key, feed]) => ({ key, status: feed.status,
+      articles: feed.articles, latestPublishedAt: feed.latestPublishedAt, errorType: feed.errorType }));
+    const response = await receiverFetch(target.endpoint, { method: 'POST', redirect: 'error',
+      headers: { Authorization: `Bearer ${target.secret}`, 'Content-Type': 'application/json', 'X-Import-Gate-Owner': owner },
+      body: JSON.stringify({ mode: 'status', status, observedAt: now.toISOString(), sources, pendingCandidates }),
+      signal: AbortSignal.timeout(20_000) });
+    if (!response.ok || (await response.json()).status !== 'OK') throw Error('NEWS_STATUS_WRITE_FAILED');
+  };
+  try {
+    attempted = true;
+    await callGate('open', gate, receiverFetch, codeSha);
+    const result = await operation();
+    await writeStatus(snapshot?.complete ? 'success' : 'partial', result.pending ?? 0);
+    return result;
+  } catch (error) {
+    try { await writeStatus('failed'); } catch { /* Keep the original collection error. */ }
+    throw error;
+  }
   finally { if (attempted) try { await callGate('close', gate, receiverFetch, codeSha); }
     catch { const p = await store.load(); await store.save(p, sealDailyState({...p.state.data, generation:p.state.data.generation+1, halted:true})); throw Error('NEWS_GATE_CLOSE_FAILED'); } }
 }

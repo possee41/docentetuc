@@ -71,7 +71,7 @@ function sourceFetch(input) {
     { headers: { 'Content-Type': 'application/rss+xml' } }));
 }
 function receiver({ batch = 'ok', autoPublish = false, published = 0 } = {}) {
-  const gates = []; let sends = 0;
+  const gates = []; let sends = 0, statusWrites = 0;
   const fetch = async (url, init = {}) => {
     const path = new URL(url).pathname;
     if (path.endsWith('import-identity')) return Response.json({ id: productionDb.id, name: productionDb.name });
@@ -79,6 +79,7 @@ function receiver({ batch = 'ok', autoPublish = false, published = 0 } = {}) {
       return Response.json({ ok: true, source: 'news', owner: body.owner, closed: true, expiresAt: new Date(Date.now() + 600_000).toISOString() }); }
     const body = JSON.parse(init.body);
     assert.equal(init.headers['X-Import-Gate-Owner'], '123456-1');
+    if (body.mode === 'status') { statusWrites++; return Response.json({ status: 'OK' }); }
     assert.equal(body.articles.length, 1);
     assert.equal(body.maxCandidates, 1);
     sends++;
@@ -87,7 +88,7 @@ function receiver({ batch = 'ok', autoPublish = false, published = 0 } = {}) {
     return Response.json({ status: 'OK', autoPublish, notifications: false, totalReceived: 1,
       result: { created: 1, updated: 0, unchanged: 0, skipped: 0, published } });
   };
-  return { fetch, gates, sends: () => sends };
+  return { fetch, gates, sends: () => sends, statusWrites: () => statusWrites };
 }
 
 test('Canary and production News ledgers are distinct and never accept copied state', async () => {
@@ -124,6 +125,7 @@ test('production run verifies identity, opens/closes its own lease and processes
   const store = memoryStore('production'), r = receiver();
   const result = await runDailyNews(productionConfig, sha, { store, sourceFetch, receiverFetch: r.fetch, now });
   assert.equal(r.sends(), 5);
+  assert.equal(r.statusWrites(), 1);
   assert.deepEqual(r.gates, ['open', 'close']);
   assert.equal(result.processed, 5);
   assert.equal(result.pending, 1);
@@ -228,7 +230,8 @@ test('News workflow keeps the guarded production schedule and a closed worker', 
   const yaml = readFileSync(new URL('../.github/workflows/news-discovery.yml', import.meta.url), 'utf8');
   // Production now runs the guarded daily schedule; the worker config remains closed.
   assert.match(yaml, /^\s*schedule:/m);
-  assert.match(yaml, /- cron: '47 11 \* \* \*'/);
+  assert.match(yaml, /- cron: '47 11,23 \* \* \*'/);
+  assert.match(yaml, /scheduled-preflight:[\s\S]*?NEWS_PRODUCTION_ENABLED is not true/);
   assert.match(yaml, /github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'/);
   assert.match(yaml, /github\.event_name == 'schedule' && 'false'/);
   assert.match(yaml, /dry_run:[\s\S]*?default: true/);

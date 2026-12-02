@@ -4,9 +4,10 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import { ArrowLeft, ArrowRight, ExternalLink, ListFilter, RefreshCw } from "lucide-react";
 import { sectionUrl } from "@/lib/app-navigation";
+import { publicNewsImage } from "@/lib/news-image";
 import type { PublicNewsItem, PublicNewsSource } from "@/lib/public-news";
 
-type NewsPage = { items: PublicNewsItem[]; nextPage: number | null; topics: string[] };
+type NewsPage = { items: PublicNewsItem[]; nextPage: number | null; topics: string[]; sync: { lastAttemptAt: string; lastSuccessfulAt: string | null; status: "success" | "partial" | "failed"; pendingCandidates: number } | null };
 type NewsDetail = PublicNewsItem & { body: string | null; sources: PublicNewsSource[] };
 const sourceLabels: Record<PublicNewsSource["type"], string> = {
   official: "Fuente oficial", public: "Fuente pública", union: "Fuente gremial", media: "Fuente periodística",
@@ -22,13 +23,15 @@ async function getNews<T>(url: string, signal: AbortSignal): Promise<T> {
   return result;
 }
 
-function NewsImage({ image, eager = false }: { image: NonNullable<PublicNewsItem["image"]>; eager?: boolean }) {
+function NewsImage({ image, fallback, eager = false, compact = false }: { image: NonNullable<PublicNewsItem["image"]>; fallback: NonNullable<PublicNewsItem["image"]>; eager?: boolean; compact?: boolean }) {
+  const [useFallback, setUseFallback] = useState(image.kind === "illustration");
   const [failed, setFailed] = useState(false);
-  if (failed) return null;
-  return <figure className="mb-4 overflow-hidden rounded-xl bg-[var(--surface-primary)]">
-    <Image src={image.url} alt={image.alt} width={1200} height={675} unoptimized loading={eager ? "eager" : "lazy"} referrerPolicy="no-referrer"
-      onError={() => setFailed(true)} className="aspect-video max-h-64 w-full object-cover" />
-    {image.kind === "illustration" && <figcaption className="px-2 py-1 text-xs text-[var(--text-muted)]">Ilustración de categoría; no es una fotografía del hecho.</figcaption>}
+  const displayed = useFallback ? fallback : image;
+  if (failed) return <div role="img" aria-label="Imagen ilustrativa no disponible" className={`grid aspect-video place-items-center bg-[var(--surface-primary)] text-sm text-[var(--text-muted)] ${compact ? "" : "mb-4 rounded-xl"}`}>Imagen ilustrativa</div>;
+  return <figure className={`overflow-hidden bg-[var(--surface-primary)] ${compact ? "relative aspect-video" : "mb-4 rounded-xl"}`}>
+    <Image src={displayed.url} alt={displayed.alt} width={1200} height={675} unoptimized loading={eager ? "eager" : "lazy"} referrerPolicy="no-referrer"
+      onError={() => { if (!useFallback) setUseFallback(true); else setFailed(true); }} className={`${compact ? "h-full" : "max-h-64"} aspect-video w-full object-cover`} />
+    {displayed.kind === "illustration" && <figcaption className={compact ? "absolute inset-x-0 bottom-0 bg-black/65 px-2 py-1 text-xs text-white" : "px-2 py-1 text-xs text-[var(--text-muted)]"}>Ilustración de categoría; no es una fotografía del hecho.</figcaption>}
   </figure>;
 }
 
@@ -37,7 +40,7 @@ function NewsCard({ item, onOpen, wide = false }: { item: PublicNewsItem; onOpen
   const prominent = urgent || item.featured;
   const linkClass = "text-left decoration-[var(--accent-text)] decoration-2 underline-offset-4 transition group-hover:underline focus-visible:underline";
   return <article className={`group flex min-w-0 flex-col border-b border-[var(--border)] py-5 ${wide ? "lg:col-span-2" : ""} ${urgent ? "border-l-4 border-l-red-600 bg-[var(--surface-primary)] pl-4 pr-3" : item.featured ? "border-t-2 border-t-[var(--accent-text)]" : ""}`}>
-    {item.image && <div className="order-3 mt-4 lg:order-1 lg:mt-0"><NewsImage key={item.image.url} image={item.image} /></div>}
+    {item.image && <div className="order-3 mt-4 lg:order-1 lg:mt-0"><NewsImage key={item.image.url} image={item.image} fallback={publicNewsImage(null, item.topic, item.primarySource.type)} /></div>}
     <div className="order-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold uppercase tracking-wide lg:order-2">
       <span className={urgent ? "rounded bg-red-700 px-2 py-1 text-white" : "text-[var(--accent-text)]"}>{urgent ? "Urgente" : item.relevance === "importante" ? "Importante" : "Actualidad"}</span>
       {item.featured && <span className="text-[var(--text-muted)]">Destacada</span>}
@@ -69,11 +72,11 @@ export function HomeLatestNews() {
       <a href={sectionUrl("noticias")} className="inline-flex min-h-10 items-center gap-1 text-xs font-extrabold text-[var(--accent-text)]">Ver todas <ArrowRight className="size-4" /></a></div>
     <div className="grid gap-4 md:grid-cols-3">{items.map((item) => <article key={item.id} className="min-w-0 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-primary)]">
       <a href={`${sectionUrl("noticias")}&news=${encodeURIComponent(item.id)}`} className="block h-full text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-text)]">
-        {item.image && <div className="relative aspect-video overflow-hidden"><Image src={item.image.url} alt={item.image.alt} fill unoptimized sizes="(max-width: 768px) 100vw, 33vw" className="object-cover" /></div>}
+        {item.image && <div className="overflow-hidden"><NewsImage key={item.image.url} image={item.image} fallback={publicNewsImage(null, item.topic, item.primarySource.type)} compact /></div>}
         <div className="space-y-2 p-4"><p className="text-xs font-bold text-[var(--text-muted)]">{sourceLabels[item.primarySource.type]} · {item.primarySource.name} · {date(item.primarySource.publishedAt || item.publishedAt)}</p>
           <h3 className="line-clamp-2 text-lg font-black leading-snug text-[var(--text-primary)]">{item.title}</h3>
           <p className="line-clamp-3 text-sm text-[var(--text-secondary)]">{item.summary}</p>
-          {item.image?.kind === "illustration" && <p className="text-xs text-[var(--text-muted)]">Imagen ilustrativa</p>}</div>
+        </div>
       </a>
     </article>)}</div>
   </section>;
@@ -88,7 +91,7 @@ export function PublicNewsSection() {
   const [page, setPage] = useState(0);
   const [ready, setReady] = useState(false);
   const [debouncedQuery, setDebouncedQuery] = useState(query);
-  const [list, setList] = useState<NewsPage>({ items: [], nextPage: null, topics: [] });
+  const [list, setList] = useState<NewsPage>({ items: [], nextPage: null, topics: [], sync: null });
   const [detail, setDetail] = useState<NewsDetail | null>(null);
   const [loading, setLoading] = useState(true), [error, setError] = useState(""), [retry, setRetry] = useState(0);
 
@@ -119,7 +122,7 @@ export function PublicNewsSection() {
     const url = detailId ? `/api/news?id=${encodeURIComponent(detailId)}` : `/api/news?${params}`;
     void getNews<NewsDetail | NewsPage>(url, controller.signal).then((result) => {
       if (!active) return;
-      if (detailId) setDetail(result as NewsDetail); else setList(result as NewsPage);
+    if (detailId) setDetail(result as NewsDetail); else setList(result as NewsPage);
     }).catch(() => { if (active) { setError("No pudimos cargar las noticias. Intentá nuevamente."); if (detailId) setDetail(null); else setList((old) => ({ ...old, items: [] })); } })
       .finally(() => { clearTimeout(timer); if (active) setLoading(false); });
     return () => { active = false; clearTimeout(timer); controller.abort(); };
@@ -146,7 +149,7 @@ export function PublicNewsSection() {
       <button type="button" onClick={back} className="inline-flex min-h-11 items-center gap-2 font-bold text-[var(--accent-text)]"><ArrowLeft className="size-4" />Volver a Noticias</button>
       {loading ? <p role="status">Cargando noticia…</p> : error ? <div role="alert"><p>{error}</p><button onClick={() => setRetry((value) => value + 1)} className="mt-2 inline-flex min-h-11 items-center gap-2 font-bold"><RefreshCw className="size-4" />Reintentar</button></div>
         : detail && <article className="min-w-0 bg-[var(--surface-primary)] px-4 py-6 sm:px-8 sm:py-9">
-          {detail.image && <div className="mb-7"><NewsImage key={detail.image.url} image={detail.image} eager /><p className="text-xs text-[var(--text-muted)]">Imagen: {detail.image.credit} · <a href={detail.image.sourceUrl} target="_blank" rel="noopener noreferrer" className="font-bold text-[var(--accent-text)] underline">Procedencia</a></p></div>}
+          {detail.image && <div className="mb-7"><NewsImage key={detail.image.url} image={detail.image} fallback={publicNewsImage(null, detail.topic, detail.primarySource.type)} eager /><p className="text-xs text-[var(--text-muted)]">Imagen: {detail.image.credit} · <a href={detail.image.sourceUrl} target="_blank" rel="noopener noreferrer" className="font-bold text-[var(--accent-text)] underline">Procedencia</a></p></div>}
           <header className="border-b border-[var(--border)] pb-6">
             <p className="text-sm font-black uppercase tracking-widest text-[var(--accent-text)]">{detail.relevance === "urgente" ? <span className="rounded bg-red-700 px-2 py-1 text-white">Urgente</span> : detail.relevance === "importante" ? "Importante" : "Actualidad"}{detail.topic ? ` · ${detail.topic}` : ""}</p>
             <h1 className="mt-4 max-w-4xl break-words text-3xl font-black leading-tight tracking-tight text-[var(--text-primary)] sm:text-5xl">{detail.title}</h1>
@@ -173,7 +176,7 @@ export function PublicNewsSection() {
           <p className="mt-8 border-t border-[var(--border)] pt-4 text-xs text-[var(--text-muted)]">DocenteTuc es independiente de los organismos y organizaciones citados. Consultá siempre la fuente original.</p>
         </article>}
     </> : <>
-      <div><p className="text-sm font-black uppercase tracking-widest text-[var(--accent-text)]">Actualidad docente</p><h1 className="mt-1 text-2xl font-black text-[var(--text-primary)]">Noticias</h1><p className="mt-1 text-sm text-[var(--text-secondary)]">Novedades revisadas por el equipo editorial de DocenteTuc.</p></div>
+      <div><p className="text-sm font-black uppercase tracking-widest text-[var(--accent-text)]">Actualidad docente</p><h1 className="mt-1 text-2xl font-black text-[var(--text-primary)]">Noticias</h1><p className="mt-1 text-sm text-[var(--text-secondary)]">Novedades revisadas por el equipo editorial de DocenteTuc.</p><p className="mt-1 text-xs text-[var(--text-muted)]">{list.sync?.lastSuccessfulAt ? `Última actualización exitosa: ${dateTime(list.sync.lastSuccessfulAt)}` : "Todavía no hay una actualización exitosa registrada."}{list.sync?.status === "partial" ? " · La última revisión quedó incompleta en algunas fuentes." : list.sync?.status === "failed" ? " · La última revisión falló; se conservan las noticias publicadas." : ""}{list.sync?.pendingCandidates ? ` · ${list.sync.pendingCandidates} noticias pendientes de procesamiento.` : ""}</p></div>
       <div className="grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-primary)] p-3 lg:grid-cols-3 lg:p-4">
         <div className="flex min-w-0 items-end gap-2"><label className="min-w-0 flex-1 text-sm font-bold text-[var(--text-primary)]">Buscar noticia<input value={query} maxLength={100} onChange={(event) => filter("q", event.target.value)} placeholder="Título o resumen" className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface-primary)] px-3 text-[var(--text-primary)]" /></label>
           <button type="button" aria-controls="news-filters" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)} className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl border px-3 text-sm font-bold ${topic || relevance ? "border-[var(--accent-text)] bg-[var(--accent-soft)] text-[var(--accent-text)]" : "border-[var(--border)] text-[var(--text-primary)]"}`}><ListFilter className="size-4" />Filtros{topic || relevance ? ` (${Number(Boolean(topic)) + Number(Boolean(relevance))})` : ""}</button></div>

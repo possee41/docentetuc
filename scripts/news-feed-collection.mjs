@@ -33,7 +33,7 @@ export async function collectNewsFeeds(fetcher = fetch, now = new Date(), { feed
         latestPublishedAt: latest, freshness: age.freshness, ageDays: age.ageDays, stale: age.stale };
       validators[feed.key] = { etag: outcome.etag ?? null, lastModified: outcome.lastModified ?? null };
       feedItems[feed.key] = outcome.articles.map(article => ({ id: createHash('sha256').update(article.url).digest('hex'), contentHash: article.fingerprint }));
-      for (const article of outcome.articles) items.push({ id: createHash('sha256').update(article.url).digest('hex'), contentHash: article.fingerprint,
+      for (const article of outcome.articles) items.push({ id: createHash('sha256').update(article.url).digest('hex'), contentHash: article.fingerprint, publishedAt: article.publishedAt,
         article: { feedKey: feed.key, title: article.title, url: article.url, publishedAt: article.publishedAt, updatedAt: article.updatedAt, fingerprint: article.fingerprint, ...(article.summary ? { summary: article.summary } : {}) } });
     } catch (error) {
       const code = new RegExp(`^NEWS_${feed.key.toUpperCase()}_[A-Z_]+$`).test(error?.message ?? '') ? error.message : 'NEWS_SOURCE_FAILED';
@@ -62,7 +62,7 @@ export async function collectNewsFeeds(fetcher = fetch, now = new Date(), { feed
         latestPublishedAt: latest, freshness: age.freshness, ageDays: age.ageDays, stale: age.stale };
       validators[feed.key] = { etag: null, lastModified: null };
       feedItems[feed.key] = outcome.articles.map(article => ({ id: createHash('sha256').update(article.url).digest('hex'), contentHash: article.fingerprint }));
-      for (const article of outcome.articles) items.push({ id: createHash('sha256').update(article.url).digest('hex'), contentHash: article.fingerprint,
+      for (const article of outcome.articles) items.push({ id: createHash('sha256').update(article.url).digest('hex'), contentHash: article.fingerprint, publishedAt: article.publishedAt,
         article: { feedKey: feed.key, title: article.title, url: article.url, publishedAt: article.publishedAt, updatedAt: article.updatedAt, fingerprint: article.fingerprint, ...(article.summary ? { summary: article.summary } : {}) } });
     } catch (error) {
       const code = new RegExp(`^NEWS_${feed.key.toUpperCase()}_[A-Z_]+$`).test(error?.message ?? '') ? error.message : 'NEWS_SOURCE_FAILED';
