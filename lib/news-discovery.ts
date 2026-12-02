@@ -4,8 +4,6 @@ import { isPrivateOrLoopbackHost, normalizeNewsSourceUrl } from "./news-editoria
 import { NEWS_AUTO_POLICY_VERSION, newsAutoPublishDecision } from "./news-auto-publish.ts";
 
 export const NEWS_FEEDS = [
-  { key: "ministry", name: "Ministerio de Educación de Tucumán", type: "official", topic: "Educación", url: "https://www.educaciontuc.gov.ar/feed/", host: "www.educaciontuc.gov.ar", format: "rss" },
-  { key: "atep", name: "ATEP Tucumán", type: "union", topic: "Actualidad gremial", url: "https://atep-delosdocentestucumanos.blogspot.com/feeds/posts/default?alt=atom&max-results=10", host: "atep-delosdocentestucumanos.blogspot.com", format: "atom" },
   { key: "infod", name: "INFoD / AulaS-TIC", type: "public", topic: "Formación docente", url: "https://red.infd.edu.ar/feed/", host: "red.infd.edu.ar", format: "rss" },
   { key: "ctera", name: "CTERA", type: "union", topic: "Actualidad gremial", url: "https://ctera.org.ar/feed/", host: "ctera.org.ar", format: "rss" },
 ] as const;
@@ -19,6 +17,12 @@ export const NEWS_HTML_FEEDS = [
   { key: "comtucuman", name: "Comunicación Tucumán", type: "official", topic: "Educación",
     url: "https://www.comunicaciontucuman.gob.ar/secciones/6/educacion",
     host: "www.comunicaciontucuman.gob.ar", format: "html", pathPrefix: "/noticia/educacion/" },
+  { key: "govtucuman", name: "Comunicación Tucumán · Gobernación", type: "official", topic: "Educación provincial",
+    url: "https://www.comunicaciontucuman.gob.ar/secciones/1/gobernacion/pagina/1",
+    host: "www.comunicaciontucuman.gob.ar", format: "html", pathPrefix: "/noticia/gobernacion/" },
+  { key: "economia", name: "Comunicación Tucumán · Economía y Producción", type: "official", topic: "Salarios y paritarias",
+    url: "https://www.comunicaciontucuman.gob.ar/secciones/4/economia-produccion/pagina/1",
+    host: "www.comunicaciontucuman.gob.ar", format: "html", pathPrefix: "/noticia/economia-produccion/" },
 ] as const;
 
 export type HtmlFeed = typeof NEWS_HTML_FEEDS[number];
@@ -203,7 +207,7 @@ export async function importNewsCandidates(database: CommunityDatabase, articles
     if (!item && created >= maxCandidates) { skipped++; continue; }
     const decision = !item && autoPublish ? newsAutoPublishDecision({
       title: article.title, url, summary: article.summary, publishedAt: article.publishedAt,
-      updatedAt: article.updatedAt, sourceName: article.feed.name, sourceType: article.feed.type,
+      updatedAt: article.updatedAt, sourceName: article.feed.name, sourceKey: article.feed.key, sourceType: article.feed.type,
       host: article.feed.host, pathPrefix }, now) : null;
     const publish = Boolean(decision?.publish);
     if (!item) {

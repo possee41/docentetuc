@@ -24,6 +24,7 @@
     "lib/news-admin.ts",
     "lib/news-auto-publish.ts",
     "lib/news-discovery.ts",
+    "lib/news-quota.ts",
     "workers/news-only-gateway.mjs",
     "workers/news-source-receiver.mjs",
     "workers/source-import-gateway.mjs",
@@ -45,10 +46,11 @@
   "functionalTests": [
     "lib/news-admin.test.ts",
     "lib/news-discovery.test.ts",
+    "lib/news-quota.test.ts",
     "lib/public-news.test.ts",
     "lib/board-page.test.ts",
     "lib/legacy-recovery-ui.test.ts"
   ],
-  "migrationDigest": "e4587fa69f9561205779b828d174bbe7b933d04787de16111964fd49ea3d4577",
+  "migrationDigest": "37739efe1acb5de690a08de597a3df468f122465d8417674ebf9b15fa9c9b788",
   "migrationCount": 35
 }

@@ -25,6 +25,7 @@ export type NewsAutoPublishInput = {
   publishedAt?: string | null;
   updatedAt?: string | null;
   sourceName: string;
+  sourceKey: string;
   sourceType: "official" | "public" | "union" | "media";
   host: string;
   pathPrefix?: string;
@@ -67,6 +68,8 @@ export function newsAutoPublishDecision(input: NewsAutoPublishInput, now = new D
     return { publish: false, reason: "TITLE_PLACEHOLDER", summary: fallback };
   if (!sourceName || sourceName.length > 120)
     return { publish: false, reason: "SOURCE_INVALID", summary: fallback };
+  if (!new Set(["comtucuman", "infod", "ctera"]).has(input.sourceKey))
+    return { publish: false, reason: "SOURCE_REVIEW_REQUIRED", summary: fallback };
   if (!url || new URL(url).hostname !== input.host || isPrivateOrLoopbackHost(input.host) ||
       (input.pathPrefix && !new URL(url).pathname.startsWith(input.pathPrefix)))
     return { publish: false, reason: "URL_INVALID", summary: fallback };
@@ -78,13 +81,14 @@ export function newsAutoPublishDecision(input: NewsAutoPublishInput, now = new D
   if (input.updatedAt != null && !Number.isFinite(Date.parse(String(input.updatedAt))))
     return { publish: false, reason: "DATE_INVALID", summary: fallback };
 
-  // Official and public feeds are education sections by registry. Union feeds need
-  // an explicit education/work term so general political statements stay in review.
-  if (input.sourceType !== "official" && input.sourceType !== "public" &&
-      !UNION_TERMS.test(fold(`${title} ${summary}`)))
+  // Union coverage is broader than education: require an explicit work or education term.
+  if (input.sourceType === "union" && !UNION_TERMS.test(fold(`${title} ${summary}`)))
     return { publish: false, reason: "NOT_EDUCATIONAL", summary: fallback };
 
-  return { publish: true, reason: "ELIGIBLE", summary: summary || fallback };
+  // A current headline without source-authored context is not enough for automatic publication.
+  if (!summary) return { publish: false, reason: "SUMMARY_UNAVAILABLE", summary: fallback };
+
+  return { publish: true, reason: "ELIGIBLE", summary };
 }
 
 export async function readNewsAutomation(database: CommunityDatabase): Promise<NewsAutomationSetting> {

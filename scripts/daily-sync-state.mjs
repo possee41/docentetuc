@@ -13,7 +13,8 @@ export function initialDailyState(source, codeSha, environment = 'canary') {
   return sealDailyState({ format: 1, repository: DAILY_REPOSITORY, source, codeSha, generation: 0,
     ...(environment === 'production' ? { environment } : {}),
     confirmed: {}, queue: {}, cursor: "", owner: null, expiresAt: null, inFlight: null, halted: false,
-    lastAttemptAt: null, lastSuccessAt: null, pending: 0 });
+    lastAttemptAt: null, lastSuccessAt: null, pending: 0,
+    ...(source === 'news' ? { newsBudget: { day: '1970-01-01', runs: 0, candidates: 0 } } : {}) });
 }
 export function validateDailyState(state, source, codeSha) {
   const d = state?.data;
@@ -31,6 +32,10 @@ export function validateDailyState(state, source, codeSha) {
       (d.owner === null) !== (d.expiresAt === null) ||
       d.inFlight !== null && (typeof d.inFlight !== "object" || !["start", "batch", "finish", "checkpoint"].includes(d.inFlight.mode)))
     throw Error("DAILY_STATE_INVALID");
+  if (source === 'news' && d.newsBudget !== undefined && (!d.newsBudget ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(d.newsBudget.day) || !Number.isSafeInteger(d.newsBudget.runs) || d.newsBudget.runs < 0 || d.newsBudget.runs > 2 ||
+      !Number.isSafeInteger(d.newsBudget.candidates) || d.newsBudget.candidates < 0 || d.newsBudget.candidates > 10))
+    throw Error('DAILY_STATE_INVALID');
   return state;
 }
 
@@ -40,7 +45,24 @@ export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, e
   initialDailyState(source, codeSha, environment);
   if (!token) throw Error("DAILY_GITHUB_TOKEN_REQUIRED");
   const branch = `daily-state-${environment === 'production' ? 'production-' : ''}${source}`, path = `${source}.json`;
-  const scoped = state => { validateDailyState(state, source, codeSha); if ((state.data.environment ?? 'canary') !== environment) throw Error('DAILY_STATE_ENVIRONMENT_MISMATCH'); return state; };
+  const scoped = state => {
+    const storedSha = state?.data?.codeSha;
+    validateDailyState(state, source, storedSha);
+    if ((state.data.environment ?? 'canary') !== environment) throw Error('DAILY_STATE_ENVIRONMENT_MISMATCH');
+    if (storedSha !== codeSha) {
+      // News may carry forward a clean, checksummed queue across a reviewed code
+      // upgrade. Other sources remain pinned to their exact SHA.
+      if (source !== 'news' || state.data.halted || state.data.inFlight || state.data.owner !== null)
+        throw Error('DAILY_STATE_INVALID');
+      const oldDay = state.data.lastAttemptAt?.slice(0, 10) ?? '1970-01-01';
+      const budget = state.data.newsBudget ?? { day: oldDay, runs: oldDay === '1970-01-01' ? 0 : 1, candidates: 0 };
+      return sealDailyState({ ...state.data, codeSha, newsBudget: budget });
+    }
+    if (source === 'news' && !state.data.newsBudget) return sealDailyState({ ...state.data,
+      newsBudget: { day: state.data.lastAttemptAt?.slice(0, 10) ?? '1970-01-01',
+        runs: state.data.lastAttemptAt ? 1 : 0, candidates: 0 } });
+    return state;
+  };
   const base = `https://api.github.com/repos/${DAILY_REPOSITORY}`;
   const request = (route, method = "GET", body) => fetcher(base + route, { method, redirect: "error",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.object+json", "Content-Type": "application/json" },
@@ -130,6 +152,13 @@ export async function runDailyBatch({ store, source, codeSha, owner, collect, se
     await write({ mode: "start", ...health }); await persist({ inFlight: null, pending: pending.length });
     const totals = { created: 0, updated: 0, unchanged: 0, published: 0 };
     for (const row of queue.slice(0, limit)) {
+      if (source === 'news') {
+        const day = now.toISOString().slice(0, 10);
+        const budget = d.newsBudget?.day === day ? d.newsBudget : { day, runs: 0, candidates: 0 };
+        if (budget.candidates >= 10) break;
+        // Reserve before sending because a timeout can leave the D1 outcome unknown.
+        await persist({ newsBudget: { ...budget, candidates: budget.candidates + 1 } });
+      }
       const ack = await write({ mode: "batch", items: [row] });
       // Older synchronizers do not return `published`; treat a missing or invalid
       // counter as zero so the shared batch stays backward compatible.

@@ -3,6 +3,8 @@ import test from 'node:test';
 import { initialDailyState, sealDailyState } from './daily-sync-state.mjs';
 import { newsFeedStateStore } from './news-feed-collection.mjs';
 import { runDailyNews } from './news-via-receiver.mjs';
+import { NEWS_FEEDS, NEWS_HTML_FEEDS } from '../lib/news-discovery.ts';
+import { feedFreshness } from './news-feed-collection.mjs';
 
 const sha = 'c'.repeat(40);
 const now = new Date('2026-11-08T12:00:00Z');
@@ -16,7 +18,7 @@ const config = {
   IMPORT_GATEWAY_DATABASE_NAME: 'docentetuc-web-canary-1-2',
   IMPORT_GATEWAY_DATABASE_ID: '853e2f5d-89b1-46a3-9c1c-5cbd46784756',
 };
-const keys = { 'www.educaciontuc.gov.ar': 'ministry', 'atep-delosdocentestucumanos.blogspot.com': 'atep', 'red.infd.edu.ar': 'infod', 'ctera.org.ar': 'ctera' };
+const keys = { 'red.infd.edu.ar': 'infod', 'ctera.org.ar': 'ctera' };
 
 function memory(state = initialDailyState('news', sha)) {
   return { state: () => state, load: async () => ({ state }), save: async (previous, next) => {
@@ -24,10 +26,6 @@ function memory(state = initialDailyState('news', sha)) {
 }
 
 function rss(host, articles) {
-  if (host.includes('blogspot')) {
-    const entries = articles.map(a => `<entry><title>${a.title}</title><link rel="alternate" href="https://${host}/${a.slug}"/><published>${new Date(a.date).toISOString()}</published><updated>${new Date(a.date).toISOString()}</updated><content>local</content></entry>`).join('');
-    return `<feed xmlns="http://www.w3.org/2005/Atom">${entries}</feed>`;
-  }
   const items = articles.map(a => `<item><title>${a.title}</title><link>https://${host}/${a.slug}</link><pubDate>${a.date}</pubDate><description>local</description></item>`).join('');
   return `<rss version="2.0"><channel>${items}</channel></rss>`;
 }
@@ -44,9 +42,12 @@ function feeds(state = {}) {
     if (host === 'www.comunicaciontucuman.gob.ar') {
       // Bound HTML listing fixture. By default only one archived note, so it adds no
       // in-window candidate unless a test opts in through source.set().
-      const htmlItems = seen[host]?.html ?? [{ id: 100000, slug: 'archivo-local', title: 'Archivo local', date: '01 Ene 2020' }];
-      const html = '<html><body><h1 class="titulo-sec">Educación</h1>' + htmlItems.map(entry =>
-        `<div class="post-content"><h2 class="post-title"><a href="https://${host}/noticia/educacion/${entry.id}/${entry.slug}">${entry.title}</a></h2>` +
+      const pathname = new URL(String(input)).pathname;
+      const section = pathname.includes('/gobernacion/') ? 'gobernacion' : pathname.includes('/economia-produccion/') ? 'economia-produccion' : 'educacion';
+      const htmlItems = seen[host]?.htmlByPath?.[section] ?? (section === 'educacion' ? seen[host]?.html : null) ??
+        [{ id: 100000, slug: 'archivo-local', title: 'Archivo local', date: '01 Ene 2020' }];
+      const html = '<html><body><h1 class="titulo-sec">Noticias oficiales</h1>' + htmlItems.map(entry =>
+        `<div class="post-content"><h2 class="post-title"><a href="https://${host}/noticia/${section}/${entry.id}/${entry.slug}">${entry.title}</a></h2>` +
         `<span class="post-date">${entry.date}</span></div>`).join('') + '</body></html>';
       return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=UTF-8' } });
     }
@@ -86,7 +87,7 @@ test('un 200 guarda validadores y la siguiente corrida usa If-None-Match y acept
   const stored = store.state().data.newsFeeds;
   assert.equal(stored.infod.etag, 'W/"infod-1"');
   assert.equal(stored.ctera.etag, 'W/"ctera-1"');
-  assert.equal(stored.ministry.etag, null);
+  assert.equal(Object.keys(stored).length, NEWS_FEEDS.length + NEWS_HTML_FEEDS.length);
 
   const second = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now });
   assert.equal(second.processed, 0);
@@ -168,67 +169,47 @@ test('los validadores no se persisten antes de conservar los candidatos observad
   assert.equal(stored.data.newsFeeds.infod.validatorsSavedAt, '2026-11-08T12:00:00.000Z');
 });
 
-test('una fuente obsoleta se distingue de una sin novedades y de una no disponible', async () => {
-  const store = memory();
-  const source = feeds();
-  const sink = receiver();
-  // ATEP publica una nota dentro de la ventana y luego deja de publicar.
+test('las fuentes obsoletas e inaccesibles se retiran sin relajar TLS', async () => {
+  const store = memory(), source = feeds(), sink = receiver();
   await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now });
-  assert.equal(store.state().data.newsFeeds.atep.freshness, 'stale', 'el archivo de 2020 ya es obsoleto sin notas en ventana');
-
-  // Estado previo con última publicación de hace 120 días: obsoleta, aunque responda 304.
-  const seeded = store.state();
-  const newsFeeds = { ...seeded.data.newsFeeds, atep: { ...seeded.data.newsFeeds.atep, latestPublishedAt: '2026-07-11T10:00:00.000Z', etag: 'W/"atep-old"' } };
-  const aged = memory(sealDailyState({ ...seeded.data, newsFeeds }));
-  const later = new Date('2026-11-08T12:00:00Z');
-  source.set('atep-delosdocentestucumanos.blogspot.com', { etag: 'W/"atep-old"', articles: [] });
-  const result = await runDailyNews(config, sha, { store: aged, sourceFetch: source.fetch, receiverFetch: sink.fetch, now: later });
-  assert.equal(result.feeds.atep.status, 'OK');
-  assert.equal(result.feeds.atep.notModified, true, 'sin novedades');
-  assert.equal(result.feeds.atep.freshness, 'stale', 'obsoleta');
-  assert.equal(result.feeds.atep.stale, true);
-  assert.ok(result.feeds.atep.ageDays >= 120);
-
-  const unavailable = feeds();
+  assert.equal(feedFreshness('2026-07-11T10:00:00Z', new Date('2026-11-08T12:00:00Z')).stale, true);
+  assert.deepEqual(NEWS_FEEDS.map(feed => feed.key), ['infod', 'ctera']);
+  assert.ok(!NEWS_FEEDS.some(feed => /educaciontuc\.gov\.ar|blogspot\.com/.test(feed.host)));
   const failing = async (input, init) => {
-    if (String(input).includes('educaciontuc.gov.ar')) {
-      throw new TypeError('fetch failed', { cause: { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' } });
-    }
-    return unavailable.fetch(input, init);
+    if (String(input).includes('red.infd.edu.ar')) throw new TypeError('fetch failed', { cause: { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' } });
+    return source.fetch(input, init);
   };
   const mixed = await runDailyNews(config, sha, { store: memory(), sourceFetch: failing, receiverFetch: sink.fetch, now });
-  assert.equal(mixed.feeds.ministry.status, 'ERROR');
-  assert.equal(mixed.feeds.ministry.error, 'NEWS_MINISTRY_TLS');
-  assert.equal(mixed.feeds.ministry.errorType, 'TLS');
-  assert.equal(mixed.feeds.ministry.stale, false);
+  assert.equal(mixed.feeds.infod.status, 'ERROR');
+  assert.equal(mixed.feeds.infod.errorType, 'TLS');
   assert.equal(mixed.feeds.ctera.status, 'OK');
 });
 
-test('un fallo TLS del Ministerio no bloquea CTERA ni INFoD, y la recuperación no pierde validadores', async () => {
+test('un fallo TLS aislado no bloquea otras fuentes ni pierde validadores', async () => {
   const store = memory();
   const source = feeds({ 'ctera.org.ar': { etag: 'W/"ctera"', articles: [article('gremial')] } });
   const sink = receiver();
   const tlsDown = async (input, init) => {
-    if (String(input).includes('educaciontuc.gov.ar')) throw new TypeError('fetch failed', { cause: { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' } });
+    if (String(input).includes('red.infd.edu.ar')) throw new TypeError('fetch failed', { cause: { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' } });
     return source.fetch(input, init);
   };
   const first = await runDailyNews(config, sha, { store, sourceFetch: tlsDown, receiverFetch: sink.fetch, now });
   assert.equal(first.created, 1);
   assert.equal(first.completed, false);
   assert.equal(first.status, 'PARTIAL');
-  assert.equal(store.state().data.newsFeeds.ministry.etag, null);
+  assert.equal(store.state().data.newsFeeds.infod.etag, null);
 
   const recovered = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now });
-  assert.equal(recovered.feeds.ministry.status, 'OK');
-  assert.equal(recovered.feeds.ministry.error, null);
-  assert.ok(store.state().data.newsFeeds.ministry.lastSuccessAt);
+  assert.equal(recovered.feeds.infod.status, 'OK');
+  assert.equal(recovered.feeds.infod.error, null);
+  assert.ok(store.state().data.newsFeeds.infod.lastSuccessAt);
   assert.equal(store.state().data.newsFeeds.ctera.etag, 'W/"ctera"');
 
-  // Con el Ministerio recuperado y una nota nueva, sus validadores recién ahora avanzan.
-  source.set('www.educaciontuc.gov.ar', { etag: 'W/"min-1"', articles: [article('ministerial-1')] });
+  // Con INFoD recuperado y una nota nueva, sus validadores recién ahora avanzan.
+  source.set('red.infd.edu.ar', { etag: 'W/"infd-1"', articles: [article('infd-1')] });
   const third = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now });
   assert.equal(third.created, 1);
-  assert.equal(store.state().data.newsFeeds.ministry.etag, 'W/"min-1"');
+  assert.equal(store.state().data.newsFeeds.infod.etag, 'W/"infd-1"');
   assert.equal(store.state().data.newsFeeds.ctera.etag, 'W/"ctera"', 'un feed sano nunca pierde sus validadores por el fallo de otro');
 });
 
@@ -304,7 +285,7 @@ test('una interrupción durante el envío conserva la cola y suspende sin perder
 
 test('un ACK ambiguo conserva la intención y no avanza los validadores sobre una confirmación incierta', async () => {
   const store = memory();
-  const source = feeds({ 'www.educaciontuc.gov.ar': { etag: 'W/"amb"', articles: [article('amb-1')] } });
+  const source = feeds({ 'red.infd.edu.ar': { etag: 'W/"amb"', articles: [article('amb-1')] } });
   const ambiguous = async (url, init = {}) => {
     const path = new URL(url).pathname;
     if (path.endsWith('import-identity')) return Response.json({ name: config.IMPORT_GATEWAY_DATABASE_NAME, id: config.IMPORT_GATEWAY_DATABASE_ID });
@@ -319,7 +300,7 @@ test('un ACK ambiguo conserva la intención y no avanza los validadores sobre un
   assert.equal(Object.keys(data.queue).length, 1);
   assert.equal(data.confirmed[Object.keys(data.queue)[0]], undefined, 'nada se confirma con un ACK inválido');
   // El validador es durable solo porque la candidata ya está en la cola, no por el ACK.
-  assert.equal(data.newsFeeds.ministry.etag, 'W/"amb"');
+  assert.equal(data.newsFeeds.infod.etag, 'W/"amb"');
   await assert.rejects(runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: receiver().fetch, now }),
     /DAILY_HALTED_REVIEW_REQUIRED/);
 });
@@ -342,6 +323,33 @@ test('Comunicación Tucumán entra como candidata oficial por su extractor HTML 
   const second = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now: later });
   assert.equal(second.created, 0);
   assert.equal(sink.bodies.length, 2, 'la misma nota no se reenvía en la corrida siguiente');
+});
+
+test('las secciones Gobernación y Economía aportan noticias pertinentes y se deduplican por título y fecha', async () => {
+  const store = memory();
+  const source = feeds({
+    'red.infd.edu.ar': { articles: [article('salario', 'Fri, 27 Nov 2026 12:00:00 GMT', 'Gobierno anunció cronograma de pago de salarios docentes')] },
+    'www.comunicaciontucuman.gob.ar': { htmlByPath: {
+      gobernacion: [
+        { id: 1, slug: 'pago-docentes', title: 'Gobierno anunció cronograma de pago de salarios docentes', date: '27 Nov 2026' },
+        { id: 2, slug: 'salud', title: 'Inauguran nuevo centro de salud', date: '27 Nov 2026' },
+      ],
+      'economia-produccion': [
+        { id: 3, slug: 'paritaria', title: 'Provincia y gremios docentes acordaron paritaria salarial', date: '26 Nov 2026' },
+        { id: 4, slug: 'turismo', title: 'Turismo registró crecimiento provincial', date: '25 Nov 2026' },
+      ],
+    } },
+  });
+  const sink = receiver();
+  const result = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now: new Date('2026-11-29T12:00:00Z') });
+  assert.equal(result.created, 2);
+  assert.deepEqual(sink.bodies.map(body => body.articles[0].title), [
+    'Gobierno anunció cronograma de pago de salarios docentes',
+    'Provincia y gremios docentes acordaron paritaria salarial',
+  ]);
+  assert.equal(new Set(sink.bodies.map(body => `${body.articles[0].title}|${body.articles[0].publishedAt.slice(0, 10)}`)).size, 2);
+  assert.equal(result.feeds.govtucuman.articles, 1);
+  assert.equal(result.feeds.economia.articles, 1);
 });
 
 test('CTERA está autorizada en el registro y el receptor acepta su feed/host exactos', async () => {

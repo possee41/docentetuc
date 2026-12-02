@@ -41,8 +41,11 @@ export function parseListingDate(value) {
 export function canonicalArticleUrl(value, feed) {
   let url;
   try { url = new URL(value); } catch { return null; }
+  const pathPrefix = feed.pathPrefix;
+  const escapedPrefix = pathPrefix?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (url.protocol !== 'https:' || url.hostname !== feed.host || url.username || url.password ||
-      url.search || url.hash || !/^\/noticia\/educacion\/\d{1,10}\/[a-z0-9-]{1,120}$/i.test(url.pathname))
+      url.search || url.hash || !pathPrefix || !url.pathname.startsWith(pathPrefix) ||
+      !new RegExp(`^${escapedPrefix}\\d{1,10}\\/[a-z0-9-]{1,120}$`, 'i').test(url.pathname))
     return null;
   return url.origin + url.pathname;
 }
@@ -68,6 +71,7 @@ export function extractComTucumanArticles(html, feed, now = new Date()) {
     structural++;
     const time = Date.parse(publishedAt);
     if (time > latest) latest = time;
+    if (!relevantToFeed(title, feed.key)) continue;
     if (time < windowStart || time > windowEnd || seen.has(url)) continue;
     seen.add(url);
     articles.push({ feed, title, url, publishedAt, updatedAt: publishedAt,
@@ -75,6 +79,16 @@ export function extractComTucumanArticles(html, feed, now = new Date()) {
   }
   if (!structural) throw Error('NEWS_HTML_FORMAT');
   return { articles: articles.slice(0, NEWS_HTML_MAX_ARTICLES), latestPublishedAt: latest ? new Date(latest).toISOString() : null };
+}
+
+const fold = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const EDUCATION_TERMS = /\b(docent|educacion|escuela|maestr|profesor|ensenanza|aula|alumn|estudiant|formacion|pedagog|clase|instituto)\w*/;
+const PAY_TERMS = /\b(paritaria|salari|sueldo|haber|remuneracion|cronograma|pago|incentivo|recomposicion|liquidacion)\w*/;
+function relevantToFeed(title, key) {
+  if (key === 'comtucuman') return true;
+  if (key === 'economia') return EDUCATION_TERMS.test(fold(title)) || PAY_TERMS.test(fold(title));
+  if (key === 'govtucuman') return EDUCATION_TERMS.test(fold(title)) || PAY_TERMS.test(fold(title));
+  return false;
 }
 
 async function readBounded(response) {
@@ -111,7 +125,7 @@ export async function extractNewsHtml(feed, fetcher = fetch, now = new Date()) {
   let listing;
   try { listing = new URL(feed.url); } catch { throw Error('NEWS_HTML_URL_INVALID'); }
   if (listing.protocol !== 'https:' || listing.hostname !== feed.host || listing.username || listing.password ||
-      listing.search || listing.hash || listing.pathname !== '/secciones/6/educacion')
+      listing.search || listing.hash || !/^\/secciones\/(6\/educacion|1\/gobernacion\/pagina\/1|4\/economia-produccion\/pagina\/1)$/.test(listing.pathname))
     throw Error('NEWS_HTML_URL_INVALID');
   let response;
   try {

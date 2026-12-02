@@ -7,10 +7,10 @@ import { listPublicNews } from "./public-news.ts";
 import { mutateNewsAdmin } from "./news-admin.ts";
 import type { CommunityDatabase } from "./community.ts";
 
-const ministry = NEWS_FEEDS[0], atep = NEWS_FEEDS[1], now = new Date("2026-10-24T12:00:00.000Z");
+const infod = NEWS_FEEDS[0], ctera = NEWS_FEEDS[1], now = new Date("2026-10-24T12:00:00.000Z");
 const adminId = "550e8400-e29b-41d4-a716-446655440000";
 const rss = (title = "Alumnos y docentes se capacitaron en el uso educativo de drones", date = "Fri, 23 Oct 2026 12:00:00 +0000") =>
-  `<rss><channel><item><title><![CDATA[${title}]]></title><link>https://www.educaciontuc.gov.ar/2026/10/23/alumnos-y-docentes-se-capacitaron-en-el-uso-educativo-de-drones/</link><pubDate>${date}</pubDate></item></channel></rss>`;
+  `<rss><channel><item><title><![CDATA[${title}]]></title><link>https://red.infd.edu.ar/2026/10/23/alumnos-y-docentes-se-capacitaron-en-el-uso-educativo-de-drones/</link><pubDate>${date}</pubDate></item></channel></rss>`;
 
 function fixture() {
   const raw = new DatabaseSync(":memory:");
@@ -38,29 +38,26 @@ function fixture() {
 
 test("RSS oficial acotado conserva título, enlace y fecha; rechaza otros hosts y archivos viejos", () => {
   const xml = rss().replace("</channel>", `<item><title>Engaño</title><link>https://ejemplo.org/otra</link><pubDate>Fri, 23 Oct 2026 12:00:00 +0000</pubDate></item></channel>`);
-  const articles = parseNewsFeed(xml, ministry, now);
+  const articles = parseNewsFeed(xml, infod, now);
   assert.equal(articles.length, 1);
   assert.equal(articles[0].title, "Alumnos y docentes se capacitaron en el uso educativo de drones");
   assert.equal(articles[0].publishedAt, "2026-10-23T12:00:00.000Z");
-  assert.deepEqual(parseNewsFeed(rss("Nota antigua", "Sat, 21 Oct 2023 12:00:00 +0000"), ministry, now), []);
-  assert.throws(() => parseNewsFeed("<rss></rss>", ministry, now), /NEWS_FEED_EMPTY/);
+  assert.deepEqual(parseNewsFeed(rss("Nota antigua", "Sat, 21 Oct 2023 12:00:00 +0000"), infod, now), []);
+  assert.throws(() => parseNewsFeed("<rss></rss>", infod, now), /NEWS_FEED_EMPTY/);
 });
 
-test("ATEP Atom conserva fuente gremial y descarta publicaciones antiguas", () => {
-  const xml = `<feed><entry><title type="text">Convocatoria gremial &amp; educación</title><published>2026-10-23T12:00:00Z</published>
-    <updated>2026-10-23T13:00:00Z</updated><link rel="alternate" type="text/html" href="https://atep-delosdocentestucumanos.blogspot.com/2026/10/convocatoria.html"/></entry></feed>`;
-  const result = parseNewsFeed(xml, atep, now);
-  assert.equal(result[0].title, "Convocatoria gremial & educación");
-  assert.equal(result[0].feed.type, "union");
-  assert.equal(result[0].url, "https://atep-delosdocentestucumanos.blogspot.com/2026/10/convocatoria.html");
+test("se retiran del registro las fuentes provinciales obsoleta e inaccesible", () => {
+  assert.deepEqual(NEWS_FEEDS.map((feed) => feed.key), ["infod", "ctera"]);
+  assert.ok(!NEWS_FEEDS.some((feed) => /educaciontuc\.gov\.ar|blogspot\.com/.test(feed.host)));
+  assert.equal(ctera.type, "union");
 });
 
 test("feed caído o vacío no altera las noticias existentes", async () => {
   const { raw, database } = fixture();
   try {
-    await importNewsCandidates(database, parseNewsFeed(rss(), ministry, now), now);
+    await importNewsCandidates(database, parseNewsFeed(rss(), infod, now), now);
     const before = raw.prepare("SELECT COUNT(*) AS n FROM news_items").get()!.n;
-    await assert.rejects(fetchNewsFeed(ministry, async () => new Response("caído", { status: 503 })), /NEWS_FEED_HTTP_503/);
+    await assert.rejects(fetchNewsFeed(infod, async () => new Response("caído", { status: 503 })), /NEWS_FEED_HTTP_503/);
     assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_items").get()!.n, before);
   } finally { raw.close(); }
 });
@@ -68,7 +65,7 @@ test("feed caído o vacío no altera las noticias existentes", async () => {
 test("candidata descubierta no se publica sola, se actualiza sin duplicar ni pisar revisión humana", async () => {
   const { raw, database } = fixture();
   try {
-    const [article] = parseNewsFeed(rss(), ministry, now);
+    const [article] = parseNewsFeed(rss(), infod, now);
     assert.deepEqual(await importNewsCandidates(database, [article], now), { created: 1, updated: 0, unchanged: 0, skipped: 0, published: 0 });
     assert.deepEqual(await importNewsCandidates(database, [article], now), { created: 0, updated: 0, unchanged: 1, skipped: 0, published: 0 });
     const id = String(raw.prepare("SELECT id FROM news_items").get()!.id);
@@ -102,7 +99,7 @@ test("candidata descubierta no se publica sola, se actualiza sin duplicar ni pis
 test("un fallo D1 a mitad de la candidata se recupera y conserva un único evento de creación", async () => {
   const { raw, database } = fixture();
   try {
-    const articles = parseNewsFeed(rss(), ministry, now);
+    const articles = parseNewsFeed(rss(), infod, now);
     const broken = { ...database, prepare(sql: string) {
       if (sql.includes("INSERT OR IGNORE INTO news_sources")) throw new Error("D1_TEMPORARY_ERROR");
       return database.prepare(sql);
@@ -118,8 +115,8 @@ test("un fallo D1 a mitad de la candidata se recupera y conserva un único event
 test("un cambio en la descripción del feed se audita sin copiar su texto al contenido editorial", async () => {
   const { raw, database } = fixture();
   try {
-    const initial = parseNewsFeed(rss().replace("</item>", "<description>Primera versión</description></item>"), ministry, now);
-    const revised = parseNewsFeed(rss().replace("</item>", "<description>Texto actualizado en origen</description></item>"), ministry, now);
+    const initial = parseNewsFeed(rss().replace("</item>", "<description>Primera versión</description></item>"), infod, now);
+    const revised = parseNewsFeed(rss().replace("</item>", "<description>Texto actualizado en origen</description></item>"), infod, now);
     await importNewsCandidates(database, initial, now);
     assert.deepEqual(await importNewsCandidates(database, revised, now), { created: 0, updated: 1, unchanged: 0, skipped: 0, published: 0 });
     assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_events").get()!.n, 2);

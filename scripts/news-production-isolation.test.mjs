@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createDailyGitStore, initialDailyState } from './daily-sync-state.mjs';
+import { createDailyGitStore, initialDailyState, sealDailyState } from './daily-sync-state.mjs';
 import { newsEnvironment, newsTarget, runDailyNews } from './news-via-receiver.mjs';
 import { importNewsCandidates, NEWS_FEEDS } from '../lib/news-discovery.ts';
 import gateway from '../workers/news-production-gateway.mjs';
@@ -58,16 +58,19 @@ function memoryStore(environment = 'production') {
 }
 function sourceFetch(input) {
   const url = String(input);
+  if (url.includes('comunicaciontucuman')) {
+    const host = 'www.comunicaciontucuman.gob.ar', pathname = new URL(url).pathname;
+    const section = pathname.includes('/gobernacion/') ? 'gobernacion' : pathname.includes('/economia-produccion/') ? 'economia-produccion' : 'educacion';
+    return Promise.resolve(new Response(`<html><body><h2 class="post-title"><a href="https://${host}/noticia/${section}/1/archivo">Archivo</a></h2><span class="post-date">01 Ene 2020</span></body></html>`,
+      { headers: { 'Content-Type': 'text/html' } }));
+  }
   if (url.includes('red.infd.edu.ar')) {
     const items = Array.from({ length: 6 }, (_, index) =>
       `<item><title>Local ${index}</title><link>https://red.infd.edu.ar/local-${index}/</link><pubDate>Sun, 08 Nov 2026 10:00:0${index} GMT</pubDate></item>`).join('');
     return Promise.resolve(new Response(`<rss><channel>${items}</channel></rss>`, { headers: { 'Content-Type': 'application/rss+xml' } }));
   }
-  if (url.includes('blogspot')) return Promise.resolve(new Response(
-    '<feed><entry><title>Old</title><link rel="alternate" href="https://atep-delosdocentestucumanos.blogspot.com/2020/01/old.html"/><published>2020-01-01T00:00:00Z</published><updated>2020-01-01T00:00:00Z</updated></entry></feed>',
-    { headers: { 'Content-Type': 'application/atom+xml' } }));
   return Promise.resolve(new Response(
-    '<rss><channel><item><title>Old</title><link>https://www.educaciontuc.gov.ar/2020/01/old/</link><pubDate>Wed, 01 Jan 2020 00:00:00 GMT</pubDate></item></channel></rss>',
+    `<rss><channel><item><title>Old</title><link>${url.replace(/\/$/, '')}/2020/01/old/</link><pubDate>Wed, 01 Jan 2020 00:00:00 GMT</pubDate></item></channel></rss>`,
     { headers: { 'Content-Type': 'application/rss+xml' } }));
 }
 function receiver({ batch = 'ok', autoPublish = false, published = 0 } = {}) {
@@ -107,6 +110,21 @@ test('Canary and production News ledgers are distinct and never accept copied st
     fetcher: reader(initialDailyState('news', sha, 'production')) }).load(), /ENVIRONMENT_MISMATCH/);
 });
 
+test('News safely rebinds only a clean queue to a reviewed code SHA without resetting it', async () => {
+  const oldSha = 'd'.repeat(40);
+  const queued = sealDailyState({ ...initialDailyState('news', oldSha, 'production').data,
+    lastAttemptAt: '2026-12-01T14:10:00.000Z', pending: 1,
+    queue: { ['f'.repeat(64)]: { id: 'f'.repeat(64), contentHash: 'e'.repeat(64), publishedAt: '2026-11-30T10:00:00.000Z' } } });
+  const store = createDailyGitStore({ source: 'news', codeSha: sha, environment: 'production', token: 'local-only', fetcher: reader(queued) });
+  const rebound = await store.load();
+  assert.equal(rebound.state.data.codeSha, sha);
+  assert.deepEqual(rebound.state.data.queue, queued.data.queue);
+  assert.equal(rebound.state.data.pending, 1);
+  const uncertain = sealDailyState({ ...queued.data, halted: true });
+  const blocked = createDailyGitStore({ source: 'news', codeSha: sha, environment: 'production', token: 'local-only', fetcher: reader(uncertain) });
+  await assert.rejects(blocked.load(), /DAILY_STATE_INVALID/);
+});
+
 test('News rejects unknown origins, mixed environments, wrong D1 identity and missing approvals', () => {
   assert.throws(() => newsEnvironment({ NEWS_DISCOVERY_ORIGIN: 'https://evil.example' }), /NEWS_TARGET_NOT_APPROVED/);
   assert.throws(() => newsTarget({ ...productionConfig, NEWS_DISCOVERY_ORIGIN: 'https://canary.docentetuc.com.ar' }), /NEWS_TARGET_NOT_APPROVED/);
@@ -130,11 +148,29 @@ test('production run verifies identity, opens/closes its own lease and processes
   assert.equal(result.processed, 5);
   assert.equal(result.pending, 1);
   assert.equal(result.completed, false);
-  assert.equal(result.status, 'PARTIAL');
+  assert.equal(result.status, 'OK');
   assert.equal(store.current().data.pending, 1);
   assert.equal(store.current().data.halted, false);
   assert.equal(store.current().data.inFlight, null);
   assert.equal(Object.keys(store.current().data.confirmed).length, 5);
+});
+
+test('production reserves at most two runs and ten candidate attempts before further requests', async () => {
+  const store = memoryStore('production'), r = receiver();
+  const many = async input => {
+    if (String(input).includes('red.infd.edu.ar')) {
+      const items = Array.from({ length: 12 }, (_, index) => `<item><title>New ${index}</title><link>https://red.infd.edu.ar/quota-${index}</link><pubDate>Sun, 08 Nov 2026 10:00:0${index} GMT</pubDate></item>`).join('');
+      return new Response(`<rss><channel>${items}</channel></rss>`, { headers: { 'Content-Type': 'application/rss+xml' } });
+    }
+    return sourceFetch(input);
+  };
+  await runDailyNews(productionConfig, sha, { store, sourceFetch: many, receiverFetch: r.fetch, now });
+  await runDailyNews(productionConfig, sha, { store, sourceFetch: many, receiverFetch: r.fetch, now });
+  const before = r.sends();
+  await assert.rejects(runDailyNews(productionConfig, sha, { store, sourceFetch, receiverFetch: r.fetch, now }), /NEWS_DAILY_RUN_LIMIT/);
+  assert.equal(r.sends(), before);
+  assert.equal(store.current().data.newsBudget.runs, 2);
+  assert.equal(store.current().data.newsBudget.candidates, 10);
 });
 
 test('receiver errors close the lease, preserve uncertainty and accept only coherent auto-publish ACKs', async () => {

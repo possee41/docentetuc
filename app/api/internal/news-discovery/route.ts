@@ -1,6 +1,7 @@
 import { getD1 } from "@/db";
 import { importNewsCandidates, NEWS_SOURCES, type DiscoveredArticle } from "@/lib/news-discovery";
 import type { CommunityDatabase } from "@/lib/community";
+import { reserveNewsCandidateQuota } from "@/lib/news-quota";
 import { env } from "cloudflare:workers";
 import { isPrivateOrLoopbackHost, normalizeNewsSourceUrl } from "@/lib/news-editorial";
 
@@ -13,7 +14,7 @@ export const dynamic = "force-dynamic";
 // Requires NEWS_DISCOVERY_SECRET in env and Bearer token in Authorization header.
 
 const MAX_CANDIDATES = 5;
-const MAX_ARTICLES_PER_REQUEST = 20;
+const MAX_ARTICLES_PER_REQUEST = 5;
 
 type ArticleInput = {
   feedKey?: unknown;
@@ -22,6 +23,7 @@ type ArticleInput = {
   publishedAt?: unknown;
   updatedAt?: unknown;
   fingerprint?: unknown;
+  summary?: unknown;
 };
 
 function validateArticle(input: ArticleInput): DiscoveredArticle | null {
@@ -36,6 +38,7 @@ function validateArticle(input: ArticleInput): DiscoveredArticle | null {
   if (typeof input.publishedAt !== "string" || Number.isNaN(Date.parse(input.publishedAt))) return null;
   if (typeof input.updatedAt !== "string" || Number.isNaN(Date.parse(input.updatedAt))) return null;
   if (typeof input.fingerprint !== "string" || !/^[0-9a-f]{64}$/.test(input.fingerprint)) return null;
+  if (input.summary != null && (typeof input.summary !== "string" || input.summary.length > 600)) return null;
   return {
     feed,
     title: input.title.trim(),
@@ -43,6 +46,7 @@ function validateArticle(input: ArticleInput): DiscoveredArticle | null {
     publishedAt: new Date(input.publishedAt).toISOString(),
     updatedAt: new Date(input.updatedAt).toISOString(),
     fingerprint: input.fingerprint,
+    ...(typeof input.summary === "string" && input.summary.trim() ? { summary: input.summary.trim() } : {}),
   };
 }
 
@@ -117,6 +121,18 @@ export async function POST(request: Request) {
 
   const rawMax = Number(body.maxCandidates);
   const maxCandidates = Math.min(MAX_CANDIDATES, Math.max(1, Number.isFinite(rawMax) ? rawMax : MAX_CANDIDATES));
+  const reserved = articles.length;
+  if (reserved > 0) {
+    try {
+      const reservation = await reserveNewsCandidateQuota(database, reserved);
+      if (!reservation) return Response.json({ error: "Límite diario de candidatas alcanzado.", code: "NEWS_DAILY_QUOTA" },
+        { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "3600" } });
+    } catch (error) {
+      console.error("[news-discovery] daily quota reservation failed", error);
+      return Response.json({ error: "No pudimos reservar la cuota diaria de Noticias." },
+        { status: 503, headers: { "Cache-Control": "no-store" } });
+    }
+  }
 
   try {
     const result = await importNewsCandidates(database, articles, new Date(), maxCandidates);

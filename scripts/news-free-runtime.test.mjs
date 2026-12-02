@@ -22,7 +22,7 @@ const article = {
 // without SQLite. It counts executed statements and rows so both gateways can be
 // compared on the same scenario.
 function makeDb({ lease = null, auto = 0 } = {}) {
-  const state = { lease: lease && { ...lease }, queries: 0, rowsRead: 0, rowsWritten: 0,
+  const state = { lease: lease && { ...lease }, newsQuota: null, queries: 0, rowsRead: 0, rowsWritten: 0,
     identity: { database_name: dbName, database_id: dbId, auto_publish_enabled: auto } };
   const skeleton = (sql) => {
     let args = [];
@@ -38,6 +38,14 @@ function makeDb({ lease = null, auto = 0 } = {}) {
         if (flat.includes('FROM import_gate_lease WHERE id=1')) {
           if (!state.lease) return null;
           state.rowsRead++; return { ...state.lease };
+        }
+        if (flat.includes('INSERT INTO news_sync_status')) {
+          const [stamp, , day, amount] = args;
+          const previous = state.newsQuota?.day === day ? state.newsQuota.attempts : 0;
+          if (previous + amount > 10) return null;
+          state.newsQuota = { day, attempts: previous + amount, stamp };
+          state.rowsWritten++;
+          return { daily_candidate_attempts: previous + amount };
         }
         return null;
       },
@@ -133,6 +141,9 @@ async function flow(gateway) {
   assert.equal(imported.body.autoPublish, false);
   assert.equal(imported.body.notifications, false);
   assert.equal(imported.body.totalReceived, 1);
+  await step('status ok', '/api/internal/news-discovery', { method: 'POST',
+    body: { mode: 'status', observedAt: new Date().toISOString(), status: 'success', sources: [], pendingCandidates: 0 },
+    headers: { ...bearer(), 'X-Import-Gate-Owner': 'run-1' } }, 200, null);
   await step('close wrong owner', '/api/internal/import-gate', gate({ source: 'news', action: 'close', owner: 'run-2' }), 409, 'GATE_BUSY');
   await step('close ok', '/api/internal/import-gate', gate({ source: 'news', action: 'close', owner: 'run-1' }), 200, null);
   await step('import after close', '/api/internal/news-discovery', { method: 'POST', body: importBody, headers: { ...bearer(), 'X-Import-Gate-Owner': 'run-1' } }, 503, 'IMPORT_DISABLED');
@@ -147,6 +158,18 @@ test('News-only gate is functionally equivalent to the original shared gate', as
     original.steps.map(({ name, status, error }) => ({ name, status, error })));
   assert.deepEqual(newsOnly.counters, original.counters);
   assert(newsOnly.counters.queries > 0 && newsOnly.counters.rowsWritten > 0);
+});
+
+test('News Worker stops at ten reserved candidate attempts and rejects quota failures before importing', async () => {
+  const { database, state } = makeDb();
+  const environment = env(database);
+  await call(slim, '/api/internal/import-gate', gate({ source: 'news', action: 'open', ttlSeconds: 600, owner: 'quota-1' }), environment);
+  const init = { method: 'POST', body: importBody, headers: { ...bearer(), 'X-Import-Gate-Owner': 'quota-1' } };
+  for (let index = 0; index < 10; index++) assert.equal((await call(slim, '/api/internal/news-discovery', init, environment)).status, 200);
+  const denied = await call(slim, '/api/internal/news-discovery', init, environment);
+  assert.equal(denied.status, 429);
+  assert.equal(denied.error, 'NEWS_DAILY_QUOTA');
+  assert.equal(state.newsQuota.attempts, 10);
 });
 
 test('News-only gate keeps the original fail-closed conditions', async () => {
@@ -213,6 +236,7 @@ test('News-only gate forwards the automation switch and publishes an eligible ar
   const stamp = new Date().toISOString();
   const fresh = { feedKey: feed.key, url: `https://${feed.host}/free-runtime-auto-${Date.now()}`,
     title: 'Materiales educativos para escuelas tucumanas', fingerprint: 'c'.repeat(64),
+    summary: 'La fuente describe materiales pedagógicos distribuidos para apoyar las clases de las escuelas de Tucumán.',
     publishedAt: stamp, updatedAt: stamp };
   const imported = await call(slim, '/api/internal/news-discovery', { method: 'POST',
     headers: { ...bearer(), 'X-Import-Gate-Owner': 'auto-1' },

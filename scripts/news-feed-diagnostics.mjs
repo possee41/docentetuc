@@ -1,4 +1,5 @@
-const sources = { ministry: 'Ministerio', atep: 'ATEP', infod: 'INFoD', ctera: 'CTERA', comtucuman: 'Comunicación Tucumán' };
+const sources = { infod: 'INFoD', ctera: 'CTERA', comtucuman: 'Comunicación Tucumán',
+  govtucuman: 'Comunicación Tucumán · Gobernación', economia: 'Comunicación Tucumán · Economía y Producción' };
 export function classifyNewsFeedError(error) {
   const chain=[]; for(let e=error; e && chain.length<4; e=e.cause) chain.push(e);
   const text=chain.map(e=>`${e.name ?? ''} ${e.code ?? ''} ${e.message ?? ''}`).join(' ');

@@ -63,9 +63,19 @@ export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch
   const owner = `${config.GITHUB_RUN_ID}-${config.GITHUB_RUN_ATTEMPT}`;
   const gate = { ...config, SYNC_SOURCE: 'news', NEWS_IMPORT_SECRET: target.secret, IMPORT_GATE_RUN_ID: owner, IMPORT_GATE_TTL_SECONDS: '600' };
   // Refuse to open a concession for a suspended or uncertain ledger.
-  const previous = await store.load();
+  let previous = await store.load();
   validateDailyState(previous.state, 'news', codeSha);
   if (previous.state.data.halted || previous.state.data.inFlight) throw Error('DAILY_HALTED_REVIEW_REQUIRED');
+  const day = now.toISOString().slice(0, 10);
+  const priorBudget = previous.state.data.newsBudget?.day === day
+    ? previous.state.data.newsBudget : { day, runs: 0, candidates: 0 };
+  if (environment === NEWS_PRODUCTION_ENVIRONMENT && priorBudget.runs >= 2) throw Error('NEWS_DAILY_RUN_LIMIT');
+  // Reserve before gateway identity checks and before any source request. Failed
+  // invocations count too, so retries cannot bypass the daily cap.
+  previous = await store.save(previous, sealDailyState({ ...previous.state.data,
+    generation: previous.state.data.generation + 1,
+    lastAttemptAt: now.toISOString(),
+    newsBudget: { ...priorBudget, runs: priorBudget.runs + (environment === NEWS_PRODUCTION_ENVIRONMENT ? 1 : 0) } }));
   await verifyGatewayIdentity(resolveGatewayConfig(gate, codeSha), receiverFetch);
   const operation = async () => newsCollectionResult(await runDailyBatch({ source: "news", codeSha, store: newsFeedStateStore(store, () => snapshot), now, limit: 5,
     owner,

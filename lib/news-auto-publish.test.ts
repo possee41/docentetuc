@@ -8,7 +8,7 @@ const official = {
   url: "https://www.comunicaciontucuman.gob.ar/noticia/educacion/244473/escuelas-tucumanas",
   summary: "El Ministerio distribuyó materiales para las clases de Educación Física en las escuelas de la provincia.",
   publishedAt: "2026-11-25T12:00:00.000Z", updatedAt: "2026-11-25T12:00:00.000Z",
-  sourceName: "Comunicación Tucumán", sourceType: "official" as const,
+  sourceName: "Comunicación Tucumán", sourceKey: "comtucuman", sourceType: "official" as const,
   host: "www.comunicaciontucuman.gob.ar", pathPrefix: "/noticia/educacion/",
 };
 
@@ -19,16 +19,17 @@ test("publica automáticamente una fuente oficial completa y conserva el extract
   assert.equal(decision.summary, official.summary);
 });
 
-test("usa una atribución factual cuando no hay extracto suficiente", () => {
+test("mantiene como candidata una nota sin extracto suficiente", () => {
   const decision = newsAutoPublishDecision({ ...official, summary: "" }, now);
-  assert.equal(decision.publish, true);
+  assert.equal(decision.publish, false);
+  assert.equal(decision.reason, "SUMMARY_UNAVAILABLE");
   assert.equal(decision.summary, attributionSummary(official.sourceName));
   assert.ok(decision.summary.length >= 40);
 });
 
 test("una fuente gremial requiere pertinencia educativa explícita", () => {
   const union = { ...official, sourceName: "CTERA", sourceType: "union" as const, host: "ctera.org.ar",
-    url: "https://ctera.org.ar/seminario-docente/", pathPrefix: undefined,
+    url: "https://ctera.org.ar/seminario-docente/", pathPrefix: undefined, sourceKey: "ctera",
     title: "CTERA presente en el Seminario Internacional de Formación Docente" };
   assert.equal(newsAutoPublishDecision(union, now).publish, true);
   const unrelated = { ...union, title: "CTERA destaca la condena por el lesbicidio de Barracas", summary: "" };
