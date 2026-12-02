@@ -52,7 +52,7 @@ Consulta acotada de la API pública vigente: 13 noticias publicadas; 0 imágenes
 ## Validación
 
 - Pruebas de Noticias: 32/32 pruebas de Admin, descubrimiento y API pública; 30/30 pruebas de scripts de recolección y sincronización.
-- Suite general: repetir después del commit para que la guardia de release evalúe el árbol limpio.
+- Suite general: 616/616 pruebas pasaron, incluida la guardia de release con el manifiesto de migraciones alineado.
 - Lint focalizado de los archivos modificados: correcto. `pnpm build`: correcto. `pnpm lint` global conserva 6 errores preexistentes en `app/docente-app.tsx`, `lib/comunicado-documents.test.ts` y `lib/comunicado-documents.ts`.
-- Capturas de vista previa local con datos de prueba rotulados: [escritorio claro](evidence/news-desktop-light.jpg), [escritorio oscuro](evidence/news-desktop-dark.jpg), [móvil claro](evidence/news-mobile-light.jpg), [móvil oscuro](evidence/news-mobile-dark.jpg). En 390 px el documento no presenta desborde horizontal (`scrollWidth=390`). Se actualizarán después de quitar el buscador de Noticias.
+- Vista previa local revisada en escritorio y móvil, con tema claro y oscuro. A 390 px, `scrollWidth=390`; el contenido de las tarjetas se identificó como prueba sintética y no como síntesis editorial verificada.
 - Despliegue productivo: no realizado. Antes de activarlo, aplicar la migración 0036 y, con autorización, actualizar el SHA aprobado y habilitar `NEWS_PRODUCTION_ENABLED`.
