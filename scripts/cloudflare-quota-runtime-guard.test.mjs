@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createQuotaGuardedFetch } from "./cloudflare-quota-runtime-guard.mjs";
+import { assertBoundDirectD1Query, createQuotaGuardedFetch } from "./cloudflare-quota-runtime-guard.mjs";
 
 const env = overrides => ({ D1_RUNTIME_MAX_ROWS_READ: "10000", D1_RUNTIME_MAX_ROWS_WRITTEN: "1000",
   WORKER_RUNTIME_MAX_REQUESTS: "50", D1_RUNTIME_MAX_ROWS_PER_REQUEST: "5000",
@@ -34,4 +34,22 @@ test("News queda acotado a cinco candidatos y cuenta cada llamada interna", asyn
   await guard.fetch(news, { method: "POST", body: JSON.stringify({ articles: [{}], maxCandidates: 1 }) });
   assert.deepEqual(guard.metrics(), { workerRequests: 1, rowsRead: 1000, rowsWritten: 100 });
   await assert.rejects(guard.fetch(news, { method: "POST", body: JSON.stringify({ articles: Array(2).fill({}), maxCandidates: 2 }) }), /D1_GUARD_NEWS_BATCH_INVALID/);
+});
+
+test("aplica el mismo techo a las respuestas de Cloudflare D1 REST", async () => {
+  const guard = createQuotaGuardedFetch(async () => Response.json({ success: true,
+    result: [{ success: true, results: [], meta: { rows_read: 12, rows_written: 1, changes: 1 } }] }), env());
+  const d1 = "https://api.cloudflare.com/client/v4/accounts/6bbc3dae7e111660f0c835677ceffb69/d1/database/baaf5886-0123-4948-96da-aa7106424549/query";
+  await guard.fetch(d1, { method: "POST", body: JSON.stringify({ sql: "SELECT id FROM publications WHERE id = ? LIMIT 1", params: ["doc:1"] }) });
+  assert.deepEqual(guard.metrics(), { workerRequests: 0, rowsRead: 12, rowsWritten: 1 });
+});
+
+test("rechaza consultas REST sin selector acotado antes de llamar a Cloudflare", async () => {
+  let calls = 0;
+  const guard = createQuotaGuardedFetch(async () => { calls++; return Response.json({}); }, env());
+  const d1 = "https://api.cloudflare.com/client/v4/accounts/6bbc3dae7e111660f0c835677ceffb69/d1/database/baaf5886-0123-4948-96da-aa7106424549/query";
+  await assert.rejects(guard.fetch(d1, { method: "POST", body: JSON.stringify({ sql: "SELECT * FROM publications", params: [] }) }), /D1_GUARD_QUERY_UNBOUNDED/);
+  assert.equal(calls, 0);
+  assert.doesNotThrow(() => assertBoundDirectD1Query("SELECT id FROM publications WHERE id>? ORDER BY id LIMIT 100"));
+  assert.throws(() => assertBoundDirectD1Query("SELECT id FROM training_reminders WHERE notified=0 ORDER BY remind_at LIMIT 25"), /D1_GUARD_QUERY_UNBOUNDED/);
 });
