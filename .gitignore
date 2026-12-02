@@ -52,6 +52,7 @@ next-env.d.ts
 /*.apk
 /*.tar.gz
 *.tsbuildinfo
+/turso-test-report.json
 /.android-toolchain/
 /android/.gradle/
 /android/local.properties
