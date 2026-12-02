@@ -21,6 +21,10 @@ test("analytics cuenta todas las bases y conserva el timestamp de la última ven
   assert.equal(totals.latestTimestamp, now - 5 * 60_000);
   assert.deepEqual([...totals.databases].sort(), ["db-a", "db-b"]);
   assert.equal(totals.groups, 2);
+  assert.deepEqual(totals.byDatabase["db-a"], {
+    rowsRead: 1000, rowsWritten: 12, latestTimestamp: now - 15 * 60_000, groups: 1,
+    observedThrough: new Date(now - 15 * 60_000).toISOString(),
+  });
   assert.match(d1AccountUsageQuery(), /d1AnalyticsAdaptiveGroups/);
   assert.match(d1AccountUsageQuery(), /datetimeFifteenMinutes/);
   assert.doesNotMatch(d1AccountUsageQuery(), /databaseId:\$database/);
@@ -76,6 +80,7 @@ test("lectura de API usa límite de inicio del día UTC, autentica sin filtrar t
   assert.equal(request.body.variables.since, "2026-12-02T00:00:00.000Z");
   assert.equal(request.body.variables.until, new Date(now).toISOString());
   assert.equal(result.rowsRead, 10);
+  assert.equal(result.byDatabase["db-a"].rowsWritten, 2);
   assert.doesNotMatch(d1AccountUsageQuery(), /orderBy:\[datetime_ASC\]/,
     "D1 GraphQL analytics can't order by its unaggregated fifteen-minute dimension");
   await assert.rejects(readD1AccountUsage({ token: "", account: "acct", now, fetcher: async () => { throw Error("must not fetch"); } }), /CLOUDFLARE_API_TOKEN_REQUIRED/);
