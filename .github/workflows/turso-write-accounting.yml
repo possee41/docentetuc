@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: turso-public-test
+  group: turso-write-accounting-probe
   cancel-in-progress: false
 
 jobs:
