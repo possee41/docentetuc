@@ -1,0 +1,35 @@
+name: Turso isolated test initialization
+
+on:
+  push:
+    branches: [feat/turso-secondary-db]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turso-public-test
+  cancel-in-progress: false
+
+jobs:
+  initialize:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && contains(github.event.head_commit.message, '[turso-test-init]')
+    runs-on: ubuntu-latest
+    environment: turso-test
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.19.0
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Initialize the isolated database with the synthetic fixture
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_INIT_AUTH_TOKEN: ${{ secrets.TURSO_INIT_AUTH_TOKEN }}
+        run: node scripts/initialize-turso-public-catalog.mjs --input fixtures/turso-public-catalog.synthetic.json --apply

@@ -89,6 +89,6 @@ export async function initializeCatalog({ inputPath, databaseUrl, authToken }) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   if (!args.includes("--apply")) throw new Error("PASS --apply TO INITIALIZE THE EMPTY TURSO DATABASE");
   const result = await initializeCatalog({ inputPath: arg("--input"), databaseUrl: process.env.TURSO_DATABASE_URL,
-    authToken: process.env.TURSO_SYNC_AUTH_TOKEN });
+    authToken: process.env.TURSO_INIT_AUTH_TOKEN });
   console.log(JSON.stringify({ ok: true, ...result }));
 }
