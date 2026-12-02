@@ -3,6 +3,7 @@ import { writeFile } from "node:fs/promises";
 const token = process.env.TURSO_PLATFORM_READ_TOKEN;
 const organization = process.env.TURSO_ORGANIZATION_SLUG || "possee41";
 const database = process.env.TURSO_DATABASE_NAME || "";
+const tokenName = process.env.TURSO_PLATFORM_TOKEN_NAME || "docentetuc-analytics-org";
 const maxPercent = Number(process.env.TURSO_USAGE_MAX_PERCENT || 75);
 if (!token) throw new Error("TURSO_PLATFORM_READ_TOKEN_REQUIRED");
 if (!/^[a-zA-Z0-9_-]+$/.test(organization)) throw new Error("TURSO_ORGANIZATION_SLUG_INVALID");
@@ -28,8 +29,8 @@ async function get(url) {
 const tokenValidation = await get("https://api.turso.tech/v1/auth/validate");
 const tokenListRequest = await get(`https://api.turso.tech/v1/organizations/${organization}/api-tokens`);
 const configuredToken = Array.isArray(tokenListRequest.payload?.tokens)
-  ? tokenListRequest.payload.tokens.find(item => item?.name === "docentetuc-analytics-org") : null;
-const tokenMetadata = { status: tokenListRequest.status, targetTokenPresent: Boolean(configuredToken),
+  ? tokenListRequest.payload.tokens.find(item => item?.name === tokenName) : null;
+const tokenMetadata = { status: tokenListRequest.status, expectedName: tokenName, targetTokenPresent: Boolean(configuredToken),
   organization: configuredToken?.organization,
   groupRestricted: Boolean(configuredToken?.group), scopes: Array.isArray(configuredToken?.scopes) ? configuredToken.scopes : undefined };
 const organizationUsageRequest = await get(`https://api.turso.tech/v1/organizations/${organization}/usage`);
