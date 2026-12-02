@@ -41,7 +41,7 @@ Para Noticias, D1 sigue siendo autoridad de edición/flujo de aprobación, mient
 - DDL Turso 0001–0004 y lector público sintético se ejecutan localmente en `workers/turso-public-target-schema.test.mjs` y `lib/turso-public-catalog.test.ts`.
 - SIME/capacitaciones/News/Comunicados fueron integrados con sus pruebas existentes; la validación total y build se reportan junto al SHA final al terminar.
 
-**Resultado de esta validación local:** 654 pruebas funcionales de `lib/*.test.ts` aprobaron al excluir únicamente la guarda `production-release-guard.test.ts`; las 66 pruebas focalizadas de importadores, transferencia, cuotas y attestations también aprobaron. `pnpm exec tsc --noEmit`, `pnpm lint` (0 errores; 8 advertencias preexistentes) y `pnpm build` terminaron con código 0. `pnpm test` completo conserva el bloqueo esperado de la guarda: un candidato no autorizado con migraciones nuevas no puede ser declarado listo para release. No se alteró esa guarda.
+**Resultado de esta validación local:** 654 pruebas funcionales de `lib/*.test.ts` aprobaron al excluir únicamente la guarda `production-release-guard.test.ts`; las 66 pruebas focalizadas de importadores, transferencia, cuotas y attestations también aprobaron. `pnpm exec tsc --noEmit`, `pnpm lint` (0 errores; 8 advertencias) y `pnpm build` terminaron con código 0. `pnpm test` completo conserva el bloqueo esperado de la guarda: un candidato no autorizado con migraciones nuevas no puede ser declarado listo para release. No se alteró esa guarda.
 
 ## Procedimiento de primera migración
 
