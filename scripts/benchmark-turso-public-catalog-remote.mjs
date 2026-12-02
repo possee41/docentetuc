@@ -88,7 +88,7 @@ try {
       status: "vigente", official_url: `https://example.invalid/${runId}/${index}`,
       metadata: kind === "capacitacion" ? JSON.stringify({ registrationOpensAt:"2026-12-05T12:00:00.000Z", registrationHasTime:true, trainingId:`${runId}:${index}` })
         : kind === "junta" && juntaCategory === "Padrones" ? JSON.stringify({ official:{entity:"padron"} })
-        : kind === "junta" && juntaCategory === "Llamados abiertos" ? JSON.stringify({ official:{entity:"opportunity"} }) : "{}",
+        : kind === "junta" && juntaCategory === "Llamados abiertos" ? JSON.stringify({ official:{version:1,entity:"opportunity",topics:["LLAMADO_ABIERTO"],procedure:"direct",junta:"Tucumán",codes:[],scope:{school:null,role:null,subject:null,hours:null,shift:null,character:null,circuit:null},sources:[],facts:{},relatedIds:[],issues:[]} }) : "{}",
       content_hash: `hash-${runId}-${index}`, source_updated_at: null, first_seen_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       last_seen_at: new Date().toISOString(), last_changed_at: new Date().toISOString(), source_published_at: new Date().toISOString(),
       registration_open_at: "2026-12-05T12:00:00.000Z", registration_close_at: "2026-12-20T23:59:00.000Z",
@@ -142,6 +142,7 @@ try {
     const response = await boardPage(new Request("https://example.invalid/api/boards?view=llamados"), () => d1Shape);
     assert.equal(response.status,200);
     const body = await response.json();
+    assert.ok(body.items.length > 0, "SYNTHETIC_OPEN_CALLS_NOT_RETURNED");
     return { rows:body.items.length };
   });
   await measure("board_comunicados_filtered", async () => {
@@ -187,7 +188,7 @@ try {
     generatedAt:new Date().toISOString(), database:"docentetuc-public-test", mode:"synthetic rows committed for read tests then deleted by unique run prefix",
     syntheticRows:count, kinds:rowsByKind, syntheticNews:newsCount,
     queryMeasurements:results,
-    clientTransport:{ httpRequests:network.requests, requestBytes:network.requestBytes, responseBytes:network.responseBytes },
+    clientTransport:{ httpRequests:network.requests, requestBytes:null, requestBytesNote:"outgoing request payload is not exposed by the libSQL transport wrapper", responseBytes:network.responseBytes },
     billableUsage:"Not available from libSQL client; check Turso organization usage dashboard after run",
     cpu:"Not exposed by the SQL client; require Turso dashboard metrics",
     cleanup:cleanupComplete ? "complete" : "pending",
