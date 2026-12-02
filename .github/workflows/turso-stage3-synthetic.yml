@@ -1,6 +1,8 @@
 name: Turso stage 3 synthetic validation
 
 on:
+  push:
+    branches: [feat/turso-secondary-db]
   workflow_dispatch:
     inputs:
       budget_preflight_confirmed:
@@ -18,7 +20,7 @@ concurrency:
 
 jobs:
   validate:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && inputs.budget_preflight_confirmed
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'workflow_dispatch' && inputs.budget_preflight_confirmed) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-stage3]')))
     runs-on: ubuntu-latest
     environment: TURSO_INIT_AUTH_TOKEN
     timeout-minutes: 20
