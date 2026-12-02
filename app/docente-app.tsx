@@ -59,6 +59,7 @@ import { AppSidebar, AppSidebarEdge, AppSidebarTrigger, navigation, useAppSideba
 import type { AppView as View } from "@/components/app-sidebar";
 import { deviceRequestHeaders } from "@/lib/device-user";
 import { filterForNavigation, sectionUrl, shouldRevalidateAccount, viewFromSection } from "@/lib/app-navigation";
+import { isSimeRegistrationAction, simeVacancyActionUrl, SIME_VACANCY_INSCRIPTION_URL } from "@/lib/sime-vacancy-links";
 import { boardItems } from "@/lib/board-view";
 import { useFdciCatalogPilot, FdciCatalogPilotBanner, isFdciCatalogOnly } from "@/components/fdci-catalog-pilot";
 import { sourceHealth } from "@/lib/source-health";
@@ -108,7 +109,6 @@ function useTucumanDay() {
 }
 const publicationLabel = (item: Publication) => hasOfficialTopic(item, "CLASIFICACION_PENDIENTE") ? "PROCEDIMIENTO PENDIENTE DE VERIFICAR" : officialMetadata(item)?.entity === "event" ? "ACTO DE DESIGNACIÓN" : hasOfficialTopic(item, "LLAMADO_ABIERTO") ? "LLAMADO ABIERTO" : hasOfficialTopic(item, "INSCRIPCION_SIME") ? "INSCRIPCIÓN SIME" : item.kind === "capacitacion" ? "CAPACITACIÓN" : item.category.toUpperCase();
 const isSimeVacancyAction = (item: Publication) => item.kind === "vacante" || officialMetadata(item)?.entity === "event" || hasOfficialTopic(item, "ACTO_DESIGNACION");
-const simeInscriptionUrl = "https://sime.educaciontuc.gov.ar:8089/Vacantes/Inscripcion#no-back-button";
 const simeActionLabel = (item: Publication, unverified = false) => {
   const lifecycle = publicationLifecycleForUI(item);
   const finalizada = item.status === "finalizada" || lifecycle === "CLOSED" || lifecycle === "EXPIRED" || lifecycle === "REMOVED_FROM_SOURCE";
@@ -1031,7 +1031,7 @@ function Filters({ filter, setFilter: onFilterChange, junta, setJunta, character
   const setSource = (value: string) => { onSourceChange(value); if (kind === "capacitaciones") setFilter("todas"); };
   const activeFilterCount = kind === "capacitaciones" ? Number(source !== "todas") + Number(filter !== "todas") + Number(character !== "todos") + Number(date !== "") + Number(compatibility !== "todas") + Number(circuit !== "todos") : Number(junta !== "todas") + Number(character !== "todos") + Number(query.trim() !== "");
   const clearTrainingFilters = () => { setSource("todas"); setCharacter("todos"); setDate(""); setCompatibility("todas"); setCircuit("todos"); setFilter("todas"); };
-  const clearDesignationFilters = () => { setJunta("todas"); setCharacter("todos"); setQuery(""); setFilter("para-mi"); };
+  const clearDesignationFilters = () => { setJunta("todas"); setCharacter("todos"); setQuery(""); setFilter("todas"); };
   const tabs = kind === "capacitaciones" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["proximamente", "Próximas"], ["abiertas", "Abiertas"]] as const : kind === "junta" ? [["para-mi", "Para mí"], ["todas", "Todo"], ["llamados", "Llamados abiertos"], ["padrones", "Padrones"], ["comunicados", "Comunicados"], ["nuevas", "Novedades"]] as const : kind === "vacantes" ? [["todas", "Todas"], ["para-mi", "⭐ Para mí"], ["finalizadas", "Finalizadas"]] as const : [["para-mi", "Para mí"], ["todas", "Todas"]] as const;
   return <section className="mb-6 rounded-2xl border border-[#c8e1f1] bg-white p-3 shadow-sm">
     {kind === "capacitaciones" && <><p className="mb-1 text-xs font-black uppercase tracking-wide text-[#52708c]">Plataformas</p><div className="flex flex-wrap gap-2 pb-1">{[["platform:fdci", "FDCI"], ["platform:infod", "INFoD"], ["platform:cenet", "CeNET"], ["todas", "Ver todas"]].map(([id, label]) => <FilterChip key={id} onClick={() => setSource(id)} selected={source === id} className="min-h-10 px-4 text-sm font-bold">{label}</FilterChip>)}</div>{source !== "todas" && <p className="mt-1 text-xs font-semibold text-[#315d7a]">{source === "platform:fdci" ? "FDCI" : source === "platform:infod" ? "INFoD / AulaS-TIC" : "CeNET / INET"} <button onClick={() => setSource("todas")} className="ml-1 underline">× Quitar filtro</button></p>}</>}
@@ -1083,8 +1083,12 @@ function PublicationList({ items, sync, loading, savedMap, reminderMap, matchRes
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[#e7eee9] pt-3">
         {training && !isFdciCatalogOnly(item) && sourceCurrent && canScheduleTrainingReminder(metadata, item.status, item.normalized_status) && <button onClick={() => onRemind(item)} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#fff4d6] px-3 text-sm font-bold text-[#7b5500]"><Bell className="size-4" />{reminded ? "Aviso activo" : "Recordarme"}</button>}
         {training && !isFdciCatalogOnly(item) && <button onClick={() => onSave(item, !saved)} className={`flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold ${saved ? "bg-[#fff3dd] text-[#8b5b00]" : "bg-[#edf6fc] text-[#0878be]"}`}><Star className={`size-4 ${saved ? "fill-current" : ""}`} />{saved ? "Guardada" : "Guardar"}</button>}
-        {item.kind === "vacante" && <a href={hasOfficialTopic(item, "INSCRIPCION_SIME") ? simeInscriptionUrl : item.official_url} target="_blank" rel="noreferrer" onClick={() => { if (hasOfficialTopic(item, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", item.id); }} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#17362d] px-3 text-sm font-black text-white">{simeActionLabel(item, unverified)} <ExternalLink className="size-4" /></a>}
-<button onClick={() => onOpen(item)} className="flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold text-[#1f5f4e] hover:bg-[#edf4ef]">Ver <ChevronRight className="size-4" /></button>
+        {item.kind === "vacante" && (() => {
+          const actionLabel = simeActionLabel(item, unverified);
+          const actionUrl = simeVacancyActionUrl(actionLabel, item.official_url);
+          return <a href={actionUrl} target="_blank" rel="noreferrer" onClick={() => { if (actionUrl === SIME_VACANCY_INSCRIPTION_URL && hasOfficialTopic(item, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", item.id); }} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#17362d] px-3 text-sm font-black text-white">{actionLabel} <ExternalLink className="size-4" /></a>;
+        })()}
+        <button onClick={() => onOpen(item)} className="flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold text-[#1f5f4e] hover:bg-[#edf4ef]">Ver <ChevronRight className="size-4" /></button>
         {training && !isFdciCatalogOnly(item) && trainingState === "ABIERTA" && metadata?.commissionId && <a href={item.official_url} target="_blank" rel="noreferrer" className="flex min-h-10 items-center gap-2 rounded-xl bg-[#0878be] px-4 text-sm font-black text-white">{unverified ? "Verificar en fuente" : "INSCRIBIRME"} <ExternalLink className="size-4" /></a>}
       </div>
     </Card>;
@@ -1440,6 +1444,8 @@ function PublicationSheet({ publication, sync, saved, tracking, match, onClose, 
   const info = publication?.kind === "informacion" ? usefulMetadata(publication.metadata) : null;
   const lifecycle = publication ? publicationLifecycleForUI(publication) : "UNKNOWN";
   const unverified = Boolean(publication && publication.kind !== "informacion" && sourceHealth(healthForPublication(publication, sync)) !== "current" && (lifecycle === "ACTIVE" || lifecycle === "UPCOMING" || trainingState === "ABIERTA" || trainingState === "ABRE_HOY" || trainingState === "PROXIMAMENTE"));
+  const simeLabel = publication?.kind === "vacante" ? simeActionLabel(publication, unverified) : "";
+  const simeActionUrl = publication?.kind === "vacante" ? simeVacancyActionUrl(simeLabel, publication.official_url) : "";
   const documentMetadata = publication?.kind === "junta" ? (() => { try { return JSON.parse(publication.metadata) as { contentAvailable?: boolean; format?: string; itemCount?: number }; } catch { return {}; } })() : null;
   const facts: [string, string | number | undefined | null][] = publication ? publication.kind === "informacion" ? [
     ["Tipo", info?.recordType === "procedure" ? "Trámite" : info?.recordType === "system" ? "Sistema" : "Organismo"], ["Dirección", info?.address], ["Horario", info?.openingHours], ["Organismo", info?.parentOrganization]
@@ -1475,10 +1481,12 @@ function PublicationSheet({ publication, sync, saved, tracking, match, onClose, 
           <SheetDescription className="text-left">Fuente oficial: {publication?.source || ""}</SheetDescription>
         </SheetHeader>
         {publication && <div className="space-y-5 p-5 pb-24 md:p-6 md:pb-24">
-          {publication && isSimeVacancyAction(publication) && <Button type="button" onClick={() => { if (hasOfficialTopic(publication, "INSCRIPCION_SIME")) { localStorage.setItem("docentetuc-pending-designation", publication.id); window.open(simeInscriptionUrl, "_blank", "noopener,noreferrer"); } else onExternal(publication); }} className="h-11 w-full rounded-xl bg-[#17362d] text-white"><ExternalLink className="size-4" />{simeActionLabel(publication, unverified)}</Button>}
-{publication && isSimeVacancyAction(publication) && hasOfficialTopic(publication, "INSCRIPCION_SIME") && <a href={publication.official_url} target="_blank" rel="noreferrer" className="flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#17362d] bg-white text-center font-bold text-[#17362d]">Ver detalle oficial <ExternalLink className="size-4" /></a>}
-{publication && isSimeVacancyAction(publication) && <p className="text-xs text-[#5f756d]">La inscripción se realiza exclusivamente en el sistema oficial SIME. Ingresá a SIME con tu CUIL y clave y seleccioná Vacantes y Designaciones para completar la inscripción.</p>}
-{!isFdciCatalogOnly(publication) && <Button onClick={() => onAskAI(publication)} className="h-11 w-full rounded-xl bg-[#0878be] text-white"><Sparkles className="size-4" />Preguntar a IA sobre esta información</Button>}
+          {publication?.kind === "vacante" ? <div className="grid gap-2 sm:grid-cols-2">
+            <a href={simeActionUrl} target="_blank" rel="noreferrer" onClick={() => { if (simeActionUrl === SIME_VACANCY_INSCRIPTION_URL && hasOfficialTopic(publication, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", publication.id); }} className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#17362d] px-4 text-center font-bold text-white"><ExternalLink className="size-4" />{simeLabel}</a>
+            {isSimeRegistrationAction(simeLabel) && <a href={publication.official_url} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-[#17362d] bg-white px-4 text-center font-bold text-[#17362d]">Ver detalle oficial <ExternalLink className="size-4" /></a>}
+          </div> : publication && isSimeVacancyAction(publication) && <Button type="button" onClick={() => onExternal(publication)} className="h-11 w-full rounded-xl bg-[#17362d] text-white"><ExternalLink className="size-4" />{simeActionLabel(publication, unverified)}</Button>}
+          {publication && isSimeVacancyAction(publication) && <p className="text-xs text-[#5f756d]">La inscripción se realiza exclusivamente en el sistema oficial SIME. Ingresá a SIME con tu CUIL y clave y seleccioná Vacantes y Designaciones para completar la inscripción.</p>}
+          {!isFdciCatalogOnly(publication) && <Button onClick={() => onAskAI(publication)} className="h-11 w-full rounded-xl bg-[#0878be] text-white"><Sparkles className="size-4" />Preguntar a IA sobre esta información</Button>}
           <div className="grid grid-cols-2 gap-3">{facts.filter(([, value]) => value !== undefined && value !== null && value !== "").map(([label, value]) => <div key={label} className="rounded-2xl border border-[#dce8e1] bg-white p-4"><p className="text-xs font-bold uppercase tracking-wide text-[#80938c]">{label}</p><p className="mt-1 font-semibold">{value}</p></div>)}</div>
           <OfficialPublicationDetails item={publication} />
           <div className="rounded-2xl border border-[#dce8e1] bg-white p-5">

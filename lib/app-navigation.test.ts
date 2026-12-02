@@ -7,11 +7,14 @@ test("Capacitaciones conserva el filtro elegido sin cambiar otras secciones", ()
   for (const selected of ["todas", "para-mi", "abiertas", "proximamente"]) {
     assert.equal(filterForNavigation("capacitaciones", selected), selected);
   }
-  assert.equal(filterForNavigation("vacantes", "todas"), "para-mi");
+  assert.equal(filterForNavigation("vacantes", "para-mi"), "todas");
+  assert.equal(filterForNavigation("vacantes", "finalizadas"), "todas");
   assert.equal(filterForNavigation("llamados", "para-mi"), "todas");
   const source = readFileSync(new URL("../app/docente-app.tsx", import.meta.url), "utf8");
   assert.match(source, /trainingFilterRef\.current = filter/u);
   assert.match(source, /setFilter\(filterForNavigation\(target, trainingFilterRef\.current\)\)/u);
+  assert.match(source, /const clearDesignationFilters = \(\) => \{[^}]*setFilter\("todas"\)/u);
+  assert.match(source, /kind === "vacantes" \? \[\["todas", "Todas"\], \["para-mi", "⭐ Para mí"\], \["finalizadas", "Finalizadas"\]\]/u);
 });
 
 test("cada sección tiene una URL directa que se puede reconstruir tras F5", () => {
