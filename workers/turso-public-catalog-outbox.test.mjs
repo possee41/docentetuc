@@ -17,7 +17,7 @@ function setup(events, { failAck = false } = {}) {
     async batch(statements) { calls.client.push(...statements); },
     close() { calls.closed = true; },
   };
-  const DB = { prepare(sql) {
+  const DB = { prepare() {
     return { async all() { return { results: events, meta: { rows_read: events.length } }; },
       bind(id) { return { async run() { if (failAck) throw new Error("synthetic D1 ack failure"); calls.deletedThrough = id; return { meta: { rows_written: events.length } }; } }; } };
   } };
@@ -34,6 +34,7 @@ test("outbox aplica upsert idempotente antes de confirmar los IDs estables en D1
     now: () => 1_000, randomUUID: () => "owner" });
   assert.equal(result.status, "ok");
   assert.equal(result.events, 1);
+  assert.equal(result.byType.publication.upserts, 1);
   assert.ok(fixture.calls.client.some(item => item.sql?.startsWith("INSERT INTO publications")));
   assert.equal(fixture.calls.deletedThrough, 1);
   assert.equal(fixture.calls.closed, true);
@@ -63,4 +64,36 @@ test("datos privados en el evento detienen la réplica antes de escribir Turso",
     now: () => 1_000, randomUUID: () => "owner" }), /TURSO_OUTBOX_SENSITIVE_FIELD/);
   assert.equal(fixture.calls.client.some(item => item.sql?.startsWith("INSERT INTO publications")), false);
   assert.equal(fixture.calls.deletedThrough, null);
+});
+
+test("el consumidor aplica Noticias y estado de fuentes mediante su esquema público", async () => {
+  const news = { id: "news:1", origin_publication_id: null, status: "published", editorial_title: "Historia pública",
+    editorial_summary: "Resumen", editorial_body: null, topic: "educación", relevance: "informativa", featured: 0,
+    valid_from: null, valid_until: null, published_at: "2026-12-02", replaced_by_news_id: null, hero_image_url: null,
+    hero_image_alt: null, hero_image_credit: null, hero_image_source_url: null, hero_image_rights_note: null,
+    hero_image_rights_url: null, created_at: "2026-12-02", updated_at: "2026-12-02" };
+  const health = { source: "SIME", synced_at: "2026-12-02", last_attempt_at: "2026-12-02",
+    last_successful_sync_at: "2026-12-02", sync_status: "OK" };
+  const fixture = setup([
+    { id: 10, entity_type: "news_item", entity_id: news.id, operation: "upsert", payload_json: JSON.stringify(news) },
+    { id: 11, entity_type: "sync_state", entity_id: health.source, operation: "upsert", payload_json: JSON.stringify(health) },
+  ]);
+  const result = await syncPublicCatalogOutbox(env(fixture.DB), { checkResourceBudget: budget, createClient: () => fixture.client,
+    now: () => 1_000, randomUUID: () => "owner" });
+  assert.equal(result.status, "ok");
+  assert.equal(result.byType.news_item.upserts, 1);
+  assert.equal(result.byType.sync_state.upserts, 1);
+  assert.ok(fixture.calls.client.some(item => item.sql?.startsWith("INSERT INTO news_items")));
+  assert.ok(fixture.calls.client.some(item => item.sql?.startsWith("INSERT INTO sync_state")));
+  assert.equal(fixture.calls.deletedThrough, 11);
+});
+
+test("el consumidor publica el checkpoint reducido de FDCI sin cursor ni errores internos", async () => {
+  const checkpoint = { id: 1, revision: 5, cycle: 2, last_cycle_status: "OK", last_completed_at: "2026-12-02T12:00:00Z" };
+  const fixture = setup([{ id: 12, entity_type: "fdci_checkpoint", entity_id: "1", operation: "upsert", payload_json: JSON.stringify(checkpoint) }]);
+  const result = await syncPublicCatalogOutbox(env(fixture.DB), { checkResourceBudget: budget, createClient: () => fixture.client,
+    now: () => 1_000, randomUUID: () => "owner" });
+  assert.equal(result.status, "ok");
+  assert.ok(fixture.calls.client.some(item => item.sql?.startsWith("INSERT INTO fdci_import_checkpoint_public")));
+  assert.doesNotMatch(JSON.stringify(fixture.calls.client), /after_key|upper_key|last_error_code|failures/i);
 });

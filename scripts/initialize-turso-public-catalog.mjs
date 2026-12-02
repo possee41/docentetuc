@@ -69,6 +69,8 @@ export async function initializeCatalog({ inputPath, databaseUrl, authToken }) {
     for (const sql of migration.split(";").map((part) => part.trim()).filter(Boolean)) await client.execute(sql);
     const fullCatalog = await readFile(new URL("../turso/migrations/0002_full_public_catalog.sql", import.meta.url), "utf8");
     for (const sql of fullCatalog.split(";").map((part) => part.trim()).filter(Boolean)) await client.execute(sql);
+    const sourceHealth = await readFile(new URL("../turso/migrations/0003_public_catalog_source_health.sql", import.meta.url), "utf8");
+    for (const sql of sourceHealth.split(";").map((part) => part.trim()).filter(Boolean)) await client.execute(sql);
     const publicationSql = `INSERT INTO publications (${PUBLIC_COLUMNS.join(",")}) VALUES (${PUBLIC_COLUMNS.map(() => "?").join(",")})`;
     for (let start = 0; start < payload.publications.length; start += 25) {
       const statements = payload.publications.slice(start, start + 25).map((row) => ({

@@ -57,7 +57,9 @@ test("el loader existente limpia el aviso solo tras JSON válido y lo conserva s
   const loader = source.split("const load = useCallback")[1]?.split("const syncSources = useCallback")[0];
   assert.ok(loader);
   assert.match(loader, /const result = await response\.json\(\) as PrivateAppData;[\s\S]*setData\(combineAppData\(publicData\.current, result\)\);\s*refreshLoadError\(\);/u);
-  assert.match(loader, /catch \{[\s\S]*privateLoadProblem\.current = "No pudimos cargar los datos privados en este momento\./u);
+  assert.match(loader, /response\.status === 503[\s\S]*privateLoadFailure\(privateData\.current\)[\s\S]*Tu sesión y tus datos siguen conservados/u);
+  assert.match(loader, /catch \{[\s\S]*privateLoadFailure\(privateData\.current\)[\s\S]*Tu sesión y los datos ya cargados se conservaron/u);
+  assert.doesNotMatch(loader, /catch \{[^}]*privateData\.current = null/u);
   const revalidation = source.split("const previous = previousAccountView.current;")[1]?.split("document.querySelector(\".app-background\")")[0];
   assert.ok(revalidation);
   assert.match(revalidation, /shouldRevalidateAccount\([^)]+\)/u);

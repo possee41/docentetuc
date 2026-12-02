@@ -43,6 +43,7 @@ import { canRecommendCurrentPublication, publicationLifecycle } from "@/lib/publ
 import { designationEmptyState, hasDesignationProfilePreferences } from "@/lib/designation-state";
 import { AppHeader, BottomNavigation, Card, CompatibilityBadge, EmptyState, FilterChip, StatusBadge } from "@/components/docentetuc-ui";
 import { privateAccessState } from "@/lib/private-access-state";
+import { privateLoadFailure } from "@/lib/private-load-failure";
 import type { InstallationSecurity, PrivateAccessStatus } from "@/lib/private-access-state";
 import { Agenda, ManualEventDialog } from "@/components/teacher-agenda";
 import { HomeNewsCarousel } from "@/components/home-banner-context";
@@ -330,6 +331,15 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
       const response = await fetch("/api/app", { cache: "no-store", headers: apiHeaders(), signal: AbortSignal.timeout(15000) });
       if (requestId !== privateLoadSequence.current) return;
       if (response.status === 401) { privateData.current = null; privateLoadProblem.current = import.meta.env.DEV ? "No se pudo verificar esta instalación en la D1 local. Si pertenece a otra base de prueba, podés iniciar una nueva desde Cuentas y accesos; sus datos no se borran." : "No se pudo verificar esta instalación o su cuenta. Sus datos privados se conservaron; iniciá sesión con la cuenta vinculada o contactá a soporte."; setPrivateAccess("unauthorized"); setData(publicData.current); refreshLoadError(); return; }
+      if (response.status === 503) {
+        const retained = privateLoadFailure(privateData.current);
+        privateData.current = retained.data;
+        privateLoadProblem.current = "El servicio de datos privados no responde temporalmente. Tu sesión y tus datos siguen conservados; reintentá en unos minutos.";
+        setPrivateAccess(retained.access);
+        setData(combineAppData(publicData.current, retained.data));
+        refreshLoadError();
+        return;
+      }
       if (!response.ok) throw new Error("No se pudo cargar la información");
       const result = await response.json() as PrivateAppData;
       if (requestId !== privateLoadSequence.current) return;
@@ -339,7 +349,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
       setPrivateAccess("ready");
       setData(combineAppData(publicData.current, result));
       refreshLoadError();
-    } catch { if (requestId === privateLoadSequence.current) { privateData.current = null; privateLoadProblem.current = "No pudimos cargar los datos privados en este momento. La información pública sigue disponible; intentá nuevamente."; setPrivateAccess("error"); setData(publicData.current); refreshLoadError(); } }
+    } catch { if (requestId === privateLoadSequence.current) { const retained = privateLoadFailure(privateData.current); privateData.current = retained.data; privateLoadProblem.current = "No pudimos cargar los datos privados en este momento. Tu sesión y los datos ya cargados se conservaron; intentá nuevamente."; setPrivateAccess(retained.access); setData(combineAppData(publicData.current, retained.data)); refreshLoadError(); } }
     finally { if (requestId === privateLoadSequence.current) setLoading(false); }
   }, [refreshLoadError]);
 

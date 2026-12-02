@@ -8,8 +8,14 @@ const columns = `id TEXT PRIMARY KEY,source TEXT,external_id TEXT,kind TEXT,cate
 test("D1 outbox triggers publish stable public IDs and tombstones in the source transaction", () => {
   const db = new DatabaseSync(":memory:");
   try {
-    db.exec(`CREATE TABLE publications(${columns});`);
-    db.exec(readFileSync(new URL("../migrations/0036_turso_public_catalog_outbox.sql", import.meta.url), "utf8"));
+    db.exec(`CREATE TABLE publications(${columns});
+      CREATE TABLE news_items(id TEXT PRIMARY KEY,origin_publication_id TEXT,status TEXT,editorial_title TEXT,editorial_summary TEXT,editorial_body TEXT,topic TEXT,relevance TEXT,featured INTEGER,valid_from TEXT,valid_until TEXT,published_at TEXT,replaced_by_news_id TEXT,hero_image_url TEXT,hero_image_alt TEXT,hero_image_credit TEXT,hero_image_source_url TEXT,hero_image_rights_note TEXT,hero_image_rights_url TEXT,created_at TEXT,updated_at TEXT,created_by_user_id TEXT,approved_by_user_id TEXT);
+      CREATE TABLE news_sources(id TEXT PRIMARY KEY,news_item_id TEXT,publication_id TEXT,source_name TEXT,source_title TEXT,url TEXT,normalized_url TEXT,source_type TEXT,is_primary INTEGER,position INTEGER,source_published_at TEXT,created_at TEXT);
+      CREATE TABLE juntas_document_revisions(revision_id INTEGER PRIMARY KEY,publication_id TEXT,content_hash TEXT,recorded_at TEXT,snapshot_json TEXT);
+      CREATE TABLE juntas_import_checkpoint(root_id TEXT PRIMARY KEY,category TEXT,state_json TEXT,status TEXT,last_attempt_at TEXT,last_success_at TEXT,error_code TEXT,lease_owner TEXT,lease_until TEXT);
+      CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY,revision INTEGER,cycle INTEGER,after_key TEXT,upper_key TEXT,failures INTEGER,last_error_code TEXT,last_cycle_status TEXT,last_completed_at TEXT);
+      CREATE TABLE sync_state(source TEXT PRIMARY KEY,synced_at TEXT,last_attempt_at TEXT,last_successful_sync_at TEXT,sync_status TEXT,error_code TEXT,error_message TEXT);`);
+    db.exec(readFileSync(new URL("../migrations/0037_turso_public_catalog_outbox.sql", import.meta.url), "utf8"));
     const insert = db.prepare(`INSERT INTO publications(id,source,kind,category,title,content_hash,metadata,removed_at)
       VALUES(?,?,?,?,?,?,?,NULL)`);
     insert.run("sime:1", "SIME", "vacante", "SIME", "Vacante sintética", "a", "{}");
@@ -27,6 +33,29 @@ test("D1 outbox triggers publish stable public IDs and tombstones in the source 
 
     insert.run("private:1", "private", "private", "private", "Private synthetic", "a", "{}");
     insert.run("official:1", "SIME", "vacante", "SIME", "Official canonical", "a", JSON.stringify({ official: { canonicalId: "x" } }));
-    assert.equal(db.prepare("SELECT COUNT(*) count FROM turso_public_catalog_outbox").get().count, 3);
+    db.prepare(`INSERT INTO news_items(id,status,editorial_title,editorial_summary,published_at,created_at,updated_at,created_by_user_id)
+      VALUES('news:1','candidate','Private candidate','Hidden',NULL,'now','now','user-secret')`).run();
+    db.prepare("UPDATE news_items SET status='published',published_at='2026-12-02',editorial_title='Public story' WHERE id='news:1'").run();
+    db.prepare(`INSERT INTO news_sources(id,news_item_id,source_name,source_title,url,normalized_url,source_type,is_primary,position,created_at)
+      VALUES('source:1','news:1','Ministerio','Public source','https://example.gov/noticia','https://example.gov/noticia','official',1,0,'now')`).run();
+    db.prepare("DELETE FROM news_items WHERE id='news:1'").run();
+    db.prepare("INSERT INTO juntas_import_checkpoint(root_id,category,state_json,status,last_attempt_at,last_success_at,lease_owner) VALUES('pad-primaria','Padrones','{\"private_cursor\":\"secret\"}','PARTIAL','now',NULL,'lease-secret')").run();
+    db.prepare("UPDATE juntas_import_checkpoint SET lease_owner='new-lease' WHERE root_id='pad-primaria'").run();
+    db.prepare("UPDATE juntas_import_checkpoint SET status='OK',last_success_at='now' WHERE root_id='pad-primaria'").run();
+    db.prepare("INSERT INTO sync_state(source,synced_at,sync_status,error_message) VALUES('SIME','','PARTIAL','private error')").run();
+    db.prepare("INSERT INTO fdci_import_checkpoint(id,revision,cycle,after_key,upper_key,failures) VALUES(1,0,1,'private-cursor','private-upper',0)").run();
+    db.prepare("UPDATE fdci_import_checkpoint SET revision=2,last_cycle_status='OK',last_completed_at='now',last_error_code='PRIVATE' WHERE id=1").run();
+    db.prepare("DELETE FROM juntas_import_checkpoint WHERE root_id='pad-primaria'").run();
+    db.prepare("DELETE FROM sync_state WHERE source='SIME'").run();
+    const allEvents = db.prepare("SELECT entity_type,entity_id,operation,payload_json FROM turso_public_catalog_outbox ORDER BY id").all();
+    assert.deepEqual(allEvents.map(row => [row.entity_type,row.entity_id,row.operation]), [
+      ["publication","sime:1","upsert"],["publication","sime:1","upsert"],["publication","sime:1","delete"],
+      ["news_item","news:1","upsert"],["news_source","source:1","upsert"],
+      ["news_source","source:1","delete"],["news_item","news:1","delete"],
+      ["junta_checkpoint","pad-primaria","upsert"],["junta_checkpoint","pad-primaria","upsert"],["sync_state","SIME","upsert"],
+      ["fdci_checkpoint","1","upsert"],["junta_checkpoint","pad-primaria","delete"],["sync_state","SIME","delete"],
+    ]);
+    assert.doesNotMatch(allEvents.find(row => row.entity_type==="junta_checkpoint").payload_json, /private_cursor|lease-secret|error_code/i);
+    assert.doesNotMatch(allEvents.find(row => row.entity_type==="sync_state").payload_json, /private error|error_message/i);
   } finally { db.close(); }
 });
