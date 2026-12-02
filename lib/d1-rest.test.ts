@@ -32,13 +32,22 @@ function isolatedRest() {
     const header = new Headers(init?.headers).get("authorization");
     assert.match(header || "", /^Bearer local_test_token_/);
     if (failed) return Response.json({ success: false, result: [] }, { status: 503 });
-    const { sql, params } = JSON.parse(String(init?.body)) as { sql: string; params: string[] };
-    assert.ok(params.every((value) => typeof value === "string"));
-    const statement = sqlite.prepare(sql);
-    const isRead = /^\s*SELECT\b/i.test(sql);
-    const result = isRead ? { results: statement.all(...params), meta: { rows_read: 1, rows_written: 0 } } :
-      (() => { const changes = statement.run(...params).changes; return { results: [], meta: { rows_read: 0, rows_written: Number(changes), changes: Number(changes) } }; })();
-    return Response.json({ success: true, result: [{ ...result, success: true }] });
+    const payload = JSON.parse(String(init?.body)) as { sql?: string; params?: string[]; batch?: { sql: string; params: string[] }[] };
+    const execute = ({ sql, params }: { sql: string; params: string[] }) => {
+      assert.ok(params.every((value) => typeof value === "string"));
+      const statement = sqlite.prepare(sql);
+      const isRead = /^\s*SELECT\b/i.test(sql);
+      const result = isRead ? { results: statement.all(...params), meta: { rows_read: 1, rows_written: 0 } } :
+        (() => { const changes = statement.run(...params).changes; return { results: [], meta: { rows_read: 0, rows_written: Number(changes), changes: Number(changes) } }; })();
+      return { ...result, success: true };
+    };
+    if (Array.isArray(payload.batch)) {
+      sqlite.exec("BEGIN");
+      try { const results = payload.batch.map(execute); sqlite.exec("COMMIT"); return Response.json({ success: true, result: results }); }
+      catch { sqlite.exec("ROLLBACK"); return Response.json({ success: false, result: [] }, { status: 503 }); }
+    }
+    if (!payload.sql || !Array.isArray(payload.params)) return Response.json({ success: false, result: [] }, { status: 400 });
+    return Response.json({ success: true, result: [execute({ sql: payload.sql, params: payload.params })] });
   };
   const db = createD1Rest({ accountId: "a".repeat(32), databaseId: "b".repeat(8) + "-bbbb-bbbb-bbbb-" + "b".repeat(12),
     token: "local_test_token_12345678901234567890", fetcher });
