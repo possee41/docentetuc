@@ -213,7 +213,7 @@ async function advanceDocument(db, source, state, budget, limit, receiver, metri
   if (hash === state.lastDocHash && !state.docProcessingHash) return { state, complete: true, progressed: true };
   if (state.docProcessingHash !== hash) { state.docIndex = 0; state.docProcessingHash = hash; }
   const root = rootReference(source, raw);
-  const prior = (await db.prepare("SELECT id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.noticeKey') END AS notice_key,CASE WHEN json_valid(metadata) AND json_extract(metadata,'$.official.bodyHash') IS NOT NULL THEN '' ELSE summary END AS summary,source_published_at FROM publications WHERE source='Padrones y Comunicados' AND id LIKE 'notice:' || ? || ':%' ORDER BY source_published_at DESC,id LIMIT 1000")
+  const prior = (await db.prepare("SELECT id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.noticeKey') END AS notice_key,CASE WHEN json_valid(metadata) AND json_extract(metadata,'$.official.bodyHash') IS NOT NULL THEN '' ELSE summary END AS summary,source_published_at FROM publications WHERE source='Padrones y Comunicados' AND id >= 'notice:' || ?1 || ':' AND id < 'notice:' || ?1 || ';' ORDER BY source_published_at DESC,id LIMIT 1000")
     .bind(source[0]).all()).results.map(row => ({ ...row, noticeKey: row.notice_key, sourcePublishedAt: row.source_published_at }));
   if (prior.length === 1000) throw new Error("JUNTAS_NOTICE_PRIOR_LIMIT");
   let notices;
