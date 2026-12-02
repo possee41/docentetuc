@@ -1,0 +1,106 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  D1_FREE_LIMITS, DEFAULT_D1_GUARD_POLICY, d1AccountUsageQuery, d1GuardPolicyFromEnv,
+  evaluateD1Budget, readD1AccountUsage, sumD1AnalyticsGroups,
+} from "./check-d1-free-budget.mjs";
+
+const now = Date.parse("2026-12-02T12:00:00.000Z");
+const freshGroup = (minutesAgo, rowsRead, rowsWritten, databaseId = "db-a") => ({
+  sum: { rowsRead, rowsWritten },
+  dimensions: { databaseId, datetimeFifteenMinutes: new Date(now - minutesAgo * 60_000).toISOString() },
+});
+
+test("analytics cuenta todas las bases y conserva el timestamp de la última ventana", () => {
+  const totals = sumD1AnalyticsGroups([
+    freshGroup(15, 1000, 12, "db-a"),
+    freshGroup(5, 2000, 8, "db-b"),
+  ]);
+  assert.equal(totals.rowsRead, 3000);
+  assert.equal(totals.rowsWritten, 20);
+  assert.equal(totals.latestTimestamp, now - 5 * 60_000);
+  assert.deepEqual([...totals.databases].sort(), ["db-a", "db-b"]);
+  assert.equal(totals.groups, 2);
+  assert.deepEqual(totals.byDatabase["db-a"], {
+    rowsRead: 1000, rowsWritten: 12, latestTimestamp: now - 15 * 60_000, groups: 1,
+    observedThrough: new Date(now - 15 * 60_000).toISOString(),
+  });
+  assert.match(d1AccountUsageQuery(), /d1AnalyticsAdaptiveGroups/);
+  assert.match(d1AccountUsageQuery(), /datetimeFifteenMinutes/);
+  assert.doesNotMatch(d1AccountUsageQuery(), /databaseId:\$database/);
+});
+
+test("la guarda incorpora corrida, retraso, reserva web y consumidores concurrentes", () => {
+  const result = evaluateD1Budget({ rowsRead: 100_000, rowsWritten: 2_000, observedThrough: now - 10 * 60_000, now });
+  assert.equal(result.ok, true);
+  assert.equal(result.projectedRead, 3_200_000);
+  assert.equal(result.readHeadroom, 1_800_000);
+  assert.equal(result.projectedWrite, 62_000);
+  assert.equal(result.writeHeadroom, 38_000);
+  assert.equal(result.policy.webReserveRowsRead, 1_500_000);
+  assert.equal(result.policy.concurrentReserveRowsRead, 1_000_000);
+});
+
+test("datos sin timestamp, vacíos, inválidos o demasiado numerosos fallan cerrados", () => {
+  assert.throws(() => sumD1AnalyticsGroups([]), /ANALYTICS_NO_DATA/);
+  assert.throws(() => sumD1AnalyticsGroups([{ sum: { rowsRead: 1, rowsWritten: 0 } }]), /ANALYTICS_INVALID/);
+  assert.throws(() => sumD1AnalyticsGroups([freshGroup(5, "NaN", 0)]), /ANALYTICS_INVALID/);
+  assert.throws(() => sumD1AnalyticsGroups([freshGroup(5, Number.MAX_SAFE_INTEGER, 0), freshGroup(4, 1, 0)]), /ANALYTICS_INVALID/);
+  assert.throws(() => sumD1AnalyticsGroups([freshGroup(5, 1, 0)], { limit: 1 }), /ANALYTICS_GROUP_LIMIT_REACHED/);
+  assert.equal(evaluateD1Budget({ rowsRead: 0, rowsWritten: 0, observedThrough: null, now }).ok, false);
+});
+
+test("métricas atrasadas o con reloj futuro bloquean la corrida", () => {
+  const stale = evaluateD1Budget({ rowsRead: 1, rowsWritten: 1, observedThrough: now - DEFAULT_D1_GUARD_POLICY.maxMetricAgeMs - 1, now });
+  const future = evaluateD1Budget({ rowsRead: 1, rowsWritten: 1, observedThrough: now + 1, now });
+  assert.equal(stale.reason, "ANALYTICS_STALE");
+  assert.equal(future.reason, "ANALYTICS_FUTURE_TIMESTAMP");
+});
+
+test("presupuesto insuficiente y valores malformados detienen el pase", () => {
+  const reads = evaluateD1Budget({ rowsRead: 2_000_000, rowsWritten: 0, observedThrough: now - 1, now });
+  const writes = evaluateD1Budget({ rowsRead: 0, rowsWritten: 50_000, observedThrough: now - 1, now });
+  assert.equal(reads.reason, "D1_SHARED_BUDGET_INSUFFICIENT");
+  assert.equal(writes.reason, "D1_SHARED_BUDGET_INSUFFICIENT");
+  assert.equal(evaluateD1Budget({ rowsRead: "bad", rowsWritten: 0, observedThrough: now, now }).reason, "ANALYTICS_INVALID");
+  assert.equal(D1_FREE_LIMITS.rowsRead, 5_000_000);
+  assert.equal(D1_FREE_LIMITS.rowsWritten, 100_000);
+});
+
+test("per-source D1 cap inputs are explicit and invalid values fail closed", () => {
+  assert.equal(d1GuardPolicyFromEnv({ D1_GUARD_RUN_ROWS_READ: "25000" }).runRowsRead, 25000);
+  const invalid = evaluateD1Budget({ rowsRead: 0, rowsWritten: 0, observedThrough: now - 1, now,
+    policy: d1GuardPolicyFromEnv({ D1_GUARD_RUN_ROWS_READ: "unbounded" }) });
+  assert.equal(invalid.reason, "ANALYTICS_INVALID");
+});
+
+test("lectura de API usa límite de inicio del día UTC, autentica sin filtrar token y valida respuesta", async () => {
+  let request;
+  const result = await readD1AccountUsage({ token: "never-print-this-token", account: "acct", now,
+    fetcher: async (url, init) => {
+      request = { url, init, body: JSON.parse(init.body) };
+      return Response.json({ data: { viewer: { accounts: [{ d1AnalyticsAdaptiveGroups: [freshGroup(5, 10, 2)] }] } } });
+    },
+  });
+  assert.equal(request.url, "https://api.cloudflare.com/client/v4/graphql");
+  assert.equal(request.init.headers.Authorization, "Bearer never-print-this-token");
+  assert.equal(request.body.variables.since, "2026-12-02T00:00:00.000Z");
+  assert.equal(request.body.variables.until, new Date(now).toISOString());
+  assert.equal(result.rowsRead, 10);
+  assert.equal(result.byDatabase["db-a"].rowsWritten, 2);
+  assert.doesNotMatch(d1AccountUsageQuery(), /orderBy:\[datetime_ASC\]/,
+    "D1 GraphQL analytics can't order by its unaggregated fifteen-minute dimension");
+  await assert.rejects(readD1AccountUsage({ token: "", account: "acct", now, fetcher: async () => { throw Error("must not fetch"); } }), /CLOUDFLARE_API_TOKEN_REQUIRED/);
+});
+
+test("errores HTTP, GraphQL, falta de grupos y grupos incompletos nunca equivalen a cero", async () => {
+  await assert.rejects(readD1AccountUsage({ token: "secret", account: "acct", now,
+    fetcher: async () => new Response("", { status: 403 }),
+  }), /ANALYTICS_AUTH_FAILED/);
+  await assert.rejects(readD1AccountUsage({ token: "secret", account: "acct", now,
+    fetcher: async () => Response.json({ errors: [{ message: "sensitive raw API details" }] }),
+  }), /ANALYTICS_FAILED/);
+  await assert.rejects(readD1AccountUsage({ token: "secret", account: "acct", now,
+    fetcher: async () => Response.json({ data: { viewer: { accounts: [{ d1AnalyticsAdaptiveGroups: [] }] } } }),
+  }), /ANALYTICS_NO_DATA/);
+});
