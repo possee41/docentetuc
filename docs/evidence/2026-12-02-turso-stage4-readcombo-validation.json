@@ -1,0 +1,84 @@
+{
+  "checkedAt": "2026-12-02T12:29:21.077Z",
+  "organization": "possee41",
+  "token": {
+    "name": "docentetuc-analytics-org-readcombo-20261202",
+    "organizationScoped": true,
+    "groupRestricted": false,
+    "scopes": ["org:read", "read"],
+    "credentialValueIncluded": false,
+    "preReplacementValidation": {
+      "authValidateHttp": 200,
+      "organizationTokenListHttp": 200,
+      "targetTokenFound": true,
+      "scopeListExact": true,
+      "organizationUsageHttp": 200,
+      "subscriptionHttp": 200
+    },
+    "secretReplacement": {
+      "environment": "TURSO_INIT_AUTH_TOKEN",
+      "secretName": "TURSO_PLATFORM_READ_TOKEN",
+      "performedUsingStdin": true,
+      "valuePrintedOrLogged": false
+    },
+    "githubActionValidation": {
+      "runId": "46880704947",
+      "sourceSha": "6ad768f28a48f43bbb4abbb47b28477313d2e95e",
+      "conclusion": "success",
+      "organizationUsageHttp": 200,
+      "subscriptionHttp": 200,
+      "tokenMetadataHttp": 200,
+      "organizationBudgetEnforced": true,
+      "maxPercent": 75
+    },
+    "previousTokensRevoked": [
+      { "name": "docentetuc-analytics-read", "scope": "possee41/default:read-only", "revoked": true },
+      { "name": "docentetuc-analytics-org", "scope": "possee41:org:read", "revoked": true }
+    ],
+    "remainingAnalyticsToken": "docentetuc-analytics-org-readcombo-20261202"
+  },
+  "billing": {
+    "apiPlan": "starter",
+    "freeTier": true,
+    "overages": false,
+    "timeline": "monthly",
+    "periodStart": "2026-12-02T05:00:00Z",
+    "periodEnd": "2027-01-01T05:00:00Z"
+  },
+  "tursoUsage": {
+    "rows_read": { "used": 326535, "limit": 500000000, "remaining": 499673465, "percent": 0.065 },
+    "rows_written": { "used": 181653, "limit": 10000000, "remaining": 9818347, "percent": 1.817 },
+    "storage_bytes": { "used": 90112, "limit": 5000000000, "remaining": 4999909888, "percent": 0.002 },
+    "bytes_synced": { "used": 0, "limit": 3000000000, "remaining": 3000000000, "percent": 0 },
+    "input_bytes_count": 19584457,
+    "output_bytes_count": 1451385
+  },
+  "cloudflare": {
+    "authorizedBranch": "fix/navigation-community-1.1",
+    "environment": "juntas-production",
+    "combinedRunId": "46847565722",
+    "combinedRunBranchBlockedBeforeCloudflareSteps": true,
+    "separateReadOnlyAnalyticsRunId": "46881556101",
+    "safeToStart": false,
+    "d1": {
+      "reason": "ANALYTICS_STALE",
+      "rowsRead": 8520065,
+      "rowsWritten": 78204,
+      "storageBytes": 54493184,
+      "metricAgeMs": 17961077,
+      "maxMetricAgeMs": 1800000,
+      "sqlOrD1RowsQueried": false
+    },
+    "workers": {
+      "requests": 1285,
+      "projectedRequests": 37285,
+      "dailyLimit": 100000,
+      "remainingProjectedHeadroom": 62715,
+      "budgetOk": true
+    },
+    "storageAnalytics": "OK"
+  },
+  "databaseWritesPerformed": false,
+  "productionDeploymentPerformed": false,
+  "cronEnabled": false
+}

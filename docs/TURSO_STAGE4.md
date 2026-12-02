@@ -71,7 +71,7 @@ Mantener un switch de lectura por catálogo. Si Turso está incompleto o no salu
 
 No se consultaron tablas ni se ejecutó SQL contra D1 productiva, no se exportó catálogo productivo, no se modificaron sincronizadores activos, no se habilitó PublicSnapshot, producción ni cron. La única lectura posterior fue de métricas de cuota de Cloudflare Analytics, no de filas.
 
-## Validación definitiva de credencial y cuotas (2 de diciembre de 2026)
+## Diagnóstico previo: token con solo `org:read` (2 de diciembre de 2026)
 
 El secreto del environment `TURSO_INIT_AUTH_TOKEN` se actualizó a las 08:53 UTC. La corrida protegida comprobó sin imprimirlo que la credencial es válida (`GET /auth/validate` 200) y que corresponde al token `docentetuc-analytics-org`, organización `possee41`, sin grupo y con el único scope `org:read` (`GET /organizations/possee41/api-tokens` 200). La suscripción respondió 200. Sin embargo, con **ese mismo secreto**, el endpoint de uso organizacional y el fallback de uso por base respondieron **403**. La corrida falló cerrada y no generó márgenes automatizados. Evidencia: [reporte sanitizado](./evidence/2026-12-02-turso-stage4-org-quota-validation.json), [preflight 46847339664](https://github.com/possee41/docentetuc/actions/runs/46847339664).
 
@@ -93,3 +93,19 @@ Para comprobar la protección Cloudflare por separado se usó el workflow **manu
 4. Ejecutar el dry-run funcional y la primera carga de **un catálogo** solo con autorización de migración; comparar conteos, IDs, hashes, tombstones, paginación y latencia, observar una ventana, y tener rollback por catálogo listo. No habilitar cron ni activar PublicSnapshot en esta etapa.
 
 En esta actualización, `TURSO_FREE_RESOURCE_LIMITS` reconoce tanto `free` como `starter`; la guarda no relajó scopes ni el umbral de 75%. `lib/turso-public-catalog.test.ts` pasó **13/13**, `pnpm exec tsc --noEmit` pasó y el Worker aislado empaquetó con `wrangler deploy --dry-run`. No se desplegó.
+
+## Resolución del permiso y estado final (2 de diciembre de 2026)
+
+El token candidato `docentetuc-analytics-org-readcombo-20261202` se emitió con la sesión autenticada de Ubuntu usando exactamente `--org possee41 --scope org:read --scope read`, sin `--group`. **Antes de reemplazar el secreto**, el propio candidato pasó `GET /auth/validate`, apareció en el listado organizacional con ambos scopes exactos, y respondió 200 a uso, suscripción y uso de base. Como el uso quedó por debajo del 75%, plan `starter`/Free y `overages=false`, reemplacé `TURSO_PLATFORM_READ_TOKEN` en `TURSO_INIT_AUTH_TOKEN` por stdin a `gh secret set`, sin poner el valor en argumentos, archivos o logs.
+
+El preflight posterior de GitHub Actions pasó: [run 46880704947](https://github.com/possee41/docentetuc/actions/runs/46880704947). Validó el token del secreto (200), el nombre/scope exacto sin grupo, el uso organizacional (200), la suscripción (200), el margen inferior al 75% y el ciclo de facturación vigente. Tras esa validación revocqué los tokens anteriores `docentetuc-analytics-read` (grupo `default`, solo `read`) y `docentetuc-analytics-org` (solo `org:read`). El listado del CLI dejó únicamente el token combinado. No hay consulta de soporte pendiente para Turso.
+
+### Preflight de Cloudflare sin abrir la allowlist
+
+Las allowlists de GitHub son disjuntas: `TURSO_INIT_AUTH_TOKEN` solo admite `feat/turso-secondary-db`; `juntas-production` admite `feat/1.2-sync-integration`, `fix/navigation-community-1.1` y las ramas `release/*` enumeradas, pero no la rama Turso. La ejecución combinada desde `feat/turso-secondary-db` se bloquea antes de acceder al environment Cloudflare. No cambié ninguna política ni copié secretos.
+
+Para validar Cloudflare usé el workflow manual de Analytics desde la rama autorizada `fix/navigation-community-1.1`. La lectura se realizó por Cloudflare Analytics GraphQL; no hubo SQL ni lectura de filas D1. El informe actual volvió a `safeToStart=false`: en la ventana diaria midió **8.520.065 filas leídas**, **78.204 escritas** y **54.493.184 bytes de almacenamiento D1**, pero el grupo más reciente de lecturas/escrituras tenía **17.961.077 ms** de antigüedad frente al máximo de 1.800.000 ms. Workers proyectó 37.285 solicitudes de 100.000 (62.715 de margen); storage estaba disponible. La evidencia está en [run 46881556101](https://github.com/possee41/docentetuc/actions/runs/46881556101).
+
+La forma segura de combinar hoy ambos controles es ejecutar Turso en `feat/turso-secondary-db` y Cloudflare en una rama que ya está autorizada para `juntas-production`, exigir éxito/frescura en ambos y detenerse ante cualquier fallo. No existe una rama autorizada para ambos environments. Una acción única requeriría cambiar la allowlist o transportar credenciales, así que no la forcé. El gate central de Cloudflare permanece fail-closed; la primera migración productiva sigue bloqueada hasta que Analytics entregue datos frescos y `safeToStart=true`.
+
+Evidencia completa del candidato, conteos, revocaciones y estado de Cloudflare: [`read-scope-combination`](./evidence/2026-12-02-turso-stage4-readcombo-validation.json).
