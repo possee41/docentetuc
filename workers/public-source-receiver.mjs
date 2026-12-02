@@ -1,4 +1,5 @@
 // Isolated receiver for public Junta, CeNET and INFoD records. No scraping or notifications.
+import { isTursoPublicOwner, publicCatalogPayloadIsSafe, withTursoPublicOwner } from "./turso-public-owner.mjs";
 const sources = {
   juntas: { name: "Padrones y Comunicados", prefix: /^(?:padrones|drive|notice):/, hosts: new Set(["docs.google.com", "drive.google.com", "padrones.educaciontuc.gov.ar"]), secret: "JUNTAS_IMPORT_SECRET", health: ["Padrones", "Comunicados", "Llamados abiertos"] },
   cenet: { name: "CeNET / INET", prefix: /^cenet:/, hosts: new Set(["cenet.inet.edu.ar"]), secret: "CENET_IMPORT_SECRET", health: ["CeNET / INET"] },
@@ -23,7 +24,7 @@ function valid(item, source) {
       item.source !== source.name || !["junta", "capacitacion"].includes(item.kind) ||
       (source.name === "Padrones y Comunicados") !== (item.kind === "junta") ||
       Object.entries(textFields).some(([name, max]) => !clean(item[name], max)) || !item.title ||
-      !/^[a-f0-9]{64}$/.test(item.contentHash) || !dateFields.every((name) => date(item[name])) ||
+      !/^[a-f0-9]{64}$/.test(item.contentHash) || !dateFields.every((name) => date(item[name])) || !publicCatalogPayloadIsSafe(item) ||
       !["ACTIVE", "UPCOMING", "CLOSED", "EXPIRED", "UNKNOWN"].includes(item.normalizedStatus)) return false;
   try {
     const url = new URL(item.officialUrl), metadata = JSON.parse(item.metadata);
@@ -50,18 +51,38 @@ const upsert = `INSERT INTO publications
     expires_at=excluded.expires_at,source_status=excluded.source_status,normalized_status=excluded.normalized_status,
     removed_at=NULL,last_seen_at=excluded.last_seen_at,last_changed_at=excluded.last_changed_at,updated_at=CURRENT_TIMESTAMP
   WHERE publications.source=excluded.source AND (publications.content_hash<>excluded.content_hash OR publications.removed_at IS NOT NULL)`;
-async function store(db, source, items) {
-  const old = await db.prepare(`SELECT id,source,content_hash,removed_at FROM publications WHERE id IN (${items.map(() => "?").join(",")})`).bind(...items.map((item) => item.id)).all();
+const revisionColumns = `id source external_id kind category title summary junta level area location shift character starts_at ends_at official_url metadata content_hash source_updated_at source_published_at status normalized_status`.split(" ");
+function revisionSnapshot(row) {
+  return JSON.stringify(Object.fromEntries(revisionColumns.map(column => [column, row[column] ?? null])));
+}
+export async function storePublicSourceBatch(db, source, items, { canonicalTurso = false } = {}) {
+  const selectColumns = canonicalTurso && source.name === "Padrones y Comunicados" ? revisionColumns.concat(["removed_at"]) : ["id","source","content_hash","removed_at"];
+  const old = await db.prepare(`SELECT ${selectColumns.join(",")} FROM publications WHERE id IN (${items.map(() => "?").join(",")})`).bind(...items.map((item) => item.id)).all();
   if (old.results.some((row) => row.source !== source.name)) return { conflict: true };
   const previous = new Map(old.results.map((row) => [row.id, row]));
   const changed = items.filter((item) => !previous.has(item.id) || previous.get(item.id).content_hash !== item.contentHash || previous.get(item.id).removed_at !== null);
   const now = new Date().toISOString();
-  const statements = changed.map((item) => db.prepare(upsert).bind(item.id,item.source,item.externalId,item.kind,item.category,item.title,item.summary,
-    item.level,item.area,item.junta,item.location,item.shift,item.character,item.startsAt,item.endsAt,item.status,item.officialUrl,
-    item.metadata,item.contentHash,item.sourceUpdatedAt,item.sourcePublishedAt,item.registrationOpenAt,item.registrationCloseAt,
-    item.expiresAt,item.status,item.normalizedStatus,now,now));
+  const statements = [], publicationStatementIndexes = [];
+  for (const item of changed) {
+    const prior = previous.get(item.id);
+    if (canonicalTurso && source.name === "Padrones y Comunicados") {
+      const insertRevision = (snapshot, hash) => db.prepare(`INSERT INTO juntas_document_revisions(publication_id,content_hash,recorded_at,snapshot_json)
+        VALUES(?,?,?,?) ON CONFLICT(publication_id,content_hash) DO NOTHING`).bind(item.id,hash,now,snapshot);
+      if (prior?.content_hash && prior.content_hash !== item.contentHash) statements.push(insertRevision(revisionSnapshot(prior),prior.content_hash));
+      const nextSnapshot = revisionSnapshot({ id:item.id,source:item.source,external_id:item.externalId,kind:item.kind,category:item.category,title:item.title,
+        summary:item.summary,junta:item.junta,level:item.level,area:item.area,location:item.location,shift:item.shift,character:item.character,
+        starts_at:item.startsAt,ends_at:item.endsAt,official_url:item.officialUrl,metadata:item.metadata,content_hash:item.contentHash,
+        source_updated_at:item.sourceUpdatedAt,source_published_at:item.sourcePublishedAt,status:item.status,normalized_status:item.normalizedStatus });
+      statements.push(insertRevision(nextSnapshot,item.contentHash));
+    }
+    publicationStatementIndexes.push(statements.length);
+    statements.push(db.prepare(upsert).bind(item.id,item.source,item.externalId,item.kind,item.category,item.title,item.summary,
+      item.level,item.area,item.junta,item.location,item.shift,item.character,item.startsAt,item.endsAt,item.status,item.officialUrl,
+      item.metadata,item.contentHash,item.sourceUpdatedAt,item.sourcePublishedAt,item.registrationOpenAt,item.registrationCloseAt,
+      item.expiresAt,item.status,item.normalizedStatus,now,now));
+  }
   const results = statements.length ? await db.batch(statements) : [];
-  const written = results.map((result) => Number(result.meta?.rows_written || 0) > 0);
+  const written = publicationStatementIndexes.map(index => Number(results[index]?.meta?.rows_written || 0) > 0);
   return { received: items.length, created: changed.filter((item, index) => written[index] && !previous.has(item.id)).length,
     updated: changed.filter((item, index) => written[index] && previous.has(item.id)).length,
     unchanged: items.length - written.filter(Boolean).length, queries: 1 + statements.length,
@@ -83,7 +104,7 @@ async function readBody(request) {
 export async function receiveAuthenticatedPublicSources(request, env) {
   const url = new URL(request.url), key = url.pathname.match(/^\/api\/internal\/public-source-import\/(juntas|cenet|infd)$/)?.[1], source = sources[key];
   if (!source) return reply({ error: "No encontrado." }, 404);
-  if (!env.DB || !env[source.secret]) return reply({ error: "No configurado." }, 503);
+  if ((!env.DB && !isTursoPublicOwner(env, source.health.length === 1 ? source.name : "Padrones y Comunicados")) || !env[source.secret]) return reply({ error: "No configurado." }, 503);
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return reply({ error: "Se requiere JSON." }, 415);
   try {
@@ -93,7 +114,8 @@ export async function receiveAuthenticatedPublicSources(request, env) {
       const items = payload.items;
       if (!Array.isArray(items) || items.length < 1 || items.length > 5 || !items.every((item) => valid(item, source)) ||
           new Set(items.map((item) => item.id)).size !== items.length) return reply({ error: "Lote inválido." }, 400);
-      const result = await store(env.DB, source, items);
+      const ownerName = source.health.length === 1 ? source.name : "Padrones y Comunicados";
+      const result = await withTursoPublicOwner(env, ownerName, (db, owner) => storePublicSourceBatch(db, source, items, { canonicalTurso: owner.owner === "turso" }));
       return result.conflict ? reply({ error: "Conflicto de fuente." }, 409) : reply({ ok: true, ...result });
     }
     if (payload.mode === "start" || payload.mode === "finish" || payload.mode === "error") {
@@ -103,12 +125,23 @@ export async function receiveAuthenticatedPublicSources(request, env) {
         return reply({ error: "Fuentes inválidas." }, 400);
       if (payload.mode === "finish" && (payload.complete !== true || !Number.isInteger(payload.count) || payload.count < 0)) return reply({ error: "Operación inválida." }, 400);
       if (payload.mode === "error" && !/^[A-Z_]{2,40}$/.test(payload.code)) return reply({ error: "Operación inválida." }, 400);
-      const statements = health.map((name) => payload.mode === "start"
-        ? env.DB.prepare("INSERT INTO sync_state(source,synced_at,item_count,last_attempt_at,sync_status) VALUES(?,'',0,?,'PARTIAL') ON CONFLICT(source) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,sync_status='PARTIAL'").bind(name,now)
-        : payload.mode === "finish"
-          ? env.DB.prepare("UPDATE sync_state SET synced_at=?,last_successful_sync_at=?,sync_status='OK',error=NULL,error_code=NULL,error_message=NULL,item_count=? WHERE source=?").bind(now,now,payload.count,name)
-          : env.DB.prepare("UPDATE sync_state SET sync_status=?,error_code=?,error_message=? WHERE source=?").bind(payload.code,payload.code,"Importación externa interrumpida",name));
-      await env.DB.batch(statements);
+      const ownerName = source.health.length === 1 ? source.name : "Padrones y Comunicados";
+      await withTursoPublicOwner(env, ownerName, db => {
+        const tursoOwner = isTursoPublicOwner(env, ownerName);
+        const statements = health.map((name) => payload.mode === "start"
+          ? db.prepare(tursoOwner
+            ? "INSERT INTO sync_state(source,synced_at,last_attempt_at,sync_status) VALUES(?,'',?,'PARTIAL') ON CONFLICT(source) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,sync_status='PARTIAL'"
+            : "INSERT INTO sync_state(source,synced_at,item_count,last_attempt_at,sync_status) VALUES(?,'',0,?,'PARTIAL') ON CONFLICT(source) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,sync_status='PARTIAL'").bind(name,now)
+          : payload.mode === "finish"
+            ? db.prepare(tursoOwner
+              ? "UPDATE sync_state SET synced_at=?,last_successful_sync_at=?,sync_status='OK' WHERE source=?"
+              : "UPDATE sync_state SET synced_at=?,last_successful_sync_at=?,sync_status='OK',error=NULL,error_code=NULL,error_message=NULL,item_count=? WHERE source=?")
+              .bind(...(tursoOwner ? [now,now,name] : [now,now,payload.count,name]))
+            : db.prepare(tursoOwner ? "UPDATE sync_state SET sync_status='ERROR' WHERE source=?"
+              : "UPDATE sync_state SET sync_status=?,error_code=?,error_message=? WHERE source=?")
+              .bind(...(tursoOwner ? [name] : [payload.code,payload.code,"Importación externa interrumpida",name])));
+        return db.batch(statements);
+      });
       return reply({ ok: true });
     }
     return reply({ error: "Operación inválida." }, 400);

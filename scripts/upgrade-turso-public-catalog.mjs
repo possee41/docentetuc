@@ -12,11 +12,11 @@ export async function upgradeCatalog({ databaseUrl, authToken }) {
   try {
     const baseline = await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('publications','sync_state')");
     if (baseline.rows.length !== 2) throw new Error("TURSO_PUBLIC_CATALOG_BASELINE_MISSING");
-    for (const filename of ["0002_full_public_catalog.sql", "0003_public_catalog_source_health.sql"]) {
+    for (const filename of ["0002_full_public_catalog.sql", "0003_public_catalog_source_health.sql", "0004_catalog_transfer_state.sql"]) {
       const migration = await readFile(new URL(`../turso/migrations/${filename}`, import.meta.url), "utf8");
       for (const sql of migration.split(";").map(part => part.trim()).filter(Boolean)) await client.execute(sql);
     }
-    const required = ["news_items","news_sources","juntas_document_revisions","juntas_import_checkpoint","fdci_import_checkpoint_public"];
+    const required = ["news_items","news_sources","juntas_document_revisions","juntas_import_checkpoint","fdci_import_checkpoint_public","turso_catalog_transfer_state"];
     const result = await client.execute({
       sql: `SELECT name FROM sqlite_master WHERE type='table' AND name IN (${required.map(() => "?").join(",")})`,
       args: required,
@@ -24,7 +24,7 @@ export async function upgradeCatalog({ databaseUrl, authToken }) {
     const actual = new Set(result.rows.map(row => String(row.name)));
     const missing = required.filter(name => !actual.has(name));
     if (missing.length) throw new Error(`TURSO_PUBLIC_CATALOG_UPGRADE_INCOMPLETE:${missing.join(",")}`);
-    return { migratedTables: required.length, migrations: ["0002_full_public_catalog.sql", "0003_public_catalog_source_health.sql"], additive: true };
+    return { migratedTables: required.length, migrations: ["0002_full_public_catalog.sql", "0003_public_catalog_source_health.sql", "0004_catalog_transfer_state.sql"], additive: true };
   } finally { client.close(); }
 }
 

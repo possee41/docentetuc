@@ -67,6 +67,7 @@ test("public catalog projection schema runs the production query against synthet
   db.exec(readFileSync(new URL("../turso/migrations/0001_public_catalog.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("../turso/migrations/0002_full_public_catalog.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("../turso/migrations/0003_public_catalog_source_health.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../turso/migrations/0004_catalog_transfer_state.sql", import.meta.url), "utf8"));
   db.exec(`INSERT INTO publications (id,source,external_id,kind,category,title,summary,official_url,content_hash,metadata)
     VALUES ('fixture:1','Fixture','1','informacion','Aviso','Dato público','','https://example.test','hash','{}')`);
   db.exec(`INSERT INTO sync_state (source,synced_at,last_attempt_at,last_successful_sync_at,sync_status)

@@ -1,4 +1,6 @@
 // Independent SIME receiver: no scraping, profile matching, notifications or absence reconciliation.
+import { isTursoPublicOwner, publicCatalogPayloadIsSafe, withTursoPublicOwner } from "./turso-public-owner.mjs";
+const SOURCE = "SIME";
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const clean = (value, max) => typeof value === "string" && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value);
 const date = (value) => value === null || (clean(value, 40) && Number.isFinite(Date.parse(value)));
@@ -31,7 +33,7 @@ function valid(item) {
       item.externalId !== item.id.slice(5) || item.kind !== "vacante" ||
       fieldLimits.some(([name, max]) => !clean(item[name], max)) ||
       !item.title || !/^[a-f0-9]{64}$/.test(item.contentHash) || !dates.every((name) => date(item[name])) ||
-      !["ACTIVE", "UPCOMING", "CLOSED", "EXPIRED", "UNKNOWN"].includes(item.normalizedStatus)) return false;
+      !["ACTIVE", "UPCOMING", "CLOSED", "EXPIRED", "UNKNOWN"].includes(item.normalizedStatus) || !publicCatalogPayloadIsSafe(item)) return false;
   try {
     const url = new URL(item.officialUrl), metadata = JSON.parse(item.metadata);
     return url.protocol === "https:" && url.hostname === "sime.educaciontuc.gov.ar" && !url.username && !url.password &&
@@ -55,7 +57,7 @@ const upsert = `INSERT INTO publications
     removed_at=NULL,last_seen_at=excluded.last_seen_at,last_changed_at=excluded.last_changed_at,updated_at=CURRENT_TIMESTAMP
   WHERE publications.source='SIME' AND (publications.content_hash<>excluded.content_hash OR publications.removed_at IS NOT NULL)`;
 
-async function store(db, items) {
+export async function storeSimeBatch(db, items) {
   const ids = items.map((item) => item.id);
   const old = await db.prepare(`SELECT id,source,content_hash,removed_at FROM publications WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
   if (old.results.some((row) => row.source !== "SIME")) return { conflict: true };
@@ -99,13 +101,13 @@ async function body(request) {
 const worker = { async fetch(request, env) {
   const url = new URL(request.url);
   if (url.pathname !== "/api/internal/sime-import") return reply({ error: "No encontrado." }, 404);
-  if (!env.DB || !env.SIME_IMPORT_SECRET) return reply({ error: "No configurado." }, 503);
+  if ((!env.DB && !isTursoPublicOwner(env, SOURCE)) || !env.SIME_IMPORT_SECRET) return reply({ error: "No configurado." }, 503);
   if (!await authorized(request.headers.get("authorization"), env.SIME_IMPORT_SECRET)) return reply({ error: "No autorizado." }, 401);
   try {
     if (request.method === "GET") {
       const cursor = url.searchParams.get("cursor") || "";
       if (cursor && !/^sime:\d+$/.test(cursor)) return reply({ error: "Cursor inválido." }, 400);
-      const rows = await env.DB.prepare("SELECT id,metadata FROM publications WHERE source='SIME' AND id>? ORDER BY id LIMIT 25").bind(cursor).all();
+      const rows = await withTursoPublicOwner(env, SOURCE, db => db.prepare("SELECT id,metadata FROM publications WHERE source='SIME' AND id>? ORDER BY id LIMIT 25").bind(cursor).all());
       return reply({ items: rows.results, nextCursor: rows.results.length === 25 ? rows.results.at(-1).id : null });
     }
     if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
@@ -115,19 +117,25 @@ const worker = { async fetch(request, env) {
     if (payload.mode === "batch") {
       const items = payload.items;
       if (!Array.isArray(items) || items.length < 1 || items.length > 5 || !items.every(valid) || new Set(items.map((item) => item.id)).size !== items.length) return reply({ error: "Lote inválido." }, 400);
-      const result = await store(env.DB, items);
+      const result = await withTursoPublicOwner(env, SOURCE, db => storeSimeBatch(db, items));
       return result.conflict ? reply({ error: "Conflicto de fuente." }, 409) : reply({ ok: true, ...result });
     }
     if (payload.mode === "start") {
-      await env.DB.prepare("INSERT INTO sync_state(source,synced_at,item_count,last_attempt_at,sync_status) VALUES('SIME','',0,?,'PARTIAL') ON CONFLICT(source) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,sync_status='PARTIAL'").bind(now).run();
+      await withTursoPublicOwner(env, SOURCE, db => db.prepare(isTursoPublicOwner(env, SOURCE)
+        ? "INSERT INTO sync_state(source,synced_at,last_attempt_at,sync_status) VALUES('SIME','',?,'PARTIAL') ON CONFLICT(source) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,sync_status='PARTIAL'"
+        : "INSERT INTO sync_state(source,synced_at,item_count,last_attempt_at,sync_status) VALUES('SIME','',0,?,'PARTIAL') ON CONFLICT(source) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,sync_status='PARTIAL'").bind(now).run());
       return reply({ ok: true });
     }
     if (payload.mode === "finish" && payload.complete === true && Number.isInteger(payload.count) && payload.count >= 0) {
-      await env.DB.prepare("UPDATE sync_state SET synced_at=?,last_successful_sync_at=?,sync_status='OK',error=NULL,error_code=NULL,error_message=NULL,item_count=? WHERE source='SIME'").bind(now,now,payload.count).run();
+      await withTursoPublicOwner(env, SOURCE, db => db.prepare(isTursoPublicOwner(env, SOURCE)
+        ? "UPDATE sync_state SET synced_at=?,last_successful_sync_at=?,sync_status='OK' WHERE source='SIME'"
+        : "UPDATE sync_state SET synced_at=?,last_successful_sync_at=?,sync_status='OK',error=NULL,error_code=NULL,error_message=NULL,item_count=? WHERE source='SIME'").bind(...(isTursoPublicOwner(env, SOURCE) ? [now,now] : [now,now,payload.count])).run());
       return reply({ ok: true });
     }
     if (payload.mode === "error" && /^[A-Z_]{2,40}$/.test(payload.code)) {
-      await env.DB.prepare("UPDATE sync_state SET sync_status=?,error_code=?,error_message=? WHERE source='SIME'").bind(payload.code,payload.code,"Importación externa interrumpida").run();
+      await withTursoPublicOwner(env, SOURCE, db => isTursoPublicOwner(env, SOURCE)
+        ? db.prepare("UPDATE sync_state SET sync_status='ERROR' WHERE source='SIME'").run()
+        : db.prepare("UPDATE sync_state SET sync_status=?,error_code=?,error_message=? WHERE source='SIME'").bind(payload.code,payload.code,"Importación externa interrumpida").run());
       return reply({ ok: true });
     }
     return reply({ error: "Operación inválida." }, 400);

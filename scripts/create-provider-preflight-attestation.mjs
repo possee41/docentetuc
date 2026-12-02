@@ -1,0 +1,29 @@
+import { readFile, writeFile } from "node:fs/promises";
+
+const arg = key => { const index=process.argv.indexOf(key); return index<0?"":process.argv[index+1]||""; };
+const provider=arg("--provider"), operationId=process.env.OPERATION_ID||"", candidateSha=process.env.CANDIDATE_SHA||"", reportPath=arg("--report"), output=arg("--output");
+if(!["cloudflare","turso"].includes(provider)||!reportPath||!output||!/^[A-Za-z0-9:_-]{6,100}$/.test(operationId)||!/^[a-f0-9]{40}$/.test(candidateSha))
+  throw new Error("PREFLIGHT_ATTESTATION_ARGUMENTS_INVALID");
+if(process.env.GITHUB_SHA&&process.env.GITHUB_SHA!==candidateSha)throw new Error("PREFLIGHT_CANDIDATE_SHA_MISMATCH");
+const report=JSON.parse(await readFile(reportPath,"utf8"));
+const generatedAt=provider==="cloudflare"?report.generatedAt:report.checkedAt;
+if(!Number.isFinite(Date.parse(generatedAt||"")))throw new Error("PREFLIGHT_REPORT_TIMESTAMP_INVALID");
+const common={provider,operationId,candidateSha,runId:process.env.GITHUB_RUN_ID||"",runAttempt:Number(process.env.GITHUB_RUN_ATTEMPT||0),
+  repository:process.env.GITHUB_REPOSITORY||"",ref:process.env.GITHUB_REF||"",observedAt:new Date(generatedAt).toISOString()};
+let attestation;
+if(provider==="cloudflare"){
+  attestation={...common,decision:report.safeToStart===true?"allow":"deny",safeToStart:report.safeToStart===true,
+    d1Reason:report.d1?.reason||null,d1MetricAgeMs:report.d1?.metricAgeMs??null,
+    d1MaximumAgeMs:report.limits?.policy?.d1?.maxMetricAgeMs??null,
+    workersBudgetOk:report.workers?.budget?.ok===true,storageStatus:report.d1?.storage?.status||null,sourceSha:report.sourceSha||process.env.GITHUB_SHA||""};
+}else{
+  const allowed=report.scope==="organization"&&report.organizationBudgetEnforced===true&&report.subscription?.freePlanConfirmed===true&&
+    report.subscription?.plan==="free"&&
+    report.subscription?.overages===false&&report.metrics?.length===4&&report.metrics.every(metric=>Number(metric.percent)<Number(report.maxPercent||75));
+  attestation={...common,decision:allowed?"allow":"deny",organization:report.organization||"",scope:report.scope||"unavailable",
+    organizationBudgetEnforced:report.organizationBudgetEnforced===true,plan:report.subscription?.plan||"unknown",
+    freePlanConfirmed:report.subscription?.freePlanConfirmed===true,overages:report.subscription?.overages??null,maxPercent:report.maxPercent??null,
+    metrics:allowed?report.metrics.map(({name,used,limit,remaining,percent})=>({name,used,limit,remaining,percent})):[]};
+}
+await writeFile(output,`${JSON.stringify(attestation,null,2)}\n`,{mode:0o600});
+console.log(JSON.stringify({provider,decision:attestation.decision,runId:attestation.runId,credentialValueIncluded:false}));

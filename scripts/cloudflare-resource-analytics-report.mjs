@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { writeFile } from "node:fs/promises";
 import { D1_FREE_LIMITS, DEFAULT_D1_GUARD_POLICY, d1GuardPolicyFromEnv, evaluateD1Budget, readD1AccountUsage } from "./check-d1-free-budget.mjs";
 
 const DEFAULT_ACCOUNT = "6bbc3dae7e111660f0c835677ceffb69";
@@ -184,6 +185,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const report = await createCloudflareUsageReport({ token: process.env.CLOUDFLARE_API_TOKEN,
       account: process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_ACCOUNT });
     console.log(JSON.stringify(report));
+    if (process.env.CLOUDFLARE_USAGE_REPORT_FILE) {
+      await writeFile(process.env.CLOUDFLARE_USAGE_REPORT_FILE, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
+    }
     if (!report.safeToStart) process.exitCode = 1;
   } catch (error) {
     console.error(error?.message || "ANALYTICS_REPORT_FAILED");

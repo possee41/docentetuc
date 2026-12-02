@@ -1,4 +1,5 @@
 // Standalone FDCI receiver. The GitHub runner prepares publications; this Worker only persists them.
+import { isTursoPublicOwner, publicCatalogPayloadIsSafe, withTursoPublicOwner } from "./turso-public-owner.mjs";
 const SOURCE = "Capacitación Docente";
 const MAX_BYTES = 150_000;
 const MAX_ITEMS = 5;
@@ -61,7 +62,7 @@ export function validFdciPrepared(item) {
       !DATES.every((key) => date(item[key])) ||
       !Number.isInteger(item.circuitConfidence) || item.circuitConfidence < 0 || item.circuitConfidence > 100 ||
       !["ACTIVE", "UPCOMING", "CLOSED", "EXPIRED", "UNKNOWN"].includes(item.normalizedStatus) ||
-      !["UNKNOWN", "I", "II", "III", "IV", "V", "ALL", "MULTIPLE"].includes(item.circuit)) return false;
+      !["UNKNOWN", "I", "II", "III", "IV", "V", "ALL", "MULTIPLE"].includes(item.circuit) || !publicCatalogPayloadIsSafe(item)) return false;
   try {
     const url = new URL(item.officialUrl);
     const metadata = JSON.parse(item.metadata);
@@ -92,7 +93,7 @@ async function readBody(request) {
   catch { throw new Error("INVALID_JSON"); }
 }
 
-async function store(db, items, owner, delta) {
+export async function storeFdciBatch(db, items, owner, delta, { canonicalTurso = false } = {}) {
   const ids = items.map((item) => item.id);
   const existing = await db.prepare(`SELECT id, source, content_hash, removed_at, normalized_status FROM publications WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
   if (existing.results.some((row) => row.source !== SOURCE)) throw new Error("SOURCE_CONFLICT");
@@ -105,7 +106,7 @@ async function store(db, items, owner, delta) {
   const now = new Date().toISOString();
   // Fence the write itself: a request admitted before expiry cannot write after
   // another execution acquires the lease. No additional table or round trip.
-  const sql = delta ? DELTA_UPSERT : owner ? FENCED_UPSERT : UPSERT;
+  const sql = canonicalTurso ? UPSERT : delta ? DELTA_UPSERT : owner ? FENCED_UPSERT : UPSERT;
   const statements = changes.map((item) => db.prepare(sql).bind(
     item.id, item.externalId, item.category, item.title, item.summary, item.level, item.area,
     item.location, item.character, item.circuit, item.sourceCircuitRaw, item.circuitInferenceSource,
@@ -134,7 +135,8 @@ async function store(db, items, owner, delta) {
 export async function receiveAuthenticatedFdci(request, env) {
   if (new URL(request.url).pathname !== "/api/internal/fdci-import") return reply({ error: "No encontrado." }, 404);
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
-  if (!env.FDCI_IMPORT_SECRET || !env.DB) return reply({ error: "Receptor no configurado." }, 503);
+  const canonicalTurso = isTursoPublicOwner(env, SOURCE);
+  if (!env.FDCI_IMPORT_SECRET || (!env.DB && (!canonicalTurso || env.IMPORT_GATE_LEASE_REQUIRED === "true"))) return reply({ error: "Receptor no configurado." }, 503);
   // This gate stays off until legacy FDCI has been disabled and its in-flight runs have drained.
   if (env.FDCI_EXTERNAL_ENABLED !== "true") return reply({ error: "Importación no habilitada." }, 503);
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return reply({ error: "Se requiere JSON." }, 415);
@@ -154,7 +156,19 @@ export async function receiveAuthenticatedFdci(request, env) {
     const delta = env.FDCI_DELTA_ENABLED === "true" ? payload.delta : null;
     if (env.FDCI_DELTA_ENABLED === "true" && (!owner || !delta || !Number.isSafeInteger(delta.version) || delta.version < 1 ||
         !Number.isSafeInteger(delta.revision) || delta.revision < 0)) return reply({ error: "DELTA_PROOF_REQUIRED" }, 409);
-    return reply({ ok: true, ...await store(env.DB, items, owner, delta) });
+    if (canonicalTurso && owner) {
+      const liveLease = await env.DB.prepare(`SELECT 1 AS live FROM import_gate_lease
+        WHERE id=1 AND source='fdci' AND opened_by=? AND julianday(expires_at)>julianday('now')`).bind(owner).first();
+      if (!liveLease) return reply({ error: "LEASE_OR_CONCURRENT_CHANGE" }, 409);
+      if (delta) {
+        const proofs = await Promise.all(items.map(item => env.DB.prepare(`SELECT 1 AS valid FROM fdci_delta_queue q
+          JOIN fdci_delta_state s ON s.id=1 WHERE q.publication_id=? AND q.content_hash=? AND q.version=? AND s.revision=?`)
+          .bind(item.id, item.contentHash, delta.version, delta.revision).first()));
+        if (proofs.some(proof => !proof)) return reply({ error: "DELTA_PROOF_REQUIRED" }, 409);
+      }
+    }
+    const result = await withTursoPublicOwner(env, SOURCE, db => storeFdciBatch(db, items, owner, delta, { canonicalTurso }));
+    return reply({ ok: true, ...result });
   } catch (error) {
     if (error?.message === "SOURCE_CONFLICT") return reply({ error: "Conflicto de fuente." }, 409);
     if (error?.message === "PROTECTED_RECORD") return reply({ error: "PROTECTED_RECORD" }, 422);

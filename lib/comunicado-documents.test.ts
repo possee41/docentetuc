@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { COMUNICADO_PAGE_SIZE, buildComunicadoPageQuery, comunicadoDocuments } from "./comunicado-documents.ts";
 import { boardItems } from "./board-view.ts";
 import { newOfficial, withOfficial } from "./official-publication.ts";
+import type { BoardPublication } from "./board-view.ts";
 
 function setupDatabase() {
   const db = new DatabaseSync(":memory:");
@@ -26,7 +27,7 @@ test("la consulta real pagina 20 registros sin omisiones ni duplicados", () => {
   let total = 0;
   for (;;) {
     const { sql, params } = buildComunicadoPageQuery({ cursor, range: "all" });
-    const rows = db.prepare(sql).all(...params) as { id: string }[];
+    const rows = db.prepare(sql).all(...params) as { id: string; source_published_at: string | null }[];
     const page = rows.slice(0, COMUNICADO_PAGE_SIZE);
     assert.ok(page.length <= COMUNICADO_PAGE_SIZE);
     for (const row of page) {
@@ -35,7 +36,7 @@ test("la consulta real pagina 20 registros sin omisiones ni duplicados", () => {
     }
     total += page.length;
     if (rows.length <= COMUNICADO_PAGE_SIZE) break;
-    cursor = `${(page[page.length - 1] as any).source_published_at}|${page[page.length - 1].id}`;
+    cursor = `${page[page.length - 1].source_published_at}|${page[page.length - 1].id}`;
   }
   assert.equal(total, 45);
   assert.equal(seen.size, 45);
@@ -88,16 +89,17 @@ test("el filtro por Junta usa portalPlacements", () => {
 test("boardItems conserva avisos históricos solo con allComunicados", () => {
   const metadata = newOfficial("notice", "Inicial", []);
   metadata.topics = ["OTRO_COMUNICADO"];
-  const item = { id: "old", kind: "junta", category: "Comunicados", source_published_at: "2020-01-01", metadata: withOfficial("{}", metadata), updated_at: "2026-10-08" } as any;
+  const item: BoardPublication = { id: "old", kind: "junta", category: "Comunicados", source_published_at: "2020-01-01",
+    metadata: withOfficial("{}", metadata), updated_at: "2026-10-08", starts_at: null, ends_at: null, removed_at: null, normalized_status: "ACTIVE" };
   const now = new Date("2026-10-09T12:00:00Z");
-  assert.deepEqual(boardItems([item], "comunicados", now).map((x: any) => x.id), []);
-  assert.deepEqual(boardItems([item], "comunicados", now, { allComunicados: true }).map((x: any) => x.id), ["old"]);
+  assert.deepEqual(boardItems([item], "comunicados", now).map((x) => x.id), []);
+  assert.deepEqual(boardItems([item], "comunicados", now, { allComunicados: true }).map((x) => x.id), ["old"]);
 });
 
 test("filtra comunicados sin mezclar padrones", () => {
   const items = [
     { id: "a", kind: "junta", category: "Comunicados" },
     { id: "b", kind: "junta", category: "Padrones" },
-  ] as any;
+  ] as unknown as Parameters<typeof comunicadoDocuments>[0];
   assert.deepEqual(comunicadoDocuments(items).map((item) => item.id), ["a"]);
 });
