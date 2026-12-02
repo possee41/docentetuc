@@ -2,7 +2,7 @@
 
 ## Estado
 
-Esta preparación está en `feat/turso-secondary-db`. No se consultó D1 productiva, no se exportaron registros productivos, no se desplegó y no se activó cron ni sincronización productiva. El Worker separado sigue en `TURSO_SYNC_ENABLED=false`.
+Esta preparación está en `feat/turso-secondary-db`. No se ejecutó SQL ni se leyeron filas de D1 productiva, no se exportaron registros productivos, no se desplegó y no se activó cron ni sincronización productiva. El corte de métricas de Cloudflare Analytics de la validación definitiva se documenta abajo; no consulta filas.
 
 ## Acceso a cuotas y consumo observado
 
@@ -69,4 +69,27 @@ Mantener un switch de lectura por catálogo. Si Turso está incompleto o no salu
 - `pnpm exec tsc --noEmit`: pasó.
 - `wrangler deploy --dry-run --config wrangler.turso-sync-canary.jsonc`: pasó; empaquetó el Worker con la nueva guarda. No publicó.
 
-No se consultó D1 productiva, no se exportó catálogo productivo, no se modificaron sincronizadores activos, no se habilitó PublicSnapshot, producción ni cron.
+No se consultaron tablas ni se ejecutó SQL contra D1 productiva, no se exportó catálogo productivo, no se modificaron sincronizadores activos, no se habilitó PublicSnapshot, producción ni cron. La única lectura posterior fue de métricas de cuota de Cloudflare Analytics, no de filas.
+
+## Validación definitiva de credencial y cuotas (2 de diciembre de 2026)
+
+El secreto del environment `TURSO_INIT_AUTH_TOKEN` se actualizó a las 08:53 UTC. La corrida protegida comprobó sin imprimirlo que la credencial es válida (`GET /auth/validate` 200) y que corresponde al token `docentetuc-analytics-org`, organización `possee41`, sin grupo y con el único scope `org:read` (`GET /organizations/possee41/api-tokens` 200). La suscripción respondió 200. Sin embargo, con **ese mismo secreto**, el endpoint de uso organizacional y el fallback de uso por base respondieron **403**. La corrida falló cerrada y no generó márgenes automatizados. Evidencia: [reporte sanitizado](./evidence/2026-12-02-turso-stage4-org-quota-validation.json), [preflight 46847339664](https://github.com/possee41/docentetuc/actions/runs/46847339664).
+
+Una consulta de solo lectura a través de la sesión autenticada del CLI Turso sí recibió el uso agregado exacto: **326.535 filas leídas, 181.653 escritas, 90.112 bytes almacenados y 0 bytes sincronizados**; 19.584.457 bytes de entrada y 1.451.385 de salida. La suscripción respondió **`starter`**, el nombre actual del nivel gratuito, con **overages=false** y ciclo mensual del **2 de diciembre de 2026 05:00 UTC** al **1 de enero de 2027 05:00 UTC**. El plan Free publicado cuesta USD 0 e incluye 500 M lecturas, 10 M escrituras, 5 GB y 3 GB de sync. Para esta organización queda un margen calculado de 499.673.465 lecturas, 9.818.347 escrituras, 4.999.909.888 bytes de almacenamiento y 3.000.000.000 bytes de sync. La evidencia conserva solo métricas y estados; no el token de sesión.
+
+La diferencia de acceso queda aislada: las credenciales de CLI del operador leen el endpoint de uso, pero la credencial de automatización con el scope exacto exigido (`org:read`) no. La [documentación de permisos](https://docs.turso.tech/cli/auth/api-tokens/mint) confirma que el token no está limitado a grupo y que su permiso es `org:read`; la [API de uso organizacional](https://docs.turso.tech/api-reference/organizations/usage) documenta el endpoint, pero la solicitud real devuelve 403 para este token. No se amplió el scope ni se sustituyó por una credencial de sesión más poderosa. **El control automático queda fail-closed hasta resolver esta incompatibilidad de autorización con Turso**; el margen CLI es una medición real, pero no sirve como señal programática para la guarda actual.
+
+Como validación separada de la lógica del Worker, se ejecutó `checkTursoFreeResourceBudget` contra la API real con la sesión local autenticada del CLI, conservada solo en memoria del proceso. El resultado fue `ok=true`, `plan=starter`, `freeTier=true`, `overages=false` y las métricas anteriores; no se guardó la credencial ni se imprimió. Esto valida umbrales y lectura real del guard, **pero no sustituye la validación con el secreto de GitHub**: con ese secreto la API de uso responde 403 y el Worker debe seguir bloqueando.
+
+El chequeo combinado de canary intentó invocar el gate compartido de Cloudflare desde esta rama. GitHub lo bloqueó antes de iniciar el job porque `feat/turso-secondary-db` no está autorizada para el environment `juntas-production`; no se consultaron sus secretos ni se ejecutó el gate desde esa corrida. El job Turso falló por el 403 anterior y la validación sintética quedó omitida: [run 46847565722](https://github.com/possee41/docentetuc/actions/runs/46847565722).
+
+Para comprobar la protección Cloudflare por separado se usó el workflow **manual y de solo lectura** desde la rama predeterminada. Consultó Analytics GraphQL, no ejecutó SQL ni leyó filas. Cerró con `safeToStart=false`: D1 reportó 8.520.065 filas leídas y 78.204 escritas, pero su métrica tenía 5.820.987 ms de antigüedad (la política exige menos de 1.800.000 ms). Workers estaba bajo el presupuesto proyectado; storage respondió `OK`. El gate bloqueó correctamente por métricas D1 vencidas: [run 46847728572](https://github.com/possee41/docentetuc/actions/runs/46847728572). No repetir la consulta hasta que el origen de Analytics vuelva a entregar métricas frescas.
+
+### Condiciones pendientes antes de la primera migración
+
+1. Turso debe confirmar/corregir por qué el API token exclusivo `org:read` obtiene 403 en `GET /organizations/possee41/usage`, o indicar oficialmente un permiso de solo lectura compatible que el operador autorice. No asumir que el margen mostrado por el CLI basta para una guarda automática.
+2. El preflight Turso debe devolver uso organizacional y suscripción en una sola corrida, aceptar `starter` como Free, confirmar `overages=false` y pasar bajo el umbral del 75%.
+3. GitHub debe permitir que el gate reutilizable de Cloudflare se ejecute desde la rama candidata de forma protegida, o la migración debe partir de una rama autorizada. La métrica D1 debe ser fresca y `safeToStart=true` antes de cualquier lectura productiva.
+4. Ejecutar el dry-run funcional y la primera carga de **un catálogo** solo con autorización de migración; comparar conteos, IDs, hashes, tombstones, paginación y latencia, observar una ventana, y tener rollback por catálogo listo. No habilitar cron ni activar PublicSnapshot en esta etapa.
+
+En esta actualización, `TURSO_FREE_RESOURCE_LIMITS` reconoce tanto `free` como `starter`; la guarda no relajó scopes ni el umbral de 75%. `lib/turso-public-catalog.test.ts` pasó **13/13**, `pnpm exec tsc --noEmit` pasó y el Worker aislado empaquetó con `wrangler deploy --dry-run`. No se desplegó.
