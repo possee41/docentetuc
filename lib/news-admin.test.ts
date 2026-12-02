@@ -242,9 +242,11 @@ test("una noticia aprobada desde Admin llega a Noticias e Inicio; su borrador no
     const approved = await change(database, id, item.updated_at, "approve");
     await change(database, id, approved.updatedAt, "publish");
     const afterPublication = new Date(Date.now() + 1000);
-    for (const params of ["", "latest=1", "home=1"]) {
+    for (const params of ["", "latest=1"]) {
       assert.deepEqual((await listPublicNews(database, new URLSearchParams(params), afterPublication)).items.map((entry) => entry.id), [id]);
     }
+    assert.deepEqual((await listPublicNews(database, new URLSearchParams("home=1"), afterPublication)).items, [],
+      "Inicio no vuelve a presentar como reciente una publicación fuente de hace más de 30 días");
     assert.equal((await publicNewsDetail(database, id, afterPublication))?.primarySource.url, "https://sime.educaciontuc.gov.ar/aviso/1");
     assert.equal((await publicNewsDetail(database, draft.id)), null);
   } finally { raw.close(); }

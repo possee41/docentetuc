@@ -66,6 +66,39 @@ export async function POST(request: Request) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return Response.json({ error: "Cuerpo inválido." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
+  if (body && (body as { mode?: unknown }).mode === "status") {
+    const input = body as { mode: "status"; observedAt?: unknown; status?: unknown; sources?: unknown; pendingCandidates?: unknown };
+    const observedAt = typeof input.observedAt === "string" && Number.isFinite(Date.parse(input.observedAt)) ? new Date(input.observedAt).toISOString() : null;
+    if (!observedAt || !["success", "partial", "failed"].includes(String(input.status)) || !Array.isArray(input.sources) ||
+        !Number.isSafeInteger(input.pendingCandidates) || Number(input.pendingCandidates) < 0 || input.pendingCandidates > 10_000 || input.sources.length > 20)
+      return Response.json({ error: "Estado de sincronización inválido." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    const sources = [];
+    for (const raw of input.sources) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return Response.json({ error: "Fuente inválida." }, { status: 400 });
+      const source = raw as Record<string, unknown>;
+      const key = String(source.key ?? "");
+      if (!/^[a-z0-9_-]{1,40}$/.test(key) || !["OK", "ERROR"].includes(String(source.status)) ||
+          !Number.isSafeInteger(source.articles) || Number(source.articles) < 0 || Number(source.articles) > 1000 ||
+          source.latestPublishedAt != null && (typeof source.latestPublishedAt !== "string" || !Number.isFinite(Date.parse(source.latestPublishedAt))))
+        return Response.json({ error: "Estado de fuente inválido." }, { status: 400 });
+      sources.push({ key, status: source.status, articles: Number(source.articles),
+        latestPublishedAt: source.latestPublishedAt ? new Date(String(source.latestPublishedAt)).toISOString() : null,
+        errorType: typeof source.errorType === "string" && /^[A-Z_]{1,40}$/.test(source.errorType) ? source.errorType : null });
+    }
+    const status = input.status as "success" | "partial" | "failed";
+    const lastSuccess = status === "success" ? observedAt : null;
+    try {
+      await database.prepare(`INSERT INTO news_sync_status(id,last_attempt_at,last_successful_at,status,sources_json,pending_candidates,updated_at)
+        VALUES(1,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
+        last_successful_at=COALESCE(excluded.last_successful_at,news_sync_status.last_successful_at),status=excluded.status,
+        sources_json=excluded.sources_json,pending_candidates=excluded.pending_candidates,updated_at=excluded.updated_at`)
+        .bind(observedAt, lastSuccess, status, JSON.stringify(sources), Number(input.pendingCandidates), observedAt).run();
+      return Response.json({ status: "OK" }, { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      console.error("[news-discovery] status write failed", error);
+      return Response.json({ error: "No pudimos guardar el estado de Noticias." }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    }
+  }
   if (!Array.isArray(body.articles)) {
     return Response.json({ error: "Se requiere 'articles' (array)." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }

@@ -23,7 +23,8 @@ export function validateDailyState(state, source, codeSha) {
       !d.confirmed || Array.isArray(d.confirmed) || typeof d.confirmed !== "object" ||
       Object.entries(d.confirmed).some(([id, h]) => !id || id.length > 260 || !/^[a-f0-9]{64}$/.test(h)) ||
       !d.queue || Array.isArray(d.queue) || typeof d.queue !== "object" || Object.entries(d.queue).some(([id, row]) =>
-        id !== row?.id || !id || id.length > 260 || !/^[a-f0-9]{64}$/.test(row.contentHash)) ||
+        id !== row?.id || !id || id.length > 260 || !/^[a-f0-9]{64}$/.test(row.contentHash) ||
+        row.publishedAt !== undefined && (typeof row.publishedAt !== "string" || !Number.isFinite(Date.parse(row.publishedAt)))) ||
       !Number.isSafeInteger(d.pending) || d.pending < 0 || typeof d.cursor !== "string" ||
       [d.lastAttemptAt, d.lastSuccessAt, d.expiresAt].some(v => v !== null && (typeof v !== "string" || !Number.isFinite(Date.parse(v)))) ||
       d.owner !== null && !/^[A-Za-z0-9_-]{1,100}$/.test(d.owner) ||
@@ -121,8 +122,9 @@ export async function runDailyBatch({ store, source, codeSha, owner, collect, se
       if (d.confirmed[row.id] === row.contentHash) delete backlog[row.id];
       else backlog[row.id] = row; // Latest complete observation supersedes an older pending version.
     }
-    const pending = Object.values(backlog).sort((a, b) => a.id.localeCompare(b.id, "en"));
-    const queue = [...pending.filter(row => row.id > d.cursor), ...pending.filter(row => row.id <= d.cursor)];
+    const compareRecent = (a, b) => (Date.parse(b.publishedAt ?? "") || 0) - (Date.parse(a.publishedAt ?? "") || 0) || a.id.localeCompare(b.id, "en");
+    const pending = Object.values(backlog).sort(source === "news" ? compareRecent : (a, b) => a.id.localeCompare(b.id, "en"));
+    const queue = source === "news" ? pending : [...pending.filter(row => row.id > d.cursor), ...pending.filter(row => row.id <= d.cursor)];
     const health = snapshot.health ? { health: snapshot.health } : {};
     await persist({ queue: backlog, pending: pending.length });
     await write({ mode: "start", ...health }); await persist({ inFlight: null, pending: pending.length });

@@ -5,7 +5,7 @@
 name: News discovery
 on:
   schedule:
-    - cron: '47 11 * * *' # 08:47 Tucuman: one daily production batch, max 5 candidates
+    - cron: '47 11,23 * * *' # 08:47 y 20:47 Tucuman: dos lotes diarios, max 5 candidatos cada uno
   workflow_dispatch:
     inputs:
       target:
@@ -23,6 +23,27 @@ concurrency:
   group: daily-public-source-writes
   cancel-in-progress: false
 jobs:
+  scheduled-preflight:
+    if: github.repository == 'possee41/docentetuc' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Explain production gate state
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF: ${{ github.ref }}
+          NEWS_DAILY_ENABLED: ${{ vars.NEWS_DAILY_ENABLED }}
+          NEWS_PRODUCTION_APPROVED: ${{ vars.NEWS_PRODUCTION_APPROVED }}
+          NEWS_PRODUCTION_ENABLED: ${{ vars.NEWS_PRODUCTION_ENABLED }}
+          APPROVED_SHA: ${{ vars.NEWS_PRODUCTION_APPROVED_SHA }}
+        run: |
+          echo "News schedule preflight: ref=$REF default_branch=$DEFAULT_BRANCH"
+          echo "NEWS_DAILY_ENABLED=$NEWS_DAILY_ENABLED NEWS_PRODUCTION_APPROVED=$NEWS_PRODUCTION_APPROVED NEWS_PRODUCTION_ENABLED=$NEWS_PRODUCTION_ENABLED"
+          test "$REF" = "refs/heads/$DEFAULT_BRANCH" || { echo 'Schedule is not running on the default branch.'; exit 1; }
+          test "$NEWS_DAILY_ENABLED" = true || { echo 'NEWS_DAILY_ENABLED is not true.'; exit 1; }
+          test "$NEWS_PRODUCTION_APPROVED" = true || { echo 'NEWS_PRODUCTION_APPROVED is not true.'; exit 1; }
+          test "$NEWS_PRODUCTION_ENABLED" = true || { echo 'NEWS_PRODUCTION_ENABLED is not true; production sync is intentionally disabled.'; exit 1; }
+          echo "$APPROVED_SHA" | grep -Eq '^[a-f0-9]{40}$' || { echo 'NEWS_PRODUCTION_APPROVED_SHA is invalid.'; exit 1; }
   canary:
     if: >-
       github.repository == 'possee41/docentetuc' &&

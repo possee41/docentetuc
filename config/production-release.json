@@ -1,5 +1,5 @@
 {
-  "integrationRef": "origin/release/production-consolidated-20261130",
+  "integrationRef": "origin/release/production-consolidated-20261202",
   "requiredEndpoints": [
     "app/api/news/route.ts",
     "app/api/admin/news/route.ts",
@@ -27,7 +27,8 @@
     "workers/news-only-gateway.mjs",
     "workers/news-source-receiver.mjs",
     "workers/source-import-gateway.mjs",
-    "migrations/0035_news_automation_control.sql"
+    "migrations/0035_news_automation_control.sql",
+    "migrations/0036_news_sync_status.sql"
   ],
   "webConfig": "wrangler.cloudflare.jsonc",
   "expectedAuthUrl": "https://docentetuc.com.ar",
@@ -36,6 +37,6 @@
   "expectedCrons": ["*/5 * * * *"],
   "requiredArtifact": ["dist/server/worker-entry.mjs", "dist/server/index.js", "dist/client/_next/static"],
   "functionalTests": ["lib/news-admin.test.ts", "lib/news-discovery.test.ts", "lib/public-news.test.ts", "lib/board-page.test.ts", "lib/legacy-recovery-ui.test.ts"],
-  "migrationDigest": "b1e2be350076c8b41eaeb4d82942fdac4b8fa697bbe04e3f3fa61f32a3d52b7d",
-  "migrationCount": 34
+  "migrationDigest": "4205464fbab837c476c4a06af638add7a54eb5e71c720b35539bce1220392983",
+  "migrationCount": 35
 }

@@ -16,6 +16,7 @@ function fixture() {
     INSERT INTO publications VALUES('training-a',NULL),('designation-a',NULL),('withdrawn-a','2026-10-14T00:00:00.000Z');`);
   raw.exec(readFileSync(new URL("../migrations/0021_news_editorial.sql", import.meta.url), "utf8"));
   raw.exec(readFileSync(new URL("../migrations/0022_news_media_content.sql", import.meta.url), "utf8"));
+  raw.exec(readFileSync(new URL("../migrations/0036_news_sync_status.sql", import.meta.url), "utf8"));
   const database = { prepare(sql: string) { return { bind(...values: unknown[]) {
     const args = values as SqlValue[];
     return { first: async <T>() => raw.prepare(sql).get(...args) as T | null,
@@ -26,16 +27,16 @@ function fixture() {
 
 function add(raw: DatabaseSync, id: string, options: { status?: string; relevance?: string; featured?: number;
   publishedAt?: string; from?: string | null; until?: string | null; origin?: string | null;
-  sourcePublication?: string | null; sourceType?: string; topic?: string } = {}) {
+  sourcePublication?: string | null; sourceType?: string; topic?: string; sourcePublishedAt?: string | null } = {}) {
   raw.prepare(`INSERT INTO news_items(id,origin_publication_id,status,editorial_title,editorial_summary,topic,relevance,
     featured,valid_from,valid_until,published_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(id, options.origin ?? null,
     options.status ?? "published", `Título ${id}`, `Contenido editorial ${id}`, options.topic ?? "Educación",
     options.relevance ?? "informativa", options.featured ?? 0, options.from ?? null, options.until ?? null,
     options.publishedAt ?? "2026-10-14T12:00:00.000Z");
   const url = `https://example.invalid/${id}`;
-  raw.prepare(`INSERT INTO news_sources(id,news_item_id,publication_id,source_name,source_title,url,normalized_url,source_type,is_primary)
-    VALUES(?,?,?,?,?,?,?,?,1)`).run(`source-${id}`, id, options.sourcePublication ?? null, "Organismo sintético",
-    `Referencia ${id}`, url, url, options.sourceType ?? "official");
+  raw.prepare(`INSERT INTO news_sources(id,news_item_id,publication_id,source_name,source_title,url,normalized_url,source_type,is_primary,source_published_at)
+    VALUES(?,?,?,?,?,?,?,?,1,?)`).run(`source-${id}`, id, options.sourcePublication ?? null, "Organismo sintético",
+    `Referencia ${id}`, url, url, options.sourceType ?? "official", options.sourcePublishedAt ?? null);
 }
 
 test("solo publica noticias vigentes con fuente principal activa; detalle no expone datos Admin", async () => {
@@ -58,6 +59,17 @@ test("solo publica noticias vigentes con fuente principal activa; detalle no exp
     assert.equal(detail?.sources[0].url, "https://example.invalid/current");
     assert.deepEqual(Object.keys(detail!).sort(), ["body", "featured", "id", "image", "primarySource", "publishedAt", "relevance", "sources", "summary", "title", "topic", "validFrom", "validUntil"].sort());
     assert.ok(!JSON.stringify(detail).includes("actor_user_id"));
+  } finally { raw.close(); }
+});
+
+test("Noticias expone la hora del último éxito y no confunde una revisión parcial con una completa", async () => {
+  const { raw, database } = fixture();
+  try {
+    raw.prepare(`INSERT INTO news_sync_status(id,last_attempt_at,last_successful_at,status,sources_json,pending_candidates,updated_at)
+      VALUES(1,'2026-10-15T10:00:00.000Z','2026-10-14T10:00:00.000Z','partial','[]',3,'2026-10-15T10:00:00.000Z')`).run();
+    const page = await listPublicNews(database, new URLSearchParams());
+    assert.deepEqual(page.sync, { lastAttemptAt: "2026-10-15T10:00:00.000Z", lastSuccessfulAt: "2026-10-14T10:00:00.000Z",
+      status: "partial", pendingCandidates: 3 });
   } finally { raw.close(); }
 });
 
@@ -114,12 +126,14 @@ test("últimas noticias de Inicio ordena por fecha y excluye borradores y retira
     for (let index = 0; index < 5; index++) add(raw, `published-${index}`, {
       publishedAt: `2026-10-${String(10 + index).padStart(2, "0")}T12:00:00.000Z`,
       sourceType: index === 4 ? "union" : "official",
+      sourcePublishedAt: index === 4 ? "2026-10-12T12:00:00.000Z" : index === 3 ? "2026-10-15T12:00:00.000Z" : null,
     });
     add(raw, "candidate", { status: "candidate", publishedAt: "2026-10-15T11:00:00.000Z" });
     add(raw, "withdrawn", { sourcePublication: "withdrawn-a", publishedAt: "2026-10-15T11:00:00.000Z" });
     const latest = await listPublicNews(database, new URLSearchParams("latest=1"), now);
-    assert.deepEqual(latest.items.map((entry) => entry.id), ["published-4", "published-3", "published-2"]);
-    assert.equal(latest.items[0].primarySource.type, "union");
+    assert.deepEqual(latest.items.map((entry) => entry.id), ["published-3", "published-4", "published-2"]);
+    assert.equal(latest.items[1].primarySource.type, "union");
+    assert.equal(latest.items[0].publishedAt, "2026-10-15T12:00:00.000Z");
     assert.equal(new Set(latest.items.map((entry) => entry.id)).size, 3);
   } finally { raw.close(); }
 });

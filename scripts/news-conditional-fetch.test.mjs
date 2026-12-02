@@ -59,17 +59,19 @@ function feeds(state = {}) {
 }
 
 function receiver() {
-  const bodies = [];
+  const bodies = [], statuses = [];
   const fetch = async (url, init = {}) => {
     const path = new URL(url).pathname;
     if (path.endsWith('import-identity')) return Response.json({ name: config.IMPORT_GATEWAY_DATABASE_NAME, id: config.IMPORT_GATEWAY_DATABASE_ID });
     if (path.endsWith('import-gate')) { const gate = JSON.parse(init.body);
       return Response.json({ ok: true, source: 'news', owner: gate.owner, closed: true, expiresAt: new Date(Date.now() + 600000).toISOString() }); }
-    const body = JSON.parse(init.body); bodies.push(body);
+    const body = JSON.parse(init.body);
+    if (body.mode === 'status') { statuses.push(body); return Response.json({ status: 'OK' }); }
+    bodies.push(body);
     return Response.json({ status: 'OK', autoPublish: false, notifications: false, totalReceived: 1,
       result: { created: 1, updated: 0, unchanged: 0, skipped: 0 } });
   };
-  return { fetch, bodies };
+  return { fetch, bodies, statuses };
 }
 
 const article = (slug, date = 'Sun, 08 Nov 2026 10:00:00 GMT', title = `Nota ${slug}`) => ({ slug, date, title });
@@ -89,6 +91,7 @@ test('un 200 guarda validadores y la siguiente corrida usa If-None-Match y acept
   const second = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now });
   assert.equal(second.processed, 0);
   assert.equal(sink.bodies.length, 2, 'un 304 no reenvía ni duplica candidatos');
+  assert.equal(sink.statuses.at(-1).status, 'success', 'un 304 se informa como sincronización exitosa sin novedades');
   assert.equal(second.feeds.infod.notModified, true);
   assert.equal(second.feeds.ctera.notModified, true);
   assert.equal(source.requests.filter(r => r.key === 'infod' && r.ifNoneMatch === 'W/"infod-1"').length, 1);
@@ -110,12 +113,14 @@ test('un cambio de ETag produce un 200 con la noticia nueva sin perder la anteri
 
 test('el límite de cinco candidatas deja cola durable y un 304 posterior no la descarta', async () => {
   const store = memory();
-  const many = Array.from({ length: 8 }, (_, i) => article(`local-${i}`));
+  const many = Array.from({ length: 8 }, (_, i) => article(`local-${i}`, `Sun, 08 Nov 2026 ${String(10 - i).padStart(2, '0')}:00:00 GMT`));
   const source = feeds({ 'red.infd.edu.ar': { etag: 'W/"infod-many"', articles: many } });
   const sink = receiver();
   const first = await runDailyNews(config, sha, { store, sourceFetch: source.fetch, receiverFetch: sink.fetch, now });
   assert.equal(first.processed, 5);
   assert.equal(first.pending, 3);
+  assert.deepEqual(sink.bodies.slice(0, 5).map(body => body.articles[0].url),
+    Array.from({ length: 5 }, (_, i) => `https://red.infd.edu.ar/local-${i}`), 'procesa primero las publicaciones más recientes');
   assert.equal(first.completed, false);
   assert.equal(Object.keys(store.state().data.queue).length, 3, 'las tres restantes quedan en el ledger');
   assert.equal(store.state().data.newsFeeds.infod.etag, 'W/"infod-many"', 'el candidato está preservado en la cola');
@@ -125,6 +130,7 @@ test('el límite de cinco candidatas deja cola durable y un 304 posterior no la 
   assert.equal(second.pending, 0);
   assert.equal(second.completed, true);
   assert.equal(sink.bodies.length, 8);
+  assert.equal(sink.statuses.length, 2);
   assert.equal(new Set(sink.bodies.map(body => body.articles[0].url)).size, 8, 'ocho URLs distintas, ninguna perdida ni repetida');
 });
 

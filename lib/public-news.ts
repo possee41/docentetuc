@@ -30,7 +30,8 @@ const HOME_NEWS_MAX_AGE_DAYS = 30;
 const publicFrom = `FROM news_items n
   JOIN news_sources main ON main.news_item_id=n.id AND main.is_primary=1
   LEFT JOIN publications main_publication ON main_publication.id=main.publication_id`;
-const publicWhere = `n.status='published' AND n.published_at IS NOT NULL AND n.published_at<=?
+const publicPublishedAt = "COALESCE(main.source_published_at,n.published_at)";
+const publicWhere = `n.status='published' AND n.published_at IS NOT NULL AND ${publicPublishedAt}<=?
   AND (n.valid_from IS NULL OR n.valid_from<=?) AND (n.valid_until IS NULL OR n.valid_until>?)
   AND n.replaced_by_news_id IS NULL AND main_publication.removed_at IS NULL
   AND main.url LIKE 'https://%' AND trim(n.editorial_title)<>'' AND trim(n.editorial_summary)<>''`;
@@ -42,18 +43,27 @@ const columns = `n.id,n.editorial_title AS title,n.editorial_summary AS summary,
   main.source_name AS sourceName,main.source_title AS sourceTitle,main.url AS sourceUrl,
   main.source_type AS sourceType,main.source_published_at AS sourcePublishedAt`;
 const visibleAt = (now: Date) => [now.toISOString(), now.toISOString(), now.toISOString()];
+export async function readPublicNewsSyncStatus(database: CommunityDatabase) {
+  try {
+    const row = await database.prepare("SELECT last_attempt_at,last_successful_at,status,pending_candidates FROM news_sync_status WHERE id=1")
+      .bind().first<{ last_attempt_at: string; last_successful_at: string | null; status: "success" | "partial" | "failed"; pending_candidates: number }>();
+    return row ? { lastAttemptAt: row.last_attempt_at, lastSuccessfulAt: row.last_successful_at,
+      status: row.status, pendingCandidates: Number(row.pending_candidates) } : null;
+  } catch { return null; }
+}
 const source = (row: SourceRow): PublicNewsSource => ({ name: row.name, title: row.title, url: row.url,
   type: row.type, publishedAt: row.publishedAt, withdrawn: Boolean(row.removedAt) });
 const item = (row: NewsRow): PublicNewsItem => {
   const image = normalizeNewsImage(row);
   return { id: row.id, title: row.title, summary: row.summary, topic: row.topic,
-    relevance: row.relevance, featured: Boolean(row.featured), publishedAt: row.publishedAt, validFrom: row.validFrom,
+    relevance: row.relevance, featured: Boolean(row.featured), publishedAt: row.sourcePublishedAt || row.publishedAt, validFrom: row.validFrom,
     validUntil: row.validUntil, image: publicNewsImage(image ?? null, row.topic, row.sourceType),
     primarySource: source({ name: row.sourceName, title: row.sourceTitle,
       url: row.sourceUrl, type: row.sourceType, publishedAt: row.sourcePublishedAt, removedAt: null }) };
 };
 
 export async function listPublicNews(database: CommunityDatabase, params: URLSearchParams, now = new Date()) {
+  const sync = await readPublicNewsSyncStatus(database);
   const home = params.get("home") === "1", latest = params.get("latest") === "1", pageText = params.get("page") || "0";
   if (!/^\d{1,3}$/.test(pageText) || Number(pageText) > 100) throw new RangeError("Página inválida.");
   const page = Number(pageText), q = (params.get("q") || "").trim(), topic = (params.get("topic") || "").trim();
@@ -64,18 +74,18 @@ export async function listPublicNews(database: CommunityDatabase, params: URLSea
   if (home) {
     const excluded = (params.get("exclude") || "").split(",").filter(Boolean);
     if (excluded.length > 8 || excluded.some((id) => id.length > 240)) throw new RangeError("Filtro inválido.");
-    where += " AND (n.featured=1 OR n.relevance IN ('importante','urgente')) AND n.published_at>=?";
+    where += ` AND (n.featured=1 OR n.relevance IN ('importante','urgente')) AND ${publicPublishedAt}>=?`;
     values.push(new Date(now.getTime() - HOME_NEWS_MAX_AGE_DAYS * 86_400_000).toISOString());
     if (excluded.length) { where += ` AND (n.origin_publication_id IS NULL OR n.origin_publication_id NOT IN (${excluded.map(() => "?").join(",")}))`; values.push(...excluded); }
     const rows = await database.prepare(`SELECT ${columns} ${publicFrom} WHERE ${where}
       ORDER BY CASE n.relevance WHEN 'urgente' THEN 0 WHEN 'importante' THEN 1 ELSE 2 END,
-      n.featured DESC,n.published_at DESC,n.id DESC LIMIT 5`).bind(...values).all<NewsRow>();
-    return { items: (rows.results || []).map(item) };
+      n.featured DESC,${publicPublishedAt} DESC,n.id DESC LIMIT 5`).bind(...values).all<NewsRow>();
+    return { items: (rows.results || []).map(item), sync };
   }
   if (latest) {
     const rows = await database.prepare(`SELECT ${columns} ${publicFrom} WHERE ${where}
-      ORDER BY n.published_at DESC,n.id DESC LIMIT 3`).bind(...values).all<NewsRow>();
-    return { items: (rows.results || []).map(item) };
+      ORDER BY ${publicPublishedAt} DESC,n.id DESC LIMIT 3`).bind(...values).all<NewsRow>();
+    return { items: (rows.results || []).map(item), sync };
   }
   if (topic) { where += " AND n.topic=?"; values.push(topic); }
   if (relevance) { where += " AND n.relevance=?"; values.push(relevance); }
@@ -83,7 +93,7 @@ export async function listPublicNews(database: CommunityDatabase, params: URLSea
   const [rows, topics] = await Promise.all([
     database.prepare(`SELECT ${columns} ${publicFrom} WHERE ${where}
       ORDER BY CASE WHEN n.relevance='urgente' THEN 0 ELSE 1 END,
-      n.featured DESC,n.published_at DESC,n.id DESC LIMIT ? OFFSET ?`)
+      n.featured DESC,${publicPublishedAt} DESC,n.id DESC LIMIT ? OFFSET ?`)
       .bind(...values, NEWS_PAGE_SIZE + 1, page * NEWS_PAGE_SIZE).all<NewsRow>(),
     database.prepare(`SELECT DISTINCT n.topic ${publicFrom} WHERE ${publicWhere}
       AND n.topic IS NOT NULL AND trim(n.topic)<>'' ORDER BY n.topic LIMIT 40`)
@@ -91,7 +101,7 @@ export async function listPublicNews(database: CommunityDatabase, params: URLSea
   ]);
   const results = rows.results || [];
   return { items: results.slice(0, NEWS_PAGE_SIZE).map(item), nextPage: results.length > NEWS_PAGE_SIZE ? page + 1 : null,
-    topics: (topics.results || []).map((row) => row.topic) };
+    topics: (topics.results || []).map((row) => row.topic), sync };
 }
 
 export async function publicNewsDetail(database: CommunityDatabase, newsId: string, now = new Date()) {

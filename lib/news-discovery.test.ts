@@ -92,7 +92,8 @@ test("candidata descubierta no se publica sola, se actualiza sin duplicar ni pis
     const visibleNow = new Date(Date.parse(String(raw.prepare("SELECT published_at FROM news_items WHERE id=?").get(id)!.published_at)) + 1000);
     const list = await listPublicNews(database, new URLSearchParams(), visibleNow);
     assert.equal(list.items.find((item) => item.id === id)?.primarySource.url, article.url);
-    assert.equal((await listPublicNews(database, new URLSearchParams("home=1"), visibleNow)).items[0]?.id, id);
+    assert.equal((await listPublicNews(database, new URLSearchParams("home=1"), visibleNow)).items[0]?.id, undefined,
+      "una importación antigua no se promociona como noticia reciente en Inicio");
     assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_items").get()!.n, 1);
     assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_sources").get()!.n, 1);
   } finally { raw.close(); }
