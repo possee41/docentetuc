@@ -1,7 +1,6 @@
 # Comunicados — validación final del candidato
 
-**Corte:** 02/12/2026 UTC. **Suite final pendiente** hasta ejecutar el commit de
-este registro. Esta nota complementa y corrige los estados históricos de
+**Corte:** 02/12/2026 UTC. Esta nota complementa y corrige los estados históricos de
 `comunicados-quota-optimization-2026-12-01.md`.
 
 ## Referencias confirmadas en producción
@@ -119,3 +118,15 @@ IDs, duplicados, leases, lecturas/escrituras y salud de endpoints; cerrar la
 concesión aun ante fallo; comparar el consumo post-corrida; no activar el cron
 hasta completar una ventana diaria observada y aprobar explícitamente la
 protección compartida.
+
+## Suite local final
+
+- Suite completa `node --experimental-strip-types --test lib/*.test.ts`:
+  **612/612** aprobadas.
+- Focal runner/checkpoint/guarda/compatibilidad histórica:
+  **35/35** aprobadas.
+- Benchmark Workerd D1 aislado: resultados equivalentes, **95,98%** menos filas
+  leídas agregadas, cero escrituras.
+- Las dos pruebas Miniflare que habían fallado de forma transitoria pasan en la
+  suite completa final. El guard de release también pasó con el checkout
+  limpio; no se debilitó.
