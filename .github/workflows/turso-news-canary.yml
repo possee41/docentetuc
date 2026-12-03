@@ -1,0 +1,176 @@
+name: Turso Noticias canary page
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation_id:
+        description: Stable operation ID reused to resume this canary
+        required: true
+        type: string
+      candidate_sha:
+        description: Exact reviewed commit SHA on the authorized candidate branch
+        required: true
+        type: string
+      entity:
+        description: Transfer or reconcile one bounded News entity page
+        required: true
+        type: choice
+        options: [news_item, news_source, news_reconcile]
+      direction:
+        description: Forward canary copy or guarded inverse recovery
+        required: true
+        default: d1-to-turso
+        type: choice
+        options: [d1-to-turso, turso-to-d1]
+      execute:
+        description: Execute one approved 100-row maximum page after both preflights pass
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cloudflare-account-resource-writes
+  cancel-in-progress: false
+
+jobs:
+  identity:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the reviewed candidate SHA and a stable operation ID
+        env:
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          [[ "$OPERATION_ID" =~ ^[A-Za-z0-9:_-]{6,100}$ ]]
+          [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
+
+  cloudflare:
+    needs: identity
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-cloudflare-read
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Require the reviewed candidate SHA before exposing metrics token
+        env:
+          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
+        run: test "$REVIEWED_SHA" = "$GITHUB_SHA"
+      - name: Read fresh Cloudflare quotas
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
+        run: node scripts/cloudflare-resource-analytics-report.mjs
+      - name: Attest the current operation
+        env:
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: node scripts/create-provider-preflight-attestation.mjs --provider cloudflare --report cloudflare-usage.json --output cloudflare-attestation.json
+      - uses: actions/upload-artifact@v4
+        with: { name: preflight-cloudflare, path: '*cloudflare*.json', if-no-files-found: error }
+
+  turso:
+    needs: identity
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-turso-read
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Require the reviewed candidate SHA before exposing usage token
+        env:
+          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
+        run: test "$REVIEWED_SHA" = "$GITHUB_SHA"
+      - name: Read fresh organization-wide Turso quotas
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+          TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_USAGE_MAX_PERCENT: '75'
+          TURSO_USAGE_REPORT_FILE: turso-usage.json
+        run: node scripts/check-turso-free-usage.mjs
+      - name: Attest the current operation
+        env:
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: node scripts/create-provider-preflight-attestation.mjs --provider turso --report turso-usage.json --output turso-attestation.json
+      - uses: actions/upload-artifact@v4
+        with: { name: preflight-turso, path: '*turso*.json', if-no-files-found: error }
+
+  paired-preflight:
+    needs: [identity, cloudflare, turso]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: actions/download-artifact@v4
+        with: { pattern: preflight-*, path: provider-reports, merge-multiple: true }
+      - name: Verify fresh paired budgets for the same run, SHA and operation
+        env:
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          PREFLIGHT_CLOUDFLARE: provider-reports/cloudflare-attestation.json
+          PREFLIGHT_TURSO: provider-reports/turso-attestation.json
+        run: node scripts/verify-provider-preflight-pair.mjs --cloudflare "$PREFLIGHT_CLOUDFLARE" --turso "$PREFLIGHT_TURSO"
+      - uses: actions/upload-artifact@v4
+        with: { name: paired-news-canary-preflight, path: provider-reports/*.json, if-no-files-found: error }
+
+  transfer-page:
+    if: inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    needs: [identity, cloudflare, turso, paired-preflight]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-apply
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with: { version: 11.19.0 }
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with: { name: paired-news-canary-preflight, path: provider-reports }
+      - name: Require protected apply environment approval
+        env:
+          APPLY_APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
+          ROLLBACK_APPROVED: ${{ vars.TURSO_CANARY_ROLLBACK_APPROVED }}
+          DIRECTION: ${{ inputs.direction }}
+          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
+        run: |
+          test "$REVIEWED_SHA" = "$GITHUB_SHA"
+          if [[ "$DIRECTION" == "d1-to-turso" ]]; then test "$APPLY_APPROVED" = true
+          else test "$ROLLBACK_APPROVED" = true; fi
+      - name: Copy one resumable public News page
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          TURSO_NEWS_CANARY_REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
+          NEWS_CANARY_ENTITY: ${{ inputs.entity }}
+          NEWS_CANARY_DIRECTION: ${{ inputs.direction }}
+          TURSO_CANARY_APPLY_APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
+          TURSO_CANARY_ROLLBACK_APPROVED: ${{ vars.TURSO_CANARY_ROLLBACK_APPROVED }}
+          CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
+          TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
+          D1_READ_TOKEN: ${{ inputs.direction == 'd1-to-turso' && secrets.D1_READ_TOKEN || '' }}
+          D1_WRITE_TOKEN: ${{ inputs.direction == 'turso-to-d1' && secrets.D1_WRITE_TOKEN || '' }}
+          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          TURSO_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
+          TURSO_SYNC_AUTH_TOKEN: ${{ secrets.TURSO_SYNC_AUTH_TOKEN }}
+        run: node scripts/run-news-turso-canary-page.mjs
