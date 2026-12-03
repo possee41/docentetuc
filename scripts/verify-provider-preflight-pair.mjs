@@ -13,9 +13,14 @@ export function verifyProviderPreflightPair({cloudflare,turso,operationId,candid
     if(!Number.isFinite(observed)||age< -30_000||age>maxAgeMs)failures.push(`${provider.toUpperCase()}_ATTESTATION_STALE`);
     if(item.decision!=="allow")failures.push(`${provider.toUpperCase()}_GUARD_DENIED`);
   }
-  if(cloudflare?.safeToStart!==true||cloudflare?.workersBudgetOk!==true||cloudflare?.storageStatus!=="OK"||
-    !Number.isFinite(cloudflare?.d1MetricAgeMs)||!Number.isFinite(cloudflare?.d1MaximumAgeMs)||
-    cloudflare.d1MetricAgeMs<0||cloudflare.d1MetricAgeMs>cloudflare.d1MaximumAgeMs)failures.push("CLOUDFLARE_BUDGET_INVALID");
+  if(cloudflare?.safeToStart!==true||cloudflare?.d1BudgetOk!==true||cloudflare?.workersBudgetOk!==true||cloudflare?.storageStatus!=="OK"||
+    cloudflare?.d1GapBudgetApplied!==true||!Number.isSafeInteger(cloudflare?.d1UnobservedIntervals)||cloudflare.d1UnobservedIntervals<0||
+    !Number.isSafeInteger(cloudflare?.d1GapReserveRowsRead)||cloudflare.d1GapReserveRowsRead<0||
+    !Number.isSafeInteger(cloudflare?.d1GapReserveRowsWritten)||cloudflare.d1GapReserveRowsWritten<0||
+    !Number.isFinite(cloudflare?.d1MaximumUnobservedGapMs)||cloudflare.d1MaximumUnobservedGapMs<=0||
+    !Number.isFinite(parseDate(cloudflare?.d1QueryCompletedAt))||
+    now-parseDate(cloudflare?.d1QueryCompletedAt)>maxAgeMs||now-parseDate(cloudflare?.d1QueryCompletedAt)<-30_000)
+    failures.push("CLOUDFLARE_BUDGET_INVALID");
   if(turso?.organization!=="possee41"||turso?.scope!=="organization"||turso?.organizationBudgetEnforced!==true||
     turso?.freePlanConfirmed!==true||turso?.plan!=="free"||turso?.overages!==false||
     !Array.isArray(turso?.metrics)||turso.metrics.length!==4||turso.metrics.some(metric=>!Number.isFinite(Number(metric.percent))||Number(metric.percent)>=Number(turso.maxPercent||75)))

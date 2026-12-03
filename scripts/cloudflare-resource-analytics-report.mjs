@@ -168,8 +168,9 @@ export async function createCloudflareUsageReport({ token, account = DEFAULT_ACC
       observedDate: Object.values(byDatabase).map(db => db.date).sort().at(-1) };
   });
   return {
-    generatedAt: until, utcDayStart: since, account, source: process.env.QUOTA_SOURCE || "manual-report",
+    generatedAt: new Date().toISOString(), utcDayStart: since, account, source: process.env.QUOTA_SOURCE || "manual-report",
     d1: { ...d1Budget, groups: d1Usage.groups, byDatabase: d1Usage.byDatabase,
+      queryCompletedAt: d1Usage.queryCompletedAt, ingestionFreshness: d1Usage.ingestionFreshness,
       accountFreeStorageLimitBytes: 5 * 1024 ** 3, storage },
     workers: { ...workers, coverage: "Adaptive Analytics; metric coverage is subject to Cloudflare's sampling/ingestion window" },
     durableObjects,

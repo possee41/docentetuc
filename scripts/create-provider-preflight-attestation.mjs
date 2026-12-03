@@ -13,8 +13,12 @@ const common={provider,operationId,candidateSha,runId:process.env.GITHUB_RUN_ID|
 let attestation;
 if(provider==="cloudflare"){
   attestation={...common,decision:report.safeToStart===true?"allow":"deny",safeToStart:report.safeToStart===true,
-    d1Reason:report.d1?.reason||null,d1MetricAgeMs:report.d1?.metricAgeMs??null,
-    d1MaximumAgeMs:report.limits?.policy?.d1?.maxMetricAgeMs??null,
+    d1Reason:report.d1?.reason||null,d1BudgetOk:report.d1?.ok===true,
+    d1LatestActivityAt:report.d1?.latestActivityAt||null,d1ActivityAgeMs:report.d1?.activityAgeMs??null,
+    d1UnobservedIntervals:report.d1?.unobservedIntervals??null,d1GapBudgetApplied:report.d1?.gapBudgetApplied===true,
+    d1GapReserveRowsRead:report.d1?.gapReserveRowsRead??null,d1GapReserveRowsWritten:report.d1?.gapReserveRowsWritten??null,
+    d1MaximumUnobservedGapMs:report.limits?.policy?.d1?.maxUnobservedGapMs??null,
+    d1QueryCompletedAt:report.d1?.queryCompletedAt||null,
     workersBudgetOk:report.workers?.budget?.ok===true,storageStatus:report.d1?.storage?.status||null,sourceSha:report.sourceSha||process.env.GITHUB_SHA||""};
 }else{
   const allowed=report.scope==="organization"&&report.organizationBudgetEnforced===true&&report.subscription?.freePlanConfirmed===true&&
