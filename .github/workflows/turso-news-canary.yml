@@ -15,7 +15,7 @@ on:
         description: Transfer or reconcile one bounded News entity page
         required: true
         type: choice
-        options: [news_item, news_source, news_reconcile]
+        options: [news_item, news_source, news_reconcile, news_reconcile_check]
       direction:
         description: Forward canary copy or guarded inverse recovery
         required: true
@@ -45,10 +45,15 @@ jobs:
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          ENTITY: ${{ inputs.entity }}
         run: |
           [[ "$OPERATION_ID" =~ ^[A-Za-z0-9:_-]{6,100}$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
+          if [[ "$ENTITY" == 'news_reconcile_check' ]]; then
+            test "$OPERATION_ID" = 'news-catalog-reconcile-v1'
+            test '${{ inputs.direction }}' = 'd1-to-turso'
+          fi
 
   cloudflare:
     needs: identity
@@ -149,11 +154,14 @@ jobs:
         env:
           APPLY_APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
           ROLLBACK_APPROVED: ${{ vars.TURSO_CANARY_ROLLBACK_APPROVED }}
+          RECONCILE_APPROVED: ${{ vars.TURSO_NEWS_RECONCILE_APPROVED }}
           DIRECTION: ${{ inputs.direction }}
+          ENTITY: ${{ inputs.entity }}
           REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
         run: |
           test "$REVIEWED_SHA" = "$GITHUB_SHA"
-          if [[ "$DIRECTION" == "d1-to-turso" ]]; then test "$APPLY_APPROVED" = true
+          if [[ "$DIRECTION" == "d1-to-turso" && "$ENTITY" == "news_reconcile_check" ]]; then test "$RECONCILE_APPROVED" = true
+          elif [[ "$DIRECTION" == "d1-to-turso" ]]; then test "$APPLY_APPROVED" = true
           else test "$ROLLBACK_APPROVED" = true; fi
       - name: Copy one resumable public News page
         env:
@@ -167,8 +175,11 @@ jobs:
           TURSO_NEWS_CANARY_REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
           NEWS_CANARY_ENTITY: ${{ inputs.entity }}
           NEWS_CANARY_DIRECTION: ${{ inputs.direction }}
+          ENTITY: ${{ inputs.entity }}
           TURSO_CANARY_APPLY_APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
           TURSO_CANARY_ROLLBACK_APPROVED: ${{ vars.TURSO_CANARY_ROLLBACK_APPROVED }}
+          NEWS_RECONCILE_APPROVED: ${{ vars.TURSO_NEWS_RECONCILE_APPROVED }}
+          NEWS_RECONCILE_OPERATION_ID: ${{ inputs.operation_id }}
           CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
           TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
           D1_READ_TOKEN: ${{ inputs.direction == 'd1-to-turso' && secrets.D1_READ_TOKEN || '' }}
@@ -176,8 +187,17 @@ jobs:
           D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
           TURSO_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
-          TURSO_SYNC_AUTH_TOKEN: ${{ secrets.TURSO_SYNC_AUTH_TOKEN }}
-        run: node scripts/run-news-turso-canary-page.mjs
+          TURSO_SYNC_AUTH_TOKEN: ${{ inputs.entity != 'news_reconcile_check' && secrets.TURSO_SYNC_AUTH_TOKEN || '' }}
+          TURSO_READ_AUTH_TOKEN: ${{ secrets.TURSO_READ_AUTH_TOKEN }}
+        run: |
+          if [[ "$ENTITY" == 'news_reconcile_check' ]]; then node scripts/reconcile-news-turso.mjs
+          else node scripts/run-news-turso-canary-page.mjs; fi
+      - name: Require exact public News reconciliation
+        if: ${{ inputs.entity == 'news_reconcile_check' }}
+        run: node -e "const r=require('./news-reconciliation-report.json');if(r.match!==true)process.exit(1)"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && hashFiles('d1-receipt.json') != '' }}
-        with: { name: d1-resource-receipt, path: d1-receipt.json, retention-days: 3 }
+        with: { name: d1-resource-receipt, path: d1-receipt.json, retention-days: 90 }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('news-reconciliation-report.json') != '' }}
+        with: { name: news-reconciliation-report, path: news-reconciliation-report.json, retention-days: 90 }

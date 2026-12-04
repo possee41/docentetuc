@@ -11,15 +11,15 @@ const row = { id: "sime:1", source: "SIME", external_id: "1", kind: "vacante", c
   removed_at: null, circuit_confidence: 0 };
 
 function setup(events, { failAck = false } = {}) {
-  const calls = { client: [], deletedThrough: null, closed: false };
+  const calls = { client: [], deletedThrough: null, deletedIds: null, outboxQuery: "", closed: false };
   const client = {
     async execute(statement) { calls.client.push(statement); return { rows: statement.sql.startsWith("UPDATE") && statement.sql.includes("RETURNING") ? [{ owner: "owner" }] : [] }; },
     async batch(statements) { calls.client.push(...statements); },
     close() { calls.closed = true; },
   };
-  const DB = { prepare() {
-    return { async all() { return { results: events, meta: { rows_read: events.length } }; },
-      bind(id) { return { async run() { if (failAck) throw new Error("synthetic D1 ack failure"); calls.deletedThrough = id; return { meta: { rows_written: events.length } }; } }; } };
+  const DB = { prepare(sql) {
+    return { async all() { calls.outboxQuery = sql; return { results: events, meta: { rows_read: events.length } }; },
+      bind(...ids) { return { async run() { if (failAck) throw new Error("synthetic D1 ack failure"); calls.deletedIds = ids; calls.deletedThrough = ids[0]; return { meta: { rows_written: events.length } }; } }; } };
   } };
   return { calls, client, DB };
 }
@@ -96,4 +96,19 @@ test("el consumidor publica el checkpoint reducido de FDCI sin cursor ni errores
   assert.equal(result.status, "ok");
   assert.ok(fixture.calls.client.some(item => item.sql?.startsWith("INSERT INTO fdci_import_checkpoint_public")));
   assert.doesNotMatch(JSON.stringify(fixture.calls.client), /after_key|upper_key|last_error_code|failures/i);
+});
+
+test("el modo Noticias conserva eventos de otros catálogos y confirma solo sus propios IDs", async () => {
+  const news = { id: "news:2", origin_publication_id: null, status: "published", editorial_title: "Pública",
+    editorial_summary: "", editorial_body: null, topic: null, relevance: "informativa", featured: 0,
+    valid_from: null, valid_until: null, published_at: "2026-12-04", replaced_by_news_id: null,
+    hero_image_url: null, hero_image_alt: null, hero_image_credit: null, hero_image_source_url: null,
+    hero_image_rights_note: null, hero_image_rights_url: null, created_at: "2026-12-04", updated_at: "2026-12-04" };
+  const fixture = setup([{ id: 7, entity_type: "news_item", entity_id: news.id, operation: "upsert", payload_json: JSON.stringify(news) }]);
+  const result = await syncPublicCatalogOutbox({ ...env(fixture.DB), TURSO_OUTBOX_SCOPE: "news" }, {
+    checkResourceBudget: budget, createClient: () => fixture.client, now: () => 1_000, randomUUID: () => "owner" });
+  assert.equal(result.status, "ok");
+  assert.match(fixture.calls.outboxQuery, /WHERE entity_type IN \('news_item','news_source'\)/);
+  assert.ok(fixture.calls.client.some(statement => statement.sql?.startsWith("INSERT INTO news_items")));
+  assert.deepEqual(fixture.calls.deletedIds, [7]);
 });

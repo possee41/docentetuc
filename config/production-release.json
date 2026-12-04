@@ -37,6 +37,6 @@
   "expectedCrons": ["*/5 * * * *"],
   "requiredArtifact": ["dist/server/worker-entry.mjs", "dist/server/index.js", "dist/client/_next/static"],
   "functionalTests": ["lib/news-admin.test.ts", "lib/news-discovery.test.ts", "lib/public-news.test.ts", "lib/board-page.test.ts", "lib/legacy-recovery-ui.test.ts"],
-  "migrationDigest": "7e5b506fe2e9db48c10fbcdd9c35596cbebf72ea49beaddf44f199a19ad88ce2",
+  "migrationDigest": "58137689afe32bfc2849d0893bccc7965f2d904a9b6af7b0e66e5e8bcd4326fd",
   "migrationCount": 37
 }

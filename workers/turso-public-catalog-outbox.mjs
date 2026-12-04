@@ -80,6 +80,8 @@ async function acquireLock(client, owner, now) {
 
 export async function syncPublicCatalogOutbox(env, dependencies = {}) {
   if (env.TURSO_OUTBOX_SYNC_ENABLED !== "true") return { status: "disabled" };
+  const newsOnly = env.TURSO_OUTBOX_SCOPE === "news";
+  if (env.TURSO_OUTBOX_SCOPE && !newsOnly) throw new Error("TURSO_OUTBOX_SCOPE_INVALID");
   if (!env.DB || !env.TURSO_DATABASE_URL || !env.TURSO_SYNC_AUTH_TOKEN || !env.TURSO_PLATFORM_READ_TOKEN)
     throw new Error("TURSO_OUTBOX_NOT_CONFIGURED");
   const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env, dependencies.fetcher || fetch);
@@ -90,7 +92,8 @@ export async function syncPublicCatalogOutbox(env, dependencies = {}) {
   try {
     locked = await acquireLock(client, owner, now);
     if (!locked) return { status: "busy" };
-    const batch = await env.DB.prepare(`SELECT id,entity_type,entity_id,operation,payload_json FROM turso_public_catalog_outbox ORDER BY id LIMIT ${BATCH_SIZE}`).all();
+    const batch = await env.DB.prepare(`SELECT id,entity_type,entity_id,operation,payload_json FROM turso_public_catalog_outbox
+      ${newsOnly ? "WHERE entity_type IN ('news_item','news_source')" : ""} ORDER BY id LIMIT ${BATCH_SIZE}`).all();
     const rowsRead = Number(batch.meta?.rows_read);
     if (!Number.isSafeInteger(rowsRead) || rowsRead < 0 || rowsRead > MAX_D1_ROWS_READ) return { status: "d1_read_budget" };
     if (batch.results.length > BATCH_SIZE) throw new Error("TURSO_OUTBOX_BATCH_LIMIT");
@@ -129,8 +132,9 @@ export async function syncPublicCatalogOutbox(env, dependencies = {}) {
     }
     // The remote transaction commits before the local ack. If D1 ack fails,
     // retry replays the same stable IDs and content hashes idempotently.
-    const lastId = events.at(-1).id;
-    const ack = await env.DB.prepare("DELETE FROM turso_public_catalog_outbox WHERE id<=?").bind(lastId).run();
+    const ack = newsOnly
+      ? await env.DB.prepare(`DELETE FROM turso_public_catalog_outbox WHERE id IN (${events.map(() => "?").join(",")})`).bind(...events.map(event => event.id)).run()
+      : await env.DB.prepare("DELETE FROM turso_public_catalog_outbox WHERE id<=?").bind(events.at(-1).id).run();
     const rowsWritten = Number(ack.meta?.rows_written);
     if (Number.isSafeInteger(rowsWritten) && (rowsWritten < 0 || rowsWritten > MAX_D1_ROWS_WRITTEN))
       throw new Error("TURSO_OUTBOX_D1_ACK_METRIC_INVALID");

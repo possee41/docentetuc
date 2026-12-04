@@ -5,7 +5,7 @@ import test from "node:test";
 
 const columns = `id TEXT PRIMARY KEY,source TEXT,external_id TEXT,kind TEXT,category TEXT,title TEXT,summary TEXT,level TEXT,area TEXT,junta TEXT,location TEXT,shift TEXT,character TEXT,starts_at TEXT,ends_at TEXT,status TEXT,official_url TEXT,content_hash TEXT,source_updated_at TEXT,first_seen_at TEXT,updated_at TEXT,metadata TEXT,circuit TEXT,source_circuit_raw TEXT,circuit_inference_source TEXT,last_seen_at TEXT,last_changed_at TEXT,source_published_at TEXT,registration_open_at TEXT,registration_close_at TEXT,expires_at TEXT,source_status TEXT,normalized_status TEXT,removed_at TEXT,circuit_confidence REAL`;
 
-test("D1 outbox triggers publish stable public IDs and tombstones in the source transaction", () => {
+test("D1 news outbox emits public stable IDs and tombstones without queueing other catalogs", () => {
   const db = new DatabaseSync(":memory:");
   try {
     db.exec(`CREATE TABLE publications(${columns});
@@ -20,16 +20,12 @@ test("D1 outbox triggers publish stable public IDs and tombstones in the source 
       VALUES(?,?,?,?,?,?,?,NULL)`);
     insert.run("sime:1", "SIME", "vacante", "SIME", "Vacante sintética", "a", "{}");
     let events = db.prepare("SELECT * FROM turso_public_catalog_outbox ORDER BY id").all();
-    assert.equal(events.length, 1);
-    assert.equal(events[0].entity_id, "sime:1");
-    assert.equal(events[0].operation, "upsert");
-    assert.equal(JSON.parse(events[0].payload_json).id, "sime:1");
+    assert.equal(events.length, 0);
 
     db.prepare("UPDATE publications SET content_hash='b',title='Vacante actualizada' WHERE id='sime:1'").run();
     db.prepare("UPDATE publications SET removed_at='2026-12-02' WHERE id='sime:1'").run();
     events = db.prepare("SELECT * FROM turso_public_catalog_outbox ORDER BY id").all();
-    assert.deepEqual(events.map(row => row.operation), ["upsert", "upsert", "delete"]);
-    assert.equal(events.at(-1).payload_json, null);
+    assert.equal(events.length, 0);
 
     insert.run("private:1", "private", "private", "private", "Private synthetic", "a", "{}");
     insert.run("official:1", "SIME", "vacante", "SIME", "Official canonical", "a", JSON.stringify({ official: { canonicalId: "x" } }));
@@ -49,13 +45,8 @@ test("D1 outbox triggers publish stable public IDs and tombstones in the source 
     db.prepare("DELETE FROM sync_state WHERE source='SIME'").run();
     const allEvents = db.prepare("SELECT entity_type,entity_id,operation,payload_json FROM turso_public_catalog_outbox ORDER BY id").all();
     assert.deepEqual(allEvents.map(row => [row.entity_type,row.entity_id,row.operation]), [
-      ["publication","sime:1","upsert"],["publication","sime:1","upsert"],["publication","sime:1","delete"],
       ["news_item","news:1","upsert"],["news_source","source:1","upsert"],
       ["news_source","source:1","delete"],["news_item","news:1","delete"],
-      ["junta_checkpoint","pad-primaria","upsert"],["junta_checkpoint","pad-primaria","upsert"],["sync_state","SIME","upsert"],
-      ["fdci_checkpoint","1","upsert"],["junta_checkpoint","pad-primaria","delete"],["sync_state","SIME","delete"],
     ]);
-    assert.doesNotMatch(allEvents.find(row => row.entity_type==="junta_checkpoint").payload_json, /private_cursor|lease-secret|error_code/i);
-    assert.doesNotMatch(allEvents.find(row => row.entity_type==="sync_state").payload_json, /private error|error_message/i);
   } finally { db.close(); }
 });
