@@ -45,3 +45,27 @@ test("successful prior transfers charge actual physical rows and missing receipt
   lost=true;
   assert.throws(()=>priorD1Usage({day,runId:"3",gh}),/receipt missing/);
 });
+
+test("cancelled rerun with no copy step does not block prior D1 usage", () => {
+  const day="2026-12-04", runs=[
+    {id:2,created_at:day+"T01:00:00Z",updated_at:day+"T02:00:00Z",status:"completed",run_attempt:2},
+    {id:3,created_at:day+"T01:00:00Z",updated_at:day+"T02:00:00Z",status:"completed",run_attempt:1},
+  ];
+  const gh=args=>JSON.stringify(args[1].includes("/runs?")
+    ? {total_count:2,workflow_runs:runs}
+    : {total_count:1,jobs:[{name:"transfer-page",conclusion:"cancelled",steps:[]}]});
+  assert.deepEqual(priorD1Usage({day,runId:"3",gh}),{rowsRead:0,rowsWritten:0});
+});
+
+test("cancelled copy step remains cost-unknown and blocks", () => {
+  const day="2026-12-04", runs=[
+    {id:2,created_at:day+"T01:00:00Z",updated_at:day+"T02:00:00Z",status:"completed",run_attempt:1},
+    {id:3,created_at:day+"T01:00:00Z",updated_at:day+"T02:00:00Z",status:"completed",run_attempt:1},
+  ];
+  const gh=args=>JSON.stringify(args[1].includes("/runs?")
+    ? {total_count:2,workflow_runs:runs}
+    : {total_count:1,jobs:[{name:"transfer-page",conclusion:"cancelled",steps:[
+      {name:"Copy one resumable public News page",conclusion:"cancelled"},
+    ]}]});
+  assert.throws(()=>priorD1Usage({day,runId:"3",gh}),/D1_OPERATION_COST_UNKNOWN/);
+});

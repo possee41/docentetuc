@@ -19,13 +19,17 @@ export function priorD1Usage({ runId, day, gh = args => execFileSync("gh", args,
     if (String(r.id) === runId || r.status === "queued" || r.status === "pending") continue;
     if (r.status !== "completed" || !Number.isFinite(Date.parse(r.updated_at))) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
     if (r.updated_at.slice(0,10) < day) continue;
-    if (r.run_attempt !== 1) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
-    const jobs = api(`actions/runs/${r.id}/jobs?per_page=100`);
+    if (!Number.isSafeInteger(r.run_attempt) || r.run_attempt < 1) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
+    // The runner rejects GITHUB_RUN_ATTEMPT !== 1 before constructing D1 REST.
+    // Account only for attempt 1; later retries cannot consume D1.
+    const jobs = api(`actions/runs/${r.id}/attempts/1/jobs?per_page=100`);
     if (jobs.total_count !== jobs.jobs.length) throw Error("D1_OPERATION_HISTORY_INCOMPLETE");
     const apply = jobs.jobs.find(j => j.name === "transfer-page");
     if (!apply) throw Error("D1_OPERATION_HISTORY_INCOMPLETE");
     if (apply.conclusion === "skipped") continue;
     const step = apply.steps?.find(s => s.name === "Copy one resumable public News page");
+    // A missing copy step means the runner never reached the only step that can query D1.
+    if (!step) continue;
     if (step?.conclusion === "skipped") continue;
     if (step?.conclusion !== "success") throw Error("D1_OPERATION_COST_UNKNOWN");
     const dir = mkdtempSync(join(tmpdir(),"news-d1-"));
