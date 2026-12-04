@@ -10,7 +10,8 @@ const freshGroup = (minutesAgo, rowsRead, rowsWritten, databaseId = "db-a") => (
   sum: { rowsRead, rowsWritten },
   dimensions: { databaseId, datetimeFifteenMinutes: new Date(now - minutesAgo * 60_000).toISOString() },
 });
-const evalBudget = options => evaluateD1Budget({ unobservedIntervals: 0, peakIntervalRowsRead: 0,
+const evalBudget = options => evaluateD1Budget({ unobservedIntervals: 0,
+  trailingUnobservedIntervals: options.unobservedIntervals ?? 0, peakIntervalRowsRead: 0,
   peakIntervalRowsWritten: 0, ...options });
 
 test("analytics cuenta todas las bases y conserva el timestamp de la última ventana", () => {
@@ -21,7 +22,8 @@ test("analytics cuenta todas las bases y conserva el timestamp de la última ven
   assert.equal(totals.rowsRead, 3000);
   assert.equal(totals.rowsWritten, 20);
   assert.equal(totals.latestTimestamp, now - 5 * 60_000);
-  assert.equal(totals.unobservedIntervals, 0);
+  assert.equal(totals.elapsedIntervals, 48);
+  assert.equal(totals.unobservedIntervals, 47);
   assert.equal(totals.peakIntervalRowsRead, 3000);
   assert.deepEqual([...totals.databases].sort(), ["db-a", "db-b"]);
   assert.equal(totals.groups, 2);
@@ -57,7 +59,7 @@ test("la edad de actividad no se confunde con frescura de ingestión y gaps gran
   assert.equal(future.reason, "ANALYTICS_FUTURE_TIMESTAMP");
 });
 
-test("un gap de 3.5 horas acumula reserva por intervalos y conserva margen según el presupuesto", () => {
+test("la reserva cubre todos los intervalos diarios no observados, entre y después de ejecuciones", () => {
   const queryAt = Date.parse("2026-12-02T13:00:00.000Z");
   const groups = Array.from({ length: 10 }, (_, index) => ({
     sum: { rowsRead: index === 9 ? 31_768 : 28_000, rowsWritten: index === 9 ? 2 : 1 },
@@ -66,13 +68,15 @@ test("un gap de 3.5 horas acumula reserva por intervalos y conserva margen segú
   const usage = sumD1AnalyticsGroups(groups, { now: queryAt });
   const result = evaluateD1Budget({ ...usage, rowsRead: 283_768, rowsWritten: 11,
     observedThrough: usage.latestInterval, now: queryAt });
-  assert.equal(usage.unobservedIntervals, 14);
+  assert.equal(usage.unobservedIntervals, 42);
+  assert.equal(usage.trailingUnobservedIntervals, 14);
   assert.equal(usage.activityAgeMs, 3.75 * 60 * 60_000);
-  assert.equal(result.gapReserveRowsRead, 729_176);
-  assert.equal(result.gapReserveRowsWritten, 14_588);
-  assert.equal(result.projectedRead, 4_112_944);
-  assert.equal(result.projectedWrite, 74_599);
-  assert.equal(result.ok, true);
+  assert.equal(result.gapReserveRowsRead, 2_187_528);
+  assert.equal(result.gapReserveRowsWritten, 43_764);
+  assert.equal(result.projectedRead, 5_571_296);
+  assert.equal(result.projectedWrite, 103_775);
+  assert.equal(result.reason, "D1_SHARED_BUDGET_INSUFFICIENT");
+  assert.equal(result.ok, false);
   assert.equal(result.gapBudgetApplied, true);
 });
 

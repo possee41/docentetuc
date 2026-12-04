@@ -8,7 +8,7 @@ const now = Date.parse("2026-12-02T12:00:00.000Z");
 const common = { operationId, candidateSha, runId: "123456", repository: "possee41/docentetuc",
   ref: "refs/heads/feat/turso-secondary-db", observedAt: new Date(now - 30_000).toISOString(), decision: "allow" };
 const cloudflare = { ...common, provider: "cloudflare", safeToStart: true, d1BudgetOk: true,
-  d1ActivityAgeMs: 3 * 60 * 60_000, d1UnobservedIntervals: 12, d1GapBudgetApplied: true,
+  d1ActivityAgeMs: 3 * 60 * 60_000, d1UnobservedIntervals: 12, d1TrailingUnobservedIntervals: 12, d1GapBudgetApplied: true,
   d1GapReserveRowsRead: 625_008, d1GapReserveRowsWritten: 12_504, d1MaximumUnobservedGapMs: 6 * 60 * 60_000,
   d1QueryCompletedAt: new Date(now - 30_000).toISOString(), workersBudgetOk: true, storageStatus: "OK" };
 const turso = { ...common, provider: "turso", organization: "possee41", scope: "organization", plan: "free", organizationBudgetEnforced: true,
@@ -24,6 +24,10 @@ test("accepts two fresh allow attestations bound to one operation and workflow r
   assert.equal(verify().ok, true);
 });
 
+test("accepts Turso's starter label when the Free tier is confirmed", () => {
+  assert.equal(verify(cloudflare, { ...turso, plan: "starter" }).ok, true);
+});
+
 test("rejects mismatched operation identity and stale evidence", () => {
   assert.ok(verify(cloudflare, { ...turso, operationId: "other-operation" }).failures.includes("TURSO_ATTESTATION_MISMATCH"));
   assert.ok(verify(cloudflare, { ...turso, observedAt: new Date(now - 11 * 60_000).toISOString() }).failures.includes("TURSO_ATTESTATION_STALE"));
@@ -32,6 +36,7 @@ test("rejects mismatched operation identity and stale evidence", () => {
 test("rejects a denied provider or a Cloudflare budget without complete gap accounting", () => {
   assert.ok(verify(cloudflare, { ...turso, decision: "deny" }).failures.includes("TURSO_GUARD_DENIED"));
   assert.ok(verify({ ...cloudflare, d1GapBudgetApplied: false }).failures.includes("CLOUDFLARE_BUDGET_INVALID"));
+  assert.ok(verify({ ...cloudflare, d1GapReserveRowsRead: 1 }).failures.includes("CLOUDFLARE_BUDGET_INVALID"));
   assert.ok(verify({ ...cloudflare, d1QueryCompletedAt: new Date(now - 11 * 60_000).toISOString() }).failures.includes("CLOUDFLARE_BUDGET_INVALID"));
   assert.ok(verify({ ...cloudflare, safeToStart: false }).failures.includes("CLOUDFLARE_BUDGET_INVALID"));
 });

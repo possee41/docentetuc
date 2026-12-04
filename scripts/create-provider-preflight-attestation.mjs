@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { tursoUsageAllowsPreflight } from "./turso-plan.mjs";
 
 const arg = key => { const index=process.argv.indexOf(key); return index<0?"":process.argv[index+1]||""; };
 const provider=arg("--provider"), operationId=process.env.OPERATION_ID||"", candidateSha=process.env.CANDIDATE_SHA||"", reportPath=arg("--report"), output=arg("--output");
@@ -15,15 +16,14 @@ if(provider==="cloudflare"){
   attestation={...common,decision:report.safeToStart===true?"allow":"deny",safeToStart:report.safeToStart===true,
     d1Reason:report.d1?.reason||null,d1BudgetOk:report.d1?.ok===true,
     d1LatestActivityAt:report.d1?.latestActivityAt||null,d1ActivityAgeMs:report.d1?.activityAgeMs??null,
-    d1UnobservedIntervals:report.d1?.unobservedIntervals??null,d1GapBudgetApplied:report.d1?.gapBudgetApplied===true,
+    d1UnobservedIntervals:report.d1?.unobservedIntervals??null,
+    d1TrailingUnobservedIntervals:report.d1?.trailingUnobservedIntervals??null,d1GapBudgetApplied:report.d1?.gapBudgetApplied===true,
     d1GapReserveRowsRead:report.d1?.gapReserveRowsRead??null,d1GapReserveRowsWritten:report.d1?.gapReserveRowsWritten??null,
     d1MaximumUnobservedGapMs:report.limits?.policy?.d1?.maxUnobservedGapMs??null,
     d1QueryCompletedAt:report.d1?.queryCompletedAt||null,
     workersBudgetOk:report.workers?.budget?.ok===true,storageStatus:report.d1?.storage?.status||null,sourceSha:report.sourceSha||process.env.GITHUB_SHA||""};
 }else{
-  const allowed=report.scope==="organization"&&report.organizationBudgetEnforced===true&&report.subscription?.freePlanConfirmed===true&&
-    report.subscription?.plan==="free"&&
-    report.subscription?.overages===false&&report.metrics?.length===4&&report.metrics.every(metric=>Number(metric.percent)<Number(report.maxPercent||75));
+  const allowed=tursoUsageAllowsPreflight(report);
   attestation={...common,decision:allowed?"allow":"deny",organization:report.organization||"",scope:report.scope||"unavailable",
     organizationBudgetEnforced:report.organizationBudgetEnforced===true,plan:report.subscription?.plan||"unknown",
     freePlanConfirmed:report.subscription?.freePlanConfirmed===true,overages:report.subscription?.overages??null,maxPercent:report.maxPercent??null,

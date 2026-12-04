@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { D1_FREE_LIMITS } from "./check-d1-free-budget.mjs";
 
 const validSha=value=>typeof value==="string"&&/^[a-f0-9]{40}$/.test(value);
 const parseDate=value=>Number.isFinite(Date.parse(value||""))?Date.parse(value):NaN;
@@ -15,14 +16,19 @@ export function verifyProviderPreflightPair({cloudflare,turso,operationId,candid
   }
   if(cloudflare?.safeToStart!==true||cloudflare?.d1BudgetOk!==true||cloudflare?.workersBudgetOk!==true||cloudflare?.storageStatus!=="OK"||
     cloudflare?.d1GapBudgetApplied!==true||!Number.isSafeInteger(cloudflare?.d1UnobservedIntervals)||cloudflare.d1UnobservedIntervals<0||
+    !Number.isSafeInteger(cloudflare?.d1TrailingUnobservedIntervals)||cloudflare.d1TrailingUnobservedIntervals<0||
+    cloudflare.d1TrailingUnobservedIntervals>cloudflare.d1UnobservedIntervals||
     !Number.isSafeInteger(cloudflare?.d1GapReserveRowsRead)||cloudflare.d1GapReserveRowsRead<0||
     !Number.isSafeInteger(cloudflare?.d1GapReserveRowsWritten)||cloudflare.d1GapReserveRowsWritten<0||
+    cloudflare.d1GapReserveRowsRead<cloudflare.d1UnobservedIntervals*Math.ceil(D1_FREE_LIMITS.rowsRead/96)||
+    cloudflare.d1GapReserveRowsWritten<cloudflare.d1UnobservedIntervals*Math.ceil(D1_FREE_LIMITS.rowsWritten/96)||
     !Number.isFinite(cloudflare?.d1MaximumUnobservedGapMs)||cloudflare.d1MaximumUnobservedGapMs<=0||
+    cloudflare.d1TrailingUnobservedIntervals*15*60_000>cloudflare.d1MaximumUnobservedGapMs||
     !Number.isFinite(parseDate(cloudflare?.d1QueryCompletedAt))||
     now-parseDate(cloudflare?.d1QueryCompletedAt)>maxAgeMs||now-parseDate(cloudflare?.d1QueryCompletedAt)<-30_000)
     failures.push("CLOUDFLARE_BUDGET_INVALID");
   if(turso?.organization!=="possee41"||turso?.scope!=="organization"||turso?.organizationBudgetEnforced!==true||
-    turso?.freePlanConfirmed!==true||turso?.plan!=="free"||turso?.overages!==false||
+    turso?.freePlanConfirmed!==true||!(["free","starter"].includes(String(turso?.plan||"").toLowerCase()))||turso?.overages!==false||
     !Array.isArray(turso?.metrics)||turso.metrics.length!==4||turso.metrics.some(metric=>!Number.isFinite(Number(metric.percent))||Number(metric.percent)>=Number(turso.maxPercent||75)))
     failures.push("TURSO_BUDGET_INVALID");
   return {ok:failures.length===0,operationId,candidateSha,runId:String(runId),repository,ref,checkedAt:new Date(now).toISOString(),failures};

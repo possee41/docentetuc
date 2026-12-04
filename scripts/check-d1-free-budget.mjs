@@ -33,6 +33,10 @@ const validCount = value => {
   return Number.isSafeInteger(number) && number >= 0 ? number : null;
 };
 const INTERVAL_MS = 15 * 60_000;
+const utcDayStartMs = now => {
+  const date = new Date(now);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+};
 
 export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT, now = Date.now() } = {}) {
   if (!Array.isArray(groups) || groups.length === 0) throw Error("ANALYTICS_NO_DATA");
@@ -43,7 +47,7 @@ export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT, now = Date.n
     const rowsWritten = validCount(group?.sum?.rowsWritten);
     const timestamp = Date.parse(group?.dimensions?.datetimeFifteenMinutes || "");
     const databaseId = group?.dimensions?.databaseId;
-    if (rowsRead === null || rowsWritten === null || !Number.isFinite(timestamp) || timestamp > now ||
+    if (rowsRead === null || rowsWritten === null || !Number.isFinite(timestamp) || timestamp < utcDayStartMs(now) || timestamp > now ||
         typeof databaseId !== "string" || !databaseId) {
       throw Error("ANALYTICS_INVALID");
     }
@@ -76,7 +80,9 @@ export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT, now = Date.n
   }, { rowsRead: 0, rowsWritten: 0, latestTimestamp: -Infinity, databases: new Set(), byDatabase: new Map(), intervals: new Map(), groups: 0 });
   const latestInterval = Math.floor(total.latestTimestamp / INTERVAL_MS) * INTERVAL_MS;
   const latestIntervalEnd = latestInterval + INTERVAL_MS;
-  const unobservedIntervals = Math.ceil(Math.max(0, now - latestIntervalEnd) / INTERVAL_MS);
+  const elapsedIntervals = Math.ceil(Math.max(0, now - utcDayStartMs(now)) / INTERVAL_MS);
+  const unobservedIntervals = Math.max(0, elapsedIntervals - total.intervals.size);
+  const trailingUnobservedIntervals = Math.ceil(Math.max(0, now - latestIntervalEnd) / INTERVAL_MS);
   const peakIntervalRowsRead = Math.max(...[...total.intervals.values()].map(bucket => bucket.rowsRead));
   const peakIntervalRowsWritten = Math.max(...[...total.intervals.values()].map(bucket => bucket.rowsWritten));
   total.byDatabase = Object.fromEntries([...total.byDatabase.entries()]
@@ -87,18 +93,20 @@ export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT, now = Date.n
     }]));
   const result = { ...total };
   delete result.intervals;
-  return { ...result, latestInterval, latestIntervalEnd, activityAgeMs: now - latestInterval, unobservedIntervals,
+  return { ...result, latestInterval, latestIntervalEnd, activityAgeMs: now - latestInterval, elapsedIntervals,
+    unobservedIntervals, trailingUnobservedIntervals,
     peakIntervalRowsRead, peakIntervalRowsWritten };
 }
 
 export function evaluateD1Budget({
-  rowsRead, rowsWritten, observedThrough, unobservedIntervals, peakIntervalRowsRead, peakIntervalRowsWritten, now = Date.now(),
+  rowsRead, rowsWritten, observedThrough, unobservedIntervals, trailingUnobservedIntervals, peakIntervalRowsRead, peakIntervalRowsWritten, now = Date.now(),
   policy = DEFAULT_D1_GUARD_POLICY, limits = D1_FREE_LIMITS,
 }) {
   const read = validCount(rowsRead), write = validCount(rowsWritten);
   const observed = typeof observedThrough === "number" ? observedThrough : Date.parse(observedThrough || "");
   if (read === null || write === null || !Number.isFinite(observed) || !Number.isFinite(now) ||
       !Number.isSafeInteger(unobservedIntervals) || unobservedIntervals < 0 ||
+      !Number.isSafeInteger(trailingUnobservedIntervals) || trailingUnobservedIntervals < 0 || trailingUnobservedIntervals > unobservedIntervals ||
       validCount(peakIntervalRowsRead) === null || validCount(peakIntervalRowsWritten) === null ||
       !policy || !limits || Object.values(policy).some(value => !Number.isFinite(value) || value < 0) ||
       Object.values(limits).some(value => !Number.isSafeInteger(value) || value <= 0)) {
@@ -107,12 +115,15 @@ export function evaluateD1Budget({
   const activityAgeMs = now - observed;
   if (activityAgeMs < 0) return { ok: false, reason: "ANALYTICS_FUTURE_TIMESTAMP", rowsRead: read, rowsWritten: write, activityAgeMs };
   const unobservedGapMs = unobservedIntervals * INTERVAL_MS;
-  if (!Number.isSafeInteger(unobservedGapMs) || unobservedGapMs > policy.maxUnobservedGapMs) {
+  const trailingUnobservedGapMs = trailingUnobservedIntervals * INTERVAL_MS;
+  if (!Number.isSafeInteger(unobservedGapMs) || !Number.isSafeInteger(trailingUnobservedGapMs) ||
+      trailingUnobservedGapMs > policy.maxUnobservedGapMs) {
     return { ok: false, reason: "ANALYTICS_GAP_TOO_LARGE", rowsRead: read, rowsWritten: write, activityAgeMs,
-      unobservedIntervals, unobservedGapMs, maxUnobservedGapMs: policy.maxUnobservedGapMs };
+      unobservedIntervals, trailingUnobservedIntervals, unobservedGapMs, trailingUnobservedGapMs,
+      maxUnobservedGapMs: policy.maxUnobservedGapMs };
   }
 
-  // Missing trailing buckets may mean no D1 traffic or delayed Analytics ingestion.
+  // Missing buckets anywhere in this UTC-day snapshot may mean zero traffic or delayed ingestion.
   // Price each one at the larger of the observed peak bucket and daily quota / 96.
   const gapReserveRowsRead = unobservedIntervals * Math.max(validCount(peakIntervalRowsRead), Math.ceil(limits.rowsRead / 96));
   const gapReserveRowsWritten = unobservedIntervals * Math.max(validCount(peakIntervalRowsWritten), Math.ceil(limits.rowsWritten / 96));
@@ -135,7 +146,9 @@ export function evaluateD1Budget({
     latestIntervalEnd: new Date(observed + INTERVAL_MS).toISOString(),
     activityAgeMs,
     unobservedIntervals,
+    trailingUnobservedIntervals,
     unobservedGapMs,
+    trailingUnobservedGapMs,
     gapBudgetApplied: true,
     gapReserveRowsRead,
     gapReserveRowsWritten,
