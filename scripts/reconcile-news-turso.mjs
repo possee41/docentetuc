@@ -7,7 +7,7 @@ import { verifyProviderPreflightPair } from "./verify-provider-preflight-pair.mj
 import { priorD1Usage } from "./news-d1-usage-ledger.mjs";
 import { compareNewsRows, countNewsSourceOrphans, newsReconcileBudgets, NEWS_OUTBOX_WATERMARK_QUERY } from "./news-reconcile-policy.mjs";
 
-const env=process.env, pageSize=100, maxRows=50_000;
+const env=process.env, pageSize=100, maxRows=50_000, maxD1WindowReads=300;
 const definitions={news_item:{table:"news_items",key:"id",columns:"id origin_publication_id status editorial_title editorial_summary editorial_body topic relevance featured valid_from valid_until published_at replaced_by_news_id hero_image_url hero_image_alt hero_image_credit hero_image_source_url hero_image_rights_note hero_image_rights_url created_at updated_at".split(" ")},
   news_source:{table:"news_sources",key:"id",columns:"id news_item_id publication_id source_name source_title url normalized_url source_type is_primary position source_published_at created_at".split(" ")}};
 const fail=code=>{throw new Error(code)};
@@ -34,7 +34,7 @@ const d1=createD1Rest({accountId:env.D1_ACCOUNT_ID,databaseId:env.D1_DATABASE_ID
     !verifyProviderPreflightPair({cloudflare,turso,operationId,candidateSha:env.CANDIDATE_SHA,runId:env.GITHUB_RUN_ID,
       repository:env.GITHUB_REPOSITORY,ref:env.GITHUB_REF}).ok)fail("NEWS_RECONCILE_D1_BUDGET");}});
 const remote=createClient({url:env.TURSO_DATABASE_URL,authToken:env.TURSO_READ_AUTH_TOKEN});
-const d1ScanLimit=budgets.d1Reads;
+const d1ScanLimit=budgets.d1Reads-4;
 const sha=row=>createHash("sha256").update(JSON.stringify(row)).digest("hex");
 
 const report={schemaVersion:1,operationId,candidateSha:env.CANDIDATE_SHA,readOnly:true,
@@ -47,7 +47,7 @@ try{
   for(const [entity,definition] of Object.entries(definitions)){
     const d1Rows=new Map();let cursor="",done=false;
     while(!done){
-      if(d1.metrics().rowsRead>=d1ScanLimit)fail("NEWS_RECONCILE_D1_BUDGET");
+      if(d1.metrics().rowsRead+maxD1WindowReads>d1ScanLimit)fail("NEWS_RECONCILE_D1_BUDGET");
       const query=forwardNewsWindow(entity,cursor,pageSize),page=await d1.prepare(query.sql).bind(...query.args).all();
       for(const result of page.results){
         cursor="rowid:"+result.scan_position;
@@ -58,6 +58,7 @@ try{
     }
     const tursoRows=new Map();let after="";
     while(true){
+      if(report.turso.rowsRead+pageSize>budgets.tursoReads)fail("NEWS_RECONCILE_TURSO_BUDGET");
       const result=await remote.execute({sql:`SELECT ${definition.columns.join(",")} FROM ${definition.table} WHERE id>? ORDER BY id LIMIT ?`,args:[after,pageSize]});
       if(!Number.isSafeInteger(result.rowsRead)||result.rowsRead<0)fail("NEWS_RECONCILE_TURSO_METRICS_MISSING");
       report.turso.queries++;report.turso.rowsRead+=result.rowsRead;
