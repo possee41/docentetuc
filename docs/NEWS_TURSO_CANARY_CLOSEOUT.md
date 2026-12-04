@@ -1,5 +1,17 @@
 # Cierre operativo del canario de Noticias en Turso
 
+## Diagnóstico de Cloudflare del 4 de diciembre
+
+En Actions, el run 47227672091 devolvió 8 grupos con 283.768 lecturas y 11 escrituras el 3 de diciembre UTC. El 47261032803 terminó a las 03:42 UTC del día siguiente con `ANALYTICS_NO_DATA`. Su versión agrupaba bajo ese código tanto un arreglo vacío como un campo ausente. El informe previo 46813388656 del 2 de diciembre tenía 22 grupos en tres bases. Los contadores de esos días pertenecen a presupuestos UTC distintos.
+
+El despacho de diagnóstico usa `operation_id=cloudflare-diagnostics`, `execute=false`, el SHA revisado y el environment Cloudflare de lectura. El artefacto `preflight-cloudflare/cloudflare-usage.json` se guarda aun con presupuesto denegado. Incluye la ventana corriente por cuarto de hora, el agregado diario de cuenta, siete fechas por base, la primera parte del día del incidente hasta las 03:42 UTC, Workers y almacenamiento. Verificar por separado el estado de cada consulta. Si aparecen filas en la ventana histórica que estaba vacía, hay evidencia de disponibilidad posterior. Si solo el agregado diario contiene filas, comparar si corresponden a actividad posterior o a una diferencia de cobertura. Una ventana vacía con histórico legible acredita acceso al dataset pero deja indeterminados tráfico y retraso. Los resultados de diagnóstico por sí solos nunca habilitan el traslado.
+
+El presupuesto conserva sus reservas para tráfico web, concurrencia, retrasos y huecos diarios. Antes de transferir, el ejecutor consulta el historial del workflow y suma los recibos de consumo físico de las páginas previas del día, incluso si Analytics ya las incluyó. Un intento fallido de costo desconocido, un recibo ausente o un historial incompleto bloquean el siguiente. La exclusión mutua de Actions cubre la revisión y el traslado. El límite previo al HTTP es una consulta D1 hacia Turso o seis solicitudes D1 en recuperación, con hasta 201 sentencias por lote inverso. Siguen vigentes 100 filas lógicas por página, 500 por operación y 10 MiB. D1 comunica las filas físicas después de cada respuesta: una sola consulta puede superar la reserva. En ese caso se detienen las solicitudes posteriores. Un error después de confirmar una escritura requiere revisar el checkpoint.
+
+Como alternativa sin SQL productivo, un respaldo existente puede prepararse fuera de línea si tiene fecha, origen, hash, IDs editoriales estables, estados de publicación y vínculos de fuentes verificables. No se identificó un respaldo editorial con esos atributos en los artefactos inventariados. Las fuentes públicas permiten reconstruir candidatos para revisión, pero por sí solas no acreditan aprobaciones, retiros ni IDs existentes. Mantener el lector y el propietario editorial hasta conciliar una proyección verificable. Time Travel sobre producción requiere otra autorización.
+
+Referencias: [Billing de D1](https://developers.cloudflare.com/d1/observability/billing/) y [métricas y datasets](https://developers.cloudflare.com/d1/observability/metrics-analytics/). El panel y GraphQL comparten datos. Los metadatos de una consulta miden esa operación y el límite Free del proveedor se aplica a toda la cuenta.
+
 Este procedimiento se agrega al candidato de Etapa 7. No autoriza por sí mismo acceso productivo, DDL, importación, despliegue, cron ni cambio de propietario.
 
 ## Componentes implementados

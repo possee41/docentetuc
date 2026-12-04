@@ -3,7 +3,8 @@ import { createD1Rest } from "./d1-rest.mjs";
 import { verifyProviderPreflightPair } from "./verify-provider-preflight-pair.mjs";
 import { createTursoPublicDatabase } from "../workers/turso-public-owner.mjs";
 import { NEWS_CANARY_LIMITS, reconcilePublicNewsFromTurso, runPublicCatalogTransfer } from "../workers/turso-catalog-transfer.mjs";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { priorD1Usage } from "./news-d1-usage-ledger.mjs";
 
 const fail = code => { throw new Error(code); };
 const env = process.env;
@@ -32,7 +33,23 @@ for (const [key,value] of [["D1 access token",d1Token],["D1_ACCOUNT_ID",env.D1_A
   ["TURSO_DATABASE_URL",env.TURSO_DATABASE_URL],["TURSO_SYNC_AUTH_TOKEN",env.TURSO_SYNC_AUTH_TOKEN]])
   if (!value) fail(`NEWS_CANARY_CONFIGURATION_MISSING:${key}`);
 
-const d1Db = createD1Rest({ accountId: env.D1_ACCOUNT_ID, databaseId: env.D1_DATABASE_ID, token: d1Token, minRequestIntervalMs: 100 });
+const day = new Date().toISOString().slice(0,10);
+if (cloudflare.d1Day !== day || env.GITHUB_RUN_ATTEMPT !== "1") fail("D1_OPERATION_DAY_INVALID");
+const previous = priorD1Usage({runId:env.GITHUB_RUN_ID, day});
+if (![cloudflare.readHeadroom,cloudflare.writeHeadroom,cloudflare.runRowsRead,cloudflare.runRowsWritten]
+    .every(n => Number.isSafeInteger(n) && n >= 0) ||
+    previous.rowsRead >= cloudflare.readHeadroom || previous.rowsWritten >= cloudflare.writeHeadroom)
+  fail("D1_CUMULATIVE_BUDGET_DENIED");
+const d1Db = createD1Rest({ accountId: env.D1_ACCOUNT_ID, databaseId: env.D1_DATABASE_ID, token: d1Token, minRequestIntervalMs: 100,
+  // Forward: one source page. Inverse: at most two prerequisites, state read/init, page and batch.
+  maxRequests:direction === "d1-to-turso" ? 1 : 6,
+  maxBatchStatements: 2 * NEWS_CANARY_LIMITS.rowsPerRun + 1,
+  checkBudget: metrics => {
+    if (new Date().toISOString().slice(0,10) !== day || !verifyProviderPreflightPair({cloudflare,turso,operationId,candidateSha,
+      runId:env.GITHUB_RUN_ID,repository:env.GITHUB_REPOSITORY,ref:env.GITHUB_REF}).ok ||
+      metrics.rowsRead > cloudflare.runRowsRead || metrics.rowsWritten > cloudflare.runRowsWritten)
+      fail("D1_OPERATION_BUDGET_EXHAUSTED");
+  } });
 const client = createClient({ url: env.TURSO_DATABASE_URL, authToken: env.TURSO_SYNC_AUTH_TOKEN });
 const tursoDb = createTursoPublicDatabase(client);
 const sourceDb = direction === "d1-to-turso" ? d1Db : tursoDb;
@@ -69,4 +86,6 @@ try {
   process.exitCode=1;
 } finally {
   client.close();
+  await writeFile("d1-receipt.json", JSON.stringify({runId:env.GITHUB_RUN_ID, day, previous,
+    complete:!process.exitCode,...d1Db.metrics()}));
 }

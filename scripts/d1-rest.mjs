@@ -1,7 +1,8 @@
 // D1 REST transport for an external Node runner. No Worker executes the SQL.
 // The caller supplies an account-scoped D1 Read or D1 Write token. The database ID here
 // selects the target; it is not an authorization boundary for that token.
-export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, minRequestIntervalMs = 0 }) {
+export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, minRequestIntervalMs = 0, checkBudget,
+  maxRequests = Infinity, maxBatchStatements = 1000 }) {
   if (!/^[a-f0-9]{32}$/i.test(accountId || "") ||
       !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(databaseId || "") ||
       typeof token !== "string" || token.length < 20 || !Number.isInteger(minRequestIntervalMs) ||
@@ -23,6 +24,8 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
       nextRequestAt = Math.max(at, nextRequestAt) + minRequestIntervalMs;
       if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
     }
+    if (metrics.requests >= maxRequests) throw Error("D1_REQUEST_LIMIT");
+    checkBudget?.(metrics);
     metrics.requests++;
     let response;
     try {
@@ -42,6 +45,7 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
         !Number.isSafeInteger(meta?.rows_written) || meta.rows_written < 0) throw new Error("D1_QUERY_FAILED");
     metrics.rowsRead += meta.rows_read;
     metrics.rowsWritten += meta.rows_written;
+    checkBudget?.(metrics);
     return { ...result[0], results: result[0].results || [] };
   }
 
@@ -57,7 +61,7 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
     // D1 executes REST batches in one SQLite transaction. This makes a page
     // and its checkpoint atomic during reverse recovery; replay remains safe.
     batch: async (statements) => {
-      if (!Array.isArray(statements) || statements.length < 1 || statements.length > 1000) throw new Error("D1_BATCH_INVALID");
+      if (!Array.isArray(statements) || statements.length < 1 || statements.length > Math.min(1000,maxBatchStatements)) throw new Error("D1_BATCH_INVALID");
       const batch = statements.map(statement => {
         const sql = statement?.sql;
         const params = statement?.args;
@@ -71,6 +75,8 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
         nextRequestAt = Math.max(at, nextRequestAt) + minRequestIntervalMs;
         if (wait) await new Promise(resolve => setTimeout(resolve, wait));
       }
+      if (metrics.requests >= maxRequests) throw Error("D1_REQUEST_LIMIT");
+      checkBudget?.(metrics);
       metrics.requests++;
       let response;
       try { response = await fetcher(url, { method: "POST", headers: {
@@ -85,6 +91,7 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
           results.some(item => item?.success !== true || !Number.isSafeInteger(item?.meta?.rows_read) || item.meta.rows_read < 0 ||
             !Number.isSafeInteger(item?.meta?.rows_written) || item.meta.rows_written < 0)) throw new Error("D1_QUERY_FAILED");
       for (const item of results) { metrics.rowsRead += item.meta.rows_read; metrics.rowsWritten += item.meta.rows_written; }
+      checkBudget?.(metrics);
       return results.map(item => ({ ...item, results: item.results || [] }));
     },
     metrics: () => ({ ...metrics }),

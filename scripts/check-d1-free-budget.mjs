@@ -28,7 +28,7 @@ export function d1GuardPolicyFromEnv(env = process.env) {
 const DEFAULT_ACCOUNT = "6bbc3dae7e111660f0c835677ceffb69";
 const GROUP_LIMIT = 10_000;
 const validCount = value => {
-  if (value === null || value === undefined || value === "") return null;
+  if (!(typeof value === "number" || typeof value === "string" && /^\d+$/.test(value))) return null;
   const number = Number(value);
   return Number.isSafeInteger(number) && number >= 0 ? number : null;
 };
@@ -39,7 +39,8 @@ const utcDayStartMs = now => {
 };
 
 export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT, now = Date.now() } = {}) {
-  if (!Array.isArray(groups) || groups.length === 0) throw Error("ANALYTICS_NO_DATA");
+  if (!Array.isArray(groups)) throw Error("ANALYTICS_INVALID");
+  if (groups.length === 0) throw Error("ANALYTICS_NO_DATA");
   if (!Number.isInteger(limit) || limit <= 0 || groups.length >= limit) throw Error("ANALYTICS_GROUP_LIMIT_REACHED");
   if (!Number.isFinite(now)) throw Error("ANALYTICS_INVALID");
   const total = groups.reduce((total, group) => {

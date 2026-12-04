@@ -20,7 +20,9 @@ if(provider==="cloudflare"){
     d1TrailingUnobservedIntervals:report.d1?.trailingUnobservedIntervals??null,d1GapBudgetApplied:report.d1?.gapBudgetApplied===true,
     d1GapReserveRowsRead:report.d1?.gapReserveRowsRead??null,d1GapReserveRowsWritten:report.d1?.gapReserveRowsWritten??null,
     d1MaximumUnobservedGapMs:report.limits?.policy?.d1?.maxUnobservedGapMs??null,
-    d1QueryCompletedAt:report.d1?.queryCompletedAt||null,
+    d1QueryCompletedAt:report.d1?.queryCompletedAt||null, d1Day:report.utcDayStart?.slice(0,10),
+    readHeadroom:report.d1?.readHeadroom, writeHeadroom:report.d1?.writeHeadroom,
+    runRowsRead:report.d1?.policy?.runRowsRead, runRowsWritten:report.d1?.policy?.runRowsWritten,
     workersBudgetOk:report.workers?.budget?.ok===true,storageStatus:report.d1?.storage?.status||null,sourceSha:report.sourceSha||process.env.GITHUB_SHA||""};
 }else{
   const allowed=tursoUsageAllowsPreflight(report);
