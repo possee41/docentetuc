@@ -35,6 +35,12 @@ Crear estos environments dedicados en **Settings → Environments** antes de inv
 
 Los reviewers deben inspeccionar el SHA de la corrida antes de aprobar sus jobs. Si cambia el código, una nueva corrida queda automáticamente ligada al nuevo SHA y requiere las aprobaciones configuradas; no se editan variables SHA. El token D1 Read es de alcance de cuenta en Cloudflare; el código limita las consultas a la proyección pública. Los jobs no imprimen tokens ni URLs.
 
+### Una aprobación humana por operación
+
+News usa desde el inicio el patrón reutilizable: dos jobs de lectura con sus secretos en environments separados, un job que verifica el par del mismo run/SHA/operación y un Apply protegido. Los secrets de environment no se pueden leer ni copiar entre environments mediante GitHub Actions. No duplicar tokens ni solicitar sus valores.
+
+Para que el Apply sea la única aprobación por cada lote sin debilitar la confianza en el workflow, primero proteger solo `candidate/turso-stage7-consolidated-20261202` con PR obligatorio, una revisión, invalidación de aprobaciones obsoletas, actualización por PR (sin push directo) y sin bypass. Después de verificar esa regla activa, se pueden quitar los reviewers de los dos environments `*-read`, conservando la restricción de rama exacta y los scopes de solo lectura. `turso-news-canary-apply` mantiene reviewers autorizados y protección contra bypass. Mientras el branch esté sin protección, conservar los reviewers de lectura: la protección disponible actualmente dice `protected=false`, por lo que no es seguro removerlos aún. El mismo orden habilita una aprobación Apply para el workflow genérico de catálogos.
+
 ## Preparación de base Turso
 
 La base productiva debe ser separada de `docentetuc-public-test`: organización `possee41`, nombre propuesto `docentetuc-public-prod`, plan Free, región `sa-east-1` (São Paulo, consistente con la base de prueba), sobrecuotas deshabilitadas. No crearla ni aplicar DDL hasta contar con aprobación operativa y confirmar en el panel que queda dentro de USD 0. Al crearla, preparar un token DB-scoped de escritura para la sincronización inicial/outbox y uno DB-scoped de lectura para el runtime; no reutilizar el token de plataforma org-read como SQL token. Las migraciones Turso de catálogo deben revisarse y aplicarse por el procedimiento remoto separado, nunca desde el canario.

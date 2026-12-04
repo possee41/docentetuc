@@ -37,17 +37,25 @@ Cada plan está fijado en código y usa un `operation_id` estable por catálogo.
      -f catalog=designaciones -f execute=true
    ```
 
-3. Aprobar `catalog-transfer` en `turso-news-canary-apply` para autorizar este intento condicional, tras revisar el SHA/ref y catálogo. La corrida obtiene las métricas frescas después de la aprobación; solo transfiere si Cloudflare y Turso confirman presupuesto, plan gratuito y sobrecuotas desactivadas. Si una guardia niega o vence, no se escribe. Revisar los artefactos de ambas cuotas y paired checks al finalizar.
+3. Esperar a que Cloudflare y Turso produzcan atestaciones frescas del mismo run/SHA/ref/catálogo. Si el par aprueba, revisar el SHA y catálogo y aprobar `catalog-transfer` en `turso-news-canary-apply`. El job vuelve a comprobar las atestaciones antes de leer D1 o escribir Turso. Si una guardia niega o vence, no se transfiere. Revisar ambos artefactos de cuota y el paired check.
 4. Revisar el artefacto `d1-resource-receipt`: run, día, `meteringComplete`, contadores reales D1, filas/bytes del lote y reservas Turso estimadas. No continuar ante recibo ausente, incompleto o discrepante.
 5. Si el resultado es `yielded`, despachar el mismo catálogo otra vez. El ID de operación y el cursor se derivan del catálogo y se reanudan en Turso. Si queda `complete`, no volver a despacharlo.
 6. Tras el backfill, mantener el lector en D1. Hacer la reconciliación remota de solo lectura con nuevas atestaciones y presupuesto vigente; solo paridad exacta habilita una futura aprobación independiente de lector/propietario. No usar este workflow como aprobación implícita de migraciones D1, outbox, sincronizadores o despliegues.
 
-El workflow genérico usa una sola aprobación: `turso-news-canary-apply`. El job calcula ambos preflights y solo continúa si los dos autorizan; la aprobación es condicional y no produce escritura cuando un proveedor bloquea. Para habilitarlo una vez, copiar los secretos de solo lectura ya existentes desde sus environments actuales a `turso-news-canary-apply`:
+## Secretos y aprobación única
 
-- `CLOUDFLARE_API_TOKEN` desde `turso-news-canary-cloudflare-read`.
-- `TURSO_PLATFORM_READ_TOKEN` desde `turso-news-canary-turso-read`.
+El workflow separa los dos preflights en los environments existentes `turso-news-canary-cloudflare-read` y `turso-news-canary-turso-read`; la transferencia usa `turso-news-canary-apply`. Así cada secreto se consume desde su environment original, sin copiar su valor ni crear tokens. Las dos atestaciones se vinculan al mismo run, ref, SHA, catálogo y operación. Apply descarga ese par y vuelve a verificarlo antes de leer D1 o escribir en Turso.
 
-Son los mismos tokens, con los permisos de lectura ya validados; no generar credenciales ni borrar las copias existentes. Mantener intactas las reglas de rama, revisores y bypass del environment Apply. No requiere cambios a SHA ni a los environments de lectura, que siguen siendo usados por el workflow News.
+GitHub exige aprobación por cada job que entra en un environment con revisores. Como el branch candidato todavía no está protegido, no quitar revisores de los environments de lectura: hacerlo hoy permitiría cambiar el workflow en un branch sin revisión y ejecutar con credenciales analíticas. Para habilitar una sola aprobación humana por lote sin mover secretos, realizar una única configuración de seguridad antes de usar el modo simplificado:
+
+1. En **Settings → Branches** (o **Rules → Rulesets**), proteger exclusivamente `candidate/turso-stage7-consolidated-20261202`: exigir pull request, al menos una aprobación, descartar aprobaciones obsoletas al cambiar el SHA y no permitir bypass. Bloquear la actualización directa de la rama para que cambios futuros entren por esa revisión. No añadir reglas a `main` ni a otros branches.
+2. Confirmar que los tres environments permiten únicamente esa rama y que `turso-news-canary-apply` conserva sus revisores autorizados y “Prevent administrators from bypassing”.
+3. Solo después de comprobar la protección anterior, quitar revisores de `turso-news-canary-cloudflare-read` y `turso-news-canary-turso-read`; mantener sus restricciones de rama y sus secretos de solo lectura. No modificar ni replicar los secretos.
+4. Cada lote mantiene la única aprobación operativa en `turso-news-canary-apply`. Un rechazo, una métrica sin datos, un presupuesto insuficiente o un preflight vencido detiene la operación antes del traslado.
+
+La rama figura sin protección en la comprobación disponible y el API local de GitHub no respondió desde este entorno; por tanto, no cambié la política ni afirmo que el flujo de una sola aprobación ya esté habilitado. Hasta completar los pasos 1–3, siguen vigentes los reviewers de ambos environments de lectura además de Apply. La interfaz de GitHub nunca devuelve el texto de un secret; no se pedirá ni se copiará un valor que solo esté almacenado allí.
+
+El workflow dedicado de Noticias ya separa Cloudflare read, Turso read, verificación pareada y Apply del mismo modo. Después de la protección de rama se le aplica la misma configuración única, sin repetir el canario ni mover secretos. Las corridas completadas de News no se vuelven a ejecutar como parte de este ajuste.
 
 ## Consistencia, rollback y bloqueos restantes
 

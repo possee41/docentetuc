@@ -23,27 +23,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  catalog-transfer:
-    if: inputs.execute == true && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+  identity:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
     runs-on: ubuntu-latest
-    environment: turso-news-canary-apply
-    timeout-minutes: 15
+    steps:
+      - name: Require the exact candidate ref and immutable run SHA
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
+
+  cloudflare-preflight:
+    needs: identity
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-cloudflare-read
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
-      - uses: pnpm/action-setup@v4
-        with: { version: 11.19.0 }
-      - run: pnpm install --frozen-lockfile
-      - name: Require explicit protected Apply authorization
-        env:
-          APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
-        run: test "$APPROVED" = true
-      - name: Reserve prior Turso usage from verified operation receipts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/prepare-turso-catalog-reservations.mjs
       - name: Read and attest live Cloudflare resources
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -53,6 +53,29 @@ jobs:
         run: |
           node scripts/cloudflare-resource-analytics-report.mjs
           node scripts/create-provider-preflight-attestation.mjs --provider cloudflare --report cloudflare-usage.json --output cloudflare-attestation.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('cloudflare-usage.json') != '' }}
+        with:
+          name: preflight-cloudflare
+          path: |
+            cloudflare-usage.json
+            cloudflare-attestation.json
+          retention-days: 1
+
+  turso-preflight:
+    needs: identity
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-turso-read
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Reserve prior Turso usage from verified operation receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-turso-catalog-reservations.mjs
       - name: Read and attest live organization-wide Turso resources
         env:
           TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
@@ -65,12 +88,59 @@ jobs:
         run: |
           node scripts/check-turso-free-usage.mjs
           node scripts/create-provider-preflight-attestation.mjs --provider turso --report turso-usage.json --output turso-attestation.json
-      - name: Require fresh paired quotas for this run and catalog
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('turso-usage.json') != '' }}
+        with:
+          name: preflight-turso
+          path: |
+            turso-usage.json
+            turso-attestation.json
+          retention-days: 1
+
+  paired-preflight:
+    needs: [identity, cloudflare-preflight, turso-preflight]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: actions/download-artifact@v4
+        with: { pattern: preflight-*, path: provider-reports, merge-multiple: true }
+      - name: Verify fresh paired budgets for the same run, SHA and operation
         env:
           OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
           CANDIDATE_SHA: ${{ github.sha }}
-        run: node scripts/verify-provider-preflight-pair.mjs --cloudflare cloudflare-attestation.json --turso turso-attestation.json
-      - name: Transfer the resumable bounded catalog batch
+          PREFLIGHT_CLOUDFLARE: provider-reports/cloudflare-attestation.json
+          PREFLIGHT_TURSO: provider-reports/turso-attestation.json
+        run: node scripts/verify-provider-preflight-pair.mjs --cloudflare "$PREFLIGHT_CLOUDFLARE" --turso "$PREFLIGHT_TURSO"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paired-catalog-preflight
+          path: provider-reports/*.json
+          retention-days: 1
+
+  catalog-transfer:
+    if: inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    needs: [identity, cloudflare-preflight, turso-preflight, paired-preflight]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-apply
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with: { version: 11.19.0 }
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with: { name: paired-catalog-preflight, path: provider-reports }
+      - name: Require explicit protected Apply authorization
+        env:
+          APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
+        run: test "$APPROVED" = true
+      - name: Transfer bounded catalog batch
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -81,8 +151,8 @@ jobs:
           CANDIDATE_SHA: ${{ github.sha }}
           PUBLIC_CATALOG_NAME: ${{ inputs.catalog }}
           TURSO_CATALOG_APPLY_APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
-          CLOUDFLARE_PREFLIGHT_REPORT: cloudflare-attestation.json
-          TURSO_PREFLIGHT_REPORT: turso-attestation.json
+          CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
+          TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
           D1_READ_TOKEN: ${{ secrets.D1_READ_TOKEN }}
           D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
@@ -93,18 +163,18 @@ jobs:
         if: ${{ always() && hashFiles('d1-receipt.json') != '' }}
         with: { name: d1-resource-receipt, path: d1-receipt.json, retention-days: 90 }
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && hashFiles('cloudflare-usage.json') != '' }}
+        if: ${{ always() && hashFiles('provider-reports/cloudflare-usage.json') != '' }}
         with:
           name: cloudflare-usage
           path: |
-            cloudflare-usage.json
-            cloudflare-attestation.json
+            provider-reports/cloudflare-usage.json
+            provider-reports/cloudflare-attestation.json
           retention-days: 90
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && hashFiles('turso-usage.json') != '' }}
+        if: ${{ always() && hashFiles('provider-reports/turso-usage.json') != '' }}
         with:
           name: turso-usage
           path: |
-            turso-usage.json
-            turso-attestation.json
+            provider-reports/turso-usage.json
+            provider-reports/turso-attestation.json
           retention-days: 90
