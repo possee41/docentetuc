@@ -16,8 +16,8 @@ Este procedimiento se agrega al candidato de Etapa 7. No autoriza por sí mismo 
 
 ## Componentes implementados
 
-- `scripts/run-news-turso-canary-page.mjs` es el ejecutor explícito. Acepta una entidad y dirección, el SHA revisado, el mismo `operation_id`, evidencias de cuota de ambos proveedores del mismo run, y el entorno protegido aprobado. Sin alguno de ellos termina antes de abrir conexiones.
-- `turso-news-canary.yml` genera preflights de solo lectura y, si pasan, requiere una aprobación separada del environment de aplicación. Los reportes se atan por operación, SHA, repositorio, ref, run y antigüedad; el SHA debe coincidir además con `TURSO_NEWS_CANARY_REVIEWED_SHA`.
+- `scripts/run-news-turso-canary-page.mjs` es el ejecutor explícito. Acepta una entidad y dirección, el `GITHUB_SHA` inmutable del run, el ID estable de operación y evidencias de cuota de ambos proveedores del mismo run. El Apply protegido conserva la aprobación humana.
+- `turso-news-canary.yml` genera preflights de solo lectura y, si pasan, requiere aprobación del environment de aplicación. Los reportes quedan vinculados por operación, SHA, repositorio, ref, run y antigüedad. El SHA se toma directamente del run; ya no se copia manualmente a tres variables de environment.
 - Cada despacho procesa como máximo una página de 100 filas. El ejecutor productivo solo admite el ID fijo `news-prod-canary-v1`; así no se puede resetear el límite lanzando otra operación. Esa transferencia suma `news_items` y `news_sources` y se detiene en 500 filas o 10 MiB agregados. El cursor y hash son durables; repetir la operación reanuda la página pendiente. No se cambia la autoridad editorial de D1.
 - La reconciliación inversa de Noticias copia solo la proyección pública y archiva en D1 las publicaciones presentes en D1 pero ausentes en Turso. El cambio de estado y un evento editorial de sistema quedan en una transacción D1, con IDs privados, autoría, aprobaciones y fuentes preservados. La reconciliación también lleva cursor y hash persistentes, y procesa hasta 100 IDs por despacho.
 - El endpoint `/api/news` puede elegir `PUBLIC_NEWS_BACKEND` independientemente de `PUBLIC_APP_BACKEND`. `PUBLIC_NEWS_BACKEND=d1` deja intactos los demás catálogos; `turso` lleva únicamente noticias, detalle, filtros, paginación y vistas de portada a Turso. Ante falla Turso devuelve 503 sin fallback a D1; la interfaz ofrece reintento y no altera sesión.
@@ -25,15 +25,15 @@ Este procedimiento se agrega al candidato de Etapa 7. No autoriza por sí mismo 
 
 ## Límite de acceso del workflow
 
-GitHub limita environments por rama, no por SHA inmutable. Por eso los tres environments de preflight/apply deben exigir una aprobación humana y el job compara el SHA del run con `TURSO_NEWS_CANARY_REVIEWED_SHA`. No se debe habilitar bypass ni ampliar los environments productivos existentes.
+Los tres environments continúan restringidos a la rama candidata y sin bypass. Los informes de lectura y el Apply contienen el SHA real de la corrida; GitHub aprueba la implementación asociada a esa corrida, y el verificador empareja ambos informes con el mismo SHA, ref y run. El Apply conserva aprobación humana independiente. No se debe habilitar bypass ni ampliar los environments productivos existentes.
 
 Crear estos environments dedicados en **Settings → Environments** antes de invocar el workflow:
 
-1. `turso-news-canary-cloudflare-read`: permitir solo la rama `candidate/turso-stage7-consolidated-20261202`, requerir al menos un reviewer autorizado y evitar bypass. Secreto `CLOUDFLARE_API_TOKEN` con lectura de Account Analytics; variable `TURSO_NEWS_CANARY_REVIEWED_SHA` con el SHA completo revisado.
-2. `turso-news-canary-turso-read`: misma regla exacta de rama/reviewer/no-bypass. Secreto `TURSO_PLATFORM_READ_TOKEN` con scopes organizacionales de lectura ya validados; variable `TURSO_NEWS_CANARY_REVIEWED_SHA` idéntica.
-3. `turso-news-canary-apply`: misma regla exacta y reviewers de operación; protegerla con aprobación independiente y no bypass. Variables `TURSO_NEWS_CANARY_REVIEWED_SHA`, `D1_ACCOUNT_ID`, `D1_DATABASE_ID`, `TURSO_DATABASE_URL`, `TURSO_CANARY_APPLY_APPROVED=true`. Secretos `D1_READ_TOKEN` solo con permiso `D1 Read`, y `TURSO_SYNC_AUTH_TOKEN` limitado a la nueva base Turso productiva. No crear ahora `D1_WRITE_TOKEN`; solo sería necesario para una recuperación inversa ya aprobada y con margen Cloudflare confirmado.
+1. `turso-news-canary-cloudflare-read`: permitir solo la rama `candidate/turso-stage7-consolidated-20261202`, mantener su reviewer autorizado y sin bypass. Secreto `CLOUDFLARE_API_TOKEN` con lectura de Account Analytics.
+2. `turso-news-canary-turso-read`: misma restricción de rama/reviewer/no-bypass. Secreto `TURSO_PLATFORM_READ_TOKEN` con scopes organizacionales de lectura ya validados.
+3. `turso-news-canary-apply`: misma restricción y aprobación de operación sin bypass. Variables `D1_ACCOUNT_ID`, `D1_DATABASE_ID`, `TURSO_DATABASE_URL`, `TURSO_CANARY_APPLY_APPROVED=true`. Secretos `D1_READ_TOKEN` solo con permiso `D1 Read`, y `TURSO_SYNC_AUTH_TOKEN` limitado a la base Turso productiva. La variable antigua `TURSO_NEWS_CANARY_REVIEWED_SHA` ya no se usa y puede dejarse sin actualizar. No crear ahora `D1_WRITE_TOKEN`; solo sería necesario para una recuperación inversa aprobada y con margen Cloudflare confirmado.
 
-Los reviewers deben inspeccionar que el SHA del run sea exactamente el valor acordado antes de aprobar cada job. Si el SHA cambia, actualizar los tres valores de variable tras revisar el nuevo commit y volver a pedir todas las aprobaciones. El token D1 Read es de alcance de cuenta en Cloudflare; el código limita las consultas a la proyección pública de Noticias. El job ejecutor nunca imprime tokens ni URLs.
+Los reviewers deben inspeccionar el SHA de la corrida antes de aprobar sus jobs. Si cambia el código, una nueva corrida queda automáticamente ligada al nuevo SHA y requiere las aprobaciones configuradas; no se editan variables SHA. El token D1 Read es de alcance de cuenta en Cloudflare; el código limita las consultas a la proyección pública. Los jobs no imprimen tokens ni URLs.
 
 ## Preparación de base Turso
 
@@ -59,7 +59,7 @@ Ejemplo manual que no se ejecutó:
 
 ```sh
 gh workflow run turso-news-canary.yml --ref candidate/turso-stage7-consolidated-20261202 \
-  -f operation_id=news-prod-canary-v1 -f candidate_sha=<SHA_REVISADO> \
+  -f operation_id=news-prod-canary-v1 \
   -f entity=news_item -f direction=d1-to-turso -f execute=false
 ```
 
@@ -93,8 +93,8 @@ En la dirección D1 → Turso el canario lee hasta 100 posiciones de la tabla po
 
 El plan local y los contadores de Miniflare se reproducen con `pnpm test:turso-canary`. Con 1.000 y 10.000 filas por tabla, la ventana inicial y la reanudada dieron 200 lecturas para artículos y 300 para fuentes, con cero escrituras D1. El ejecutor permite una petición D1 por despacho hacia Turso y detiene la página antes del lote de datos si el proveedor reporta más de 1.024 lecturas, más que la reserva vigente o alguna escritura. El recibo usa los contadores reales de D1. La lectura ya efectuada consume cuota. La prueba usa el SQL con los mismos parámetros JSON que el transporte REST. El esquema existente basta.
 
-1. Actualizar únicamente la variable del SHA revisado en los tres environments. Confirmar una ventana editorial estable para todas las páginas que deban conciliarse entre sí. Evitar VACUUM, reconstrucciones de tablas, cambios editoriales y reutilización de posiciones durante esa ventana. SQLite puede renumerar rowids en una reconstrucción. Si cambia el origen detrás del cursor, detener y conciliar antes de continuar. Un checkpoint previo con cursor textual editorial exige revisión, nunca borrarlo para reiniciar cuotas.
-2. Conservar D1 como lector y mantener el ID `news-prod-canary-v1`. En la rama candidata, primer despacho con el SHA revisado, `news_item`, `d1-to-turso`, `execute=false`. Revisar Cloudflare, Turso y paired-preflight. Para la página autorizada usar esos mismos parámetros con `execute=true` y aprobar Apply solo con los dos informes del mismo run vigentes (10 minutos), Free y margen con reservas.
+1. La transferencia de Noticias ya quedó completada en los runs identificados en el recibo productivo. No repetirla. Antes de conciliar, confirmar una ventana editorial estable y que el outbox esté drenado; no borrar un checkpoint para reiniciar el presupuesto.
+2. Si una operación News pendiente requiere retomar el checkpoint existente, usar el ID fijo `news-prod-canary-v1` en la rama candidata con `execute=true`. Una sola corrida genera ambos preflights actuales y procesa una página; Apply requiere aprobación y los informes deben seguir vigentes (10 minutos), Free y con margen reservado.
 3. La verificación remota mínima de costo usa el recibo de esa única página autorizada. Revisar `requests=1`, `rowsWritten=0`, `rowsRead`, estado, cursor, filas, bytes y hash antes de cualquier otro despacho. Una discrepancia con el plan local requiere investigación. No hacer consultas exploratorias ni repetir un intento de costo desconocido. Tras completar artículos puede autorizarse una página separada de fuentes. El canario parcial por sí solo no habilita el cambio de lector.
 
 ## Conciliación y activación aislada de Noticias
@@ -111,7 +111,7 @@ La migración `0037_turso_public_catalog_outbox.sql` se preservó byte por byte 
 
 Cada alta, cambio o retiro publicado crea eventos estables en D1. El consumidor aplica hasta 100 eventos por corrida, confirma Turso antes de borrar los IDs exactos del outbox y reintenta idempotentemente si falla el acuse. `TURSO_OUTBOX_SCOPE=news` filtra solo `news_item` y `news_source`; no se activa la sincronización general.
 
-Después de actualizar el SHA revisado de los environments, obtener el paired-preflight y autorización de migración, comprobar el ledger con `pnpm exec wrangler d1 migrations list docentetuc-db --remote --config wrangler.cloudflare.jsonc`. Revisar que `0037_turso_public_catalog_outbox` y `0038_turso_news_outbox_only` aparezcan aplicadas o pendientes. Con autorización y preflight frescos, ejecutar `pnpm exec wrangler d1 migrations apply docentetuc-db --remote --config wrangler.cloudflare.jsonc`; Wrangler conserva el orden y aplica solo pendientes. Detenerse si el ledger no coincide con la referencia revisada, si cambió el SHA, o si falta presupuesto. No ejecutar SQL manual. Luego habilitar el Worker con `TURSO_OUTBOX_SYNC_ENABLED=true` y `TURSO_OUTBOX_SCOPE=news`, previa autorización de sincronización. El trigger agrega una escritura D1 por evento; una publicación produce uno por noticia y otro por fuente asociada. La guarda limita el lote y exige presupuesto. Si Turso falla, los eventos permanecen en D1 para reintento.
+La aplicación remota de migraciones 0037/0038 y la activación de `TURSO_OUTBOX_SYNC_ENABLED=true` con `TURSO_OUTBOX_SCOPE=news` siguen siendo operaciones productivas separadas que requieren presupuesto fresco y autorización. Wrangler conserva el orden y aplica solo pendientes. Detenerse si el ledger no coincide con la referencia revisada o si falta presupuesto; no ejecutar SQL manual. El trigger agrega una escritura D1 por evento y los eventos permanecen en D1 para reintento ante falla de Turso.
 
 Para activar solo el lector, primero completar la conciliación con `match=true` y confirmar que el outbox de Noticias entrega cambios con presupuesto. El runtime necesita el secreto DB-scoped `TURSO_READ_AUTH_TOKEN`, la URL de la base y una actualización del Worker con `PUBLIC_NEWS_BACKEND=turso`. No cambiar `PUBLIC_APP_BACKEND`, así los otros catálogos conservan su lector. Verificar lista, filtros, portada, páginas, detalle e interfaz después del despliegue.
 

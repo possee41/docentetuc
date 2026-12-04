@@ -29,7 +29,8 @@ export function verifyProviderPreflightPair({cloudflare,turso,operationId,candid
     failures.push("CLOUDFLARE_BUDGET_INVALID");
   if(turso?.organization!=="possee41"||turso?.scope!=="organization"||turso?.organizationBudgetEnforced!==true||
     turso?.freePlanConfirmed!==true||!(["free","starter"].includes(String(turso?.plan||"").toLowerCase()))||turso?.overages!==false||
-    !Array.isArray(turso?.metrics)||turso.metrics.length!==4||turso.metrics.some(metric=>!Number.isFinite(Number(metric.percent))||Number(metric.percent)>=Number(turso.maxPercent||75)))
+    !Array.isArray(turso?.metrics)||turso.metrics.length!==4||turso.metrics.some(metric=>
+      !Number.isFinite(Number(metric.projectedPercent??metric.percent))||Number(metric.projectedPercent??metric.percent)>=Number(turso.maxPercent||75)))
     failures.push("TURSO_BUDGET_INVALID");
   return {ok:failures.length===0,operationId,candidateSha,runId:String(runId),repository,ref,checkedAt:new Date(now).toISOString(),failures};
 }

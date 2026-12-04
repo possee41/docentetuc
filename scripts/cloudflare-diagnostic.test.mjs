@@ -41,7 +41,8 @@ test("successful prior transfers charge actual physical rows and missing receipt
     }
     return JSON.stringify(args[1].includes("/jobs?") ? {total_count:1,jobs:[{name:"transfer-page",steps:[{name:"Copy one resumable public News page",conclusion:"success"}]}]} : {total_count:3,workflow_runs:runs});
   };
-  assert.deepEqual(priorD1Usage({day,runId:"3",gh}),{rowsRead:1400,rowsWritten:40});
+  assert.deepEqual(priorD1Usage({day,runId:"3",gh}),{rowsRead:1400,rowsWritten:40,tursoRowsReserved:0,
+    tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
   lost=true;
   assert.throws(()=>priorD1Usage({day,runId:"3",gh}),/receipt missing/);
 });
@@ -54,7 +55,8 @@ test("cancelled rerun with no copy step does not block prior D1 usage", () => {
   const gh=args=>JSON.stringify(args[1].includes("/runs?")
     ? {total_count:2,workflow_runs:runs}
     : {total_count:1,jobs:[{name:"transfer-page",conclusion:"cancelled",steps:[]}]});
-  assert.deepEqual(priorD1Usage({day,runId:"3",gh}),{rowsRead:0,rowsWritten:0});
+  assert.deepEqual(priorD1Usage({day,runId:"3",gh}),{rowsRead:0,rowsWritten:0,tursoRowsReserved:0,
+    tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
 });
 
 test("cancelled copy step remains cost-unknown and blocks", () => {

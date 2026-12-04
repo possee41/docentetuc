@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createTursoPublicDatabase } from "./turso-public-owner.mjs";
-import { reconcilePublicNewsFromTurso, runPublicCatalogBootstrap, runPublicCatalogTransfer, transferPublicCatalog } from "./turso-catalog-transfer.mjs";
+import { forwardPublicationWindow, PUBLIC_CATALOG_MIGRATION_PLANS, reconcilePublicNewsFromTurso, runPublicCatalogBootstrap, runPublicCatalogTransfer, transferPublicCatalog } from "./turso-catalog-transfer.mjs";
 
 const migrations = name => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 const columns = `id source external_id kind category title summary level area junta location shift character starts_at ends_at status official_url content_hash source_updated_at first_seen_at updated_at metadata circuit source_circuit_raw circuit_inference_source last_seen_at last_changed_at source_published_at registration_open_at registration_close_at expires_at source_status normalized_status removed_at circuit_confidence`.split(" ");
@@ -97,6 +97,45 @@ test("transfer exige guardias de ambos proveedores y límites antes de escribir"
     await assert.rejects(transferPublicCatalog(args),/LIMIT_REACHED/);
     assert.equal(db.remoteRaw.prepare("SELECT COUNT(*) AS n FROM publications").get().n,0);
     await assert.rejects(transferPublicCatalog({...args,operationId:"stage7-no-guard",checkTargetBudget:undefined}),/PROVIDER_GUARDS_REQUIRED/);
+  }finally{db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
+});
+
+test("planes por catálogo no cruzan Designaciones, Padrones y Comunicados y avanzan por ventanas físicas",async()=>{
+  const db=databases();
+  try {
+    const rows=[
+      Object.assign(row("sime:designation"),{source:"SIME",kind:"vacante"}),
+      Object.assign(row("sime:info"),{source:"SIME",kind:"informacion"}),
+      Object.assign(row("padrones:1"),{source:"Padrones y Comunicados",kind:"junta",category:"Padrones"}),
+      Object.assign(row("comunicados:1"),{source:"Padrones y Comunicados",kind:"junta",category:"Comunicados"}),
+      Object.assign(row("padrones:2"),{source:"Padrones y Comunicados",kind:"junta",category:"Padrones"}),
+    ];
+    const insert=db.sourceRaw.prepare(`INSERT INTO publications(${columns.join(",")}) VALUES(${columns.map(()=>"?").join(",")})`);
+    for(const item of rows)insert.run(...columns.map(column=>item[column]));
+    const window=forwardPublicationWindow("Padrones","",2);
+    const firstPage=await db.source.prepare(window.sql).bind(...window.args).all();
+    assert.equal(firstPage.results.length,2);
+    assert.deepEqual(firstPage.results.map(item=>item.scan_position),["1","2"]);
+    const run=async(catalog,operationId)=>runPublicCatalogBootstrap({direction:"d1-to-turso",operationId,sourceDb:db.source,targetDb:db.remote,
+      plan:PUBLIC_CATALOG_MIGRATION_PLANS[catalog],pageSize:2,maxPagesPerRun:10,maxRows:100,maxBytes:100_000,
+      runBudget:{rowsCopied:0,bytesCopied:0,maxRows:100,maxBytes:100_000},checkSourceBudget:allow,checkTargetBudget:allow});
+    assert.equal((await run("designaciones","scope-designaciones-v1")).runStatus,"complete");
+    assert.equal((await run("padrones","scope-padrones-v1")).runStatus,"complete");
+    assert.equal((await run("comunicados","scope-comunicados-v1")).runStatus,"complete");
+    assert.deepEqual(db.remoteRaw.prepare("SELECT id FROM publications ORDER BY id").all().map(item=>item.id),
+      ["comunicados:1","padrones:1","padrones:2","sime:designation"]);
+  }finally{db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
+});
+
+test("el tope acumulado por corrida rechaza una página sin escribirla",async()=>{
+  const db=databases();
+  try{
+    const item=row("sime:1");db.sourceRaw.prepare(`INSERT INTO publications(${columns.join(",")}) VALUES(${columns.map(()=>"?").join(",")})`).run(...columns.map(key=>item[key]));
+    const runBudget={rowsCopied:0,bytesCopied:0,maxRows:0,maxBytes:100_000};
+    await assert.rejects(runPublicCatalogTransfer({direction:"d1-to-turso",entityType:"publication",source:"SIME",operationId:"run-budget-test",
+      sourceDb:db.source,targetDb:db.remote,pageSize:1,maxRows:100,maxBytes:100_000,runBudget,checkSourceBudget:allow,checkTargetBudget:allow}),/CATALOG_TRANSFER_RUN_LIMIT_REACHED/);
+    assert.equal(db.remoteRaw.prepare("SELECT COUNT(*) n FROM publications").get().n,0);
+    assert.deepEqual(runBudget,{rowsCopied:0,bytesCopied:0,maxRows:0,maxBytes:100_000});
   }finally{db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
 });
 

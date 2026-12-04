@@ -29,7 +29,8 @@ if(provider==="cloudflare"){
   attestation={...common,decision:allowed?"allow":"deny",organization:report.organization||"",scope:report.scope||"unavailable",
     organizationBudgetEnforced:report.organizationBudgetEnforced===true,plan:report.subscription?.plan||"unknown",
     freePlanConfirmed:report.subscription?.freePlanConfirmed===true,overages:report.subscription?.overages??null,maxPercent:report.maxPercent??null,
-    metrics:allowed?report.metrics.map(({name,used,limit,remaining,percent})=>({name,used,limit,remaining,percent})):[]};
+    metrics:allowed?report.metrics.map(({name,used,reserved,projectedUsed,limit,remaining,percent,projectedPercent})=>
+      ({name,used,reserved:reserved??0,projectedUsed:projectedUsed??used,limit,remaining,percent,projectedPercent:projectedPercent??percent})):[]};
 }
 await writeFile(output,`${JSON.stringify(attestation,null,2)}\n`,{mode:0o600});
 console.log(JSON.stringify({provider,decision:attestation.decision,runId:attestation.runId,credentialValueIncluded:false}));

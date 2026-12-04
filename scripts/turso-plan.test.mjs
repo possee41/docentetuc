@@ -18,4 +18,6 @@ test("organization starter subscription allows preflight only with complete safe
   assert.equal(tursoUsageAllowsPreflight({ ...report, subscription: { ...report.subscription, plan: "pro" } }), false);
   assert.equal(tursoUsageAllowsPreflight({ ...report, metrics: report.metrics.slice(1) }), false);
   assert.equal(tursoUsageAllowsPreflight({ ...report, subscription: { ...report.subscription, overages: true } }), false);
+  assert.equal(tursoUsageAllowsPreflight({ ...report, metrics: report.metrics.map((metric, index) => index === 0
+    ? { ...metric, percent: 74, projectedPercent: 75 } : metric) }), false);
 });

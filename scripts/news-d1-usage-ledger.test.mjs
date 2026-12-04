@@ -20,7 +20,13 @@ function ghFor(receipt){
 
 test("suma consumo verificado aunque la reconciliación posterior falle",()=>{
   assert.deepEqual(priorD1Usage({runId:"100",day,gh:ghFor({runId:"99",day,complete:true,rowsRead:321,rowsWritten:0,tursoReadReservation:500})}),
-    {rowsRead:321,rowsWritten:0,tursoRowsReserved:500});
+    {rowsRead:321,rowsWritten:0,tursoRowsReserved:0,tursoRowsReadReserved:500,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
+});
+
+test("un recibo con medición completa reserva recursos aunque el lote haya fallado",()=>{
+  assert.deepEqual(priorD1Usage({runId:"100",day,gh:ghFor({runId:"99",day,complete:false,meteringComplete:true,
+    rowsRead:321,rowsWritten:0,tursoRowsReserved:120,tursoRowsReadReserved:80,tursoStorageBytesReserved:400,tursoBytesSyncedReserved:400})}),
+  {rowsRead:321,rowsWritten:0,tursoRowsReserved:120,tursoRowsReadReserved:80,tursoStorageBytesReserved:400,tursoBytesSyncedReserved:400});
 });
 
 test("un recibo incompleto de una operación fallida bloquea la estimación acumulada",()=>{

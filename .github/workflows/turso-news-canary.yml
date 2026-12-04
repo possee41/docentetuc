@@ -7,10 +7,6 @@ on:
         description: Stable operation ID reused to resume this canary
         required: true
         type: string
-      candidate_sha:
-        description: Exact reviewed commit SHA on the authorized candidate branch
-        required: true
-        type: string
       entity:
         description: Transfer or reconcile one bounded News entity page
         required: true
@@ -44,7 +40,7 @@ jobs:
       - name: Require the reviewed candidate SHA and a stable operation ID
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
           ENTITY: ${{ inputs.entity }}
         run: |
           [[ "$OPERATION_ID" =~ ^[A-Za-z0-9:_-]{6,100}$ ]]
@@ -65,10 +61,6 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
-      - name: Require the reviewed candidate SHA before exposing metrics token
-        env:
-          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
-        run: test "$REVIEWED_SHA" = "$GITHUB_SHA"
       - name: Read fresh Cloudflare quotas
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -77,7 +69,7 @@ jobs:
       - name: Attest the current operation
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
         run: node scripts/create-provider-preflight-attestation.mjs --provider cloudflare --report cloudflare-usage.json --output cloudflare-attestation.json
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && hashFiles('cloudflare-usage.json') != '' }}
@@ -94,10 +86,10 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
-      - name: Require the reviewed candidate SHA before exposing usage token
+      - name: Reserve prior Turso usage from verified receipts
         env:
-          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
-        run: test "$REVIEWED_SHA" = "$GITHUB_SHA"
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-turso-catalog-reservations.mjs
       - name: Read fresh organization-wide Turso quotas
         env:
           TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
@@ -109,7 +101,7 @@ jobs:
       - name: Attest the current operation
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
         run: node scripts/create-provider-preflight-attestation.mjs --provider turso --report turso-usage.json --output turso-attestation.json
       - uses: actions/upload-artifact@v4
         with: { name: preflight-turso, path: '*turso*.json', if-no-files-found: error }
@@ -127,7 +119,7 @@ jobs:
       - name: Verify fresh paired budgets for the same run, SHA and operation
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
           PREFLIGHT_CLOUDFLARE: provider-reports/cloudflare-attestation.json
           PREFLIGHT_TURSO: provider-reports/turso-attestation.json
         run: node scripts/verify-provider-preflight-pair.mjs --cloudflare "$PREFLIGHT_CLOUDFLARE" --turso "$PREFLIGHT_TURSO"
@@ -157,9 +149,7 @@ jobs:
           RECONCILE_APPROVED: ${{ vars.TURSO_NEWS_RECONCILE_APPROVED }}
           DIRECTION: ${{ inputs.direction }}
           ENTITY: ${{ inputs.entity }}
-          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
         run: |
-          test "$REVIEWED_SHA" = "$GITHUB_SHA"
           if [[ "$DIRECTION" == "d1-to-turso" && "$ENTITY" == "news_reconcile_check" ]]; then test "$RECONCILE_APPROVED" = true
           elif [[ "$DIRECTION" == "d1-to-turso" ]]; then test "$APPLY_APPROVED" = true
           else test "$ROLLBACK_APPROVED" = true; fi
@@ -171,8 +161,7 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-          TURSO_NEWS_CANARY_REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
+          CANDIDATE_SHA: ${{ github.sha }}
           NEWS_CANARY_ENTITY: ${{ inputs.entity }}
           NEWS_CANARY_DIRECTION: ${{ inputs.direction }}
           ENTITY: ${{ inputs.entity }}

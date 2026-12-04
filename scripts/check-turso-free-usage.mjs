@@ -5,9 +5,14 @@ const organization = process.env.TURSO_ORGANIZATION_SLUG || "possee41";
 const database = process.env.TURSO_DATABASE_NAME || "";
 const tokenName = process.env.TURSO_PLATFORM_TOKEN_NAME || "docentetuc-analytics-org-readcombo-20261202";
 const maxPercent = Number(process.env.TURSO_USAGE_MAX_PERCENT || 75);
+const reservedByMetric = { rows_read: process.env.TURSO_USAGE_RESERVED_ROWS_READ,
+  rows_written: process.env.TURSO_USAGE_RESERVED_ROWS_WRITTEN, storage_bytes: process.env.TURSO_USAGE_RESERVED_STORAGE_BYTES,
+  bytes_synced: process.env.TURSO_USAGE_RESERVED_BYTES_SYNCED };
 if (!token) throw new Error("TURSO_PLATFORM_READ_TOKEN_REQUIRED");
 if (!/^[a-zA-Z0-9_-]+$/.test(organization)) throw new Error("TURSO_ORGANIZATION_SLUG_INVALID");
 if (!Number.isFinite(maxPercent) || maxPercent <= 0 || maxPercent >= 100) throw new Error("TURSO_USAGE_MAX_PERCENT_MUST_BE_0_TO_100");
+if (Object.values(reservedByMetric).some(value => value !== undefined && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))))
+  throw new Error("TURSO_USAGE_RESERVATION_INVALID");
 
 const limits = {
   rows_read: 500_000_000,
@@ -69,7 +74,11 @@ const metrics = usage && typeof usage === "object"
   ? Object.entries(limits).map(([name, limit]) => {
       const value = Number(usage[name]);
       if (!Number.isFinite(value) || value < 0) throw new Error(`TURSO_USAGE_METRIC_MISSING_${name}`);
-      return { name, used: value, limit, remaining: Math.max(0, limit - value), percent: Number((value / limit * 100).toFixed(3)) };
+      const reserved = Number(reservedByMetric[name] || 0);
+      const projectedUsed = value + reserved;
+      if (!Number.isSafeInteger(projectedUsed)) throw new Error("TURSO_USAGE_RESERVATION_INVALID");
+      return { name, used: value, reserved, projectedUsed, limit, remaining: Math.max(0, limit - projectedUsed),
+        percent: Number((value / limit * 100).toFixed(3)), projectedPercent: Number((projectedUsed / limit * 100).toFixed(3)) };
     })
   : [];
 let databaseStats = { status: "not-requested" };
@@ -113,7 +122,7 @@ const report = { checkedAt: checkedAt.toISOString(), organization, database: sco
 const json = `${JSON.stringify(report, null, 2)}\n`;
 console.log(json.trimEnd());
 if (process.env.TURSO_USAGE_REPORT_FILE) await writeFile(process.env.TURSO_USAGE_REPORT_FILE, json, { mode: 0o600 });
-const exceeded = metrics.filter(metric => metric.percent >= maxPercent);
+const exceeded = metrics.filter(metric => metric.projectedPercent >= maxPercent);
 if (exceeded.length) {
   console.error(`TURSO_USAGE_HEADROOM_LOW: ${exceeded.map(metric => metric.name).join(",")}`);
   process.exitCode = 2;

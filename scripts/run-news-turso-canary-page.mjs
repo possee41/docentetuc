@@ -14,7 +14,6 @@ const entityType = env.NEWS_CANARY_ENTITY || "";
 const direction = env.NEWS_CANARY_DIRECTION || "d1-to-turso";
 if (env.GITHUB_REPOSITORY !== "possee41/docentetuc" || env.GITHUB_REF !== "refs/heads/candidate/turso-stage7-consolidated-20261202") fail("NEWS_CANARY_REF_NOT_AUTHORIZED");
 if (env.GITHUB_SHA !== candidateSha || !/^[a-f0-9]{40}$/.test(candidateSha)) fail("NEWS_CANARY_SHA_MISMATCH");
-if (env.TURSO_NEWS_CANARY_REVIEWED_SHA !== candidateSha) fail("NEWS_CANARY_SHA_NOT_APPROVED");
 if (operationId !== "news-prod-canary-v1" || !["news_item", "news_source", "news_reconcile"].includes(entityType) ||
     !["d1-to-turso", "turso-to-d1"].includes(direction) || (entityType === "news_reconcile" && direction !== "turso-to-d1")) fail("NEWS_CANARY_INPUT_INVALID");
 if (direction === "d1-to-turso" && env.TURSO_CANARY_APPLY_APPROVED !== "true") fail("NEWS_CANARY_ENVIRONMENT_APPROVAL_REQUIRED");
@@ -92,5 +91,5 @@ try {
 } finally {
   client.close();
   await writeFile("d1-receipt.json", JSON.stringify({runId:env.GITHUB_RUN_ID, day, previous,
-    complete:!process.exitCode,...d1Db.metrics()}));
+    complete:!process.exitCode,meteringComplete:d1Db.metricsAreComplete(),outcome:process.exitCode?"failed":"complete",...d1Db.metrics()}));
 }

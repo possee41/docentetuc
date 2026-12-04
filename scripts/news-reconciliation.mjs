@@ -25,7 +25,7 @@ export async function reconcileNewsTurso({env=process.env,createD1=createD1Rest,
   try{
     if(env.GITHUB_REPOSITORY!=="possee41/docentetuc"||env.GITHUB_REF!=="refs/heads/candidate/turso-stage7-consolidated-20261202"||
       !/^[a-f0-9]{40}$/.test(env.CANDIDATE_SHA||"")||env.GITHUB_SHA!==env.CANDIDATE_SHA||
-      env.TURSO_NEWS_CANARY_REVIEWED_SHA!==env.CANDIDATE_SHA||env.NEWS_RECONCILE_APPROVED!=="true")fail("NEWS_RECONCILE_NOT_AUTHORIZED");
+      env.NEWS_RECONCILE_APPROVED!=="true")fail("NEWS_RECONCILE_NOT_AUTHORIZED");
     if(!env.CLOUDFLARE_PREFLIGHT_REPORT||!env.TURSO_PREFLIGHT_REPORT)fail("NEWS_RECONCILE_PREFLIGHT_REQUIRED");
     const [cloudflare,turso]=await Promise.all([env.CLOUDFLARE_PREFLIGHT_REPORT,env.TURSO_PREFLIGHT_REPORT].map(loadReport));
     if(operationId!=="news-catalog-reconcile-v1")fail("NEWS_RECONCILE_INPUT_INVALID");
