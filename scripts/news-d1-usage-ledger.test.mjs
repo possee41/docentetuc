@@ -1,0 +1,28 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { priorD1Usage } from "./news-d1-usage-ledger.mjs";
+
+const day="2026-12-04",nowRun={id:100,created_at:`${day}T12:00:00Z`,updated_at:`${day}T12:01:00Z`,run_attempt:1,status:"in_progress"};
+function ghFor(receipt){
+  return args=>{
+    if(args[0]==="api"&&args[1].includes("actions/workflows"))return JSON.stringify({total_count:2,workflow_runs:[nowRun,
+      {id:99,created_at:`${day}T10:00:00Z`,updated_at:`${day}T10:03:00Z`,run_attempt:1,status:"completed"}]});
+    if(args[0]==="api"&&args[1].includes("/jobs?"))return JSON.stringify({total_count:1,jobs:[{name:"transfer-page",conclusion:"failure",
+      steps:[{name:"Copy one resumable public News page",conclusion:"failure"}]}]});
+    if(args[0]==="run"&&args[1]==="download"){
+      const dir=args[args.indexOf("--dir")+1];writeFileSync(join(dir,"d1-receipt.json"),JSON.stringify(receipt));return "";
+    }
+    throw Error("unexpected gh call");
+  };
+}
+
+test("suma consumo verificado aunque la reconciliación posterior falle",()=>{
+  assert.deepEqual(priorD1Usage({runId:"100",day,gh:ghFor({runId:"99",day,complete:true,rowsRead:321,rowsWritten:0,tursoReadReservation:500})}),
+    {rowsRead:321,rowsWritten:0,tursoRowsReserved:500});
+});
+
+test("un recibo incompleto de una operación fallida bloquea la estimación acumulada",()=>{
+  assert.throws(()=>priorD1Usage({runId:"100",day,gh:ghFor({runId:"99",day,complete:false,rowsRead:0,rowsWritten:0})}),/D1_OPERATION_RECEIPT_INVALID/);
+});

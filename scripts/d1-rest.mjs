@@ -14,6 +14,7 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
       minRequestIntervalMs < 0 || minRequestIntervalMs > 10_000) throw new Error("D1_CONFIGURATION_INVALID");
   const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`;
   const metrics = { requests: 0, rowsRead: 0, rowsWritten: 0 };
+  let meteredRequests=0;
   let nextRequestAt = 0;
 
   async function query(sql, params) {
@@ -50,6 +51,7 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
         !Number.isSafeInteger(meta?.rows_written) || meta.rows_written < 0) throw new Error("D1_QUERY_FAILED");
     metrics.rowsRead += meta.rows_read;
     metrics.rowsWritten += meta.rows_written;
+    meteredRequests++;
     checkBudget?.(metrics);
     return { ...result[0], results: result[0].results || [] };
   }
@@ -96,9 +98,11 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
           results.some(item => item?.success !== true || !Number.isSafeInteger(item?.meta?.rows_read) || item.meta.rows_read < 0 ||
             !Number.isSafeInteger(item?.meta?.rows_written) || item.meta.rows_written < 0)) throw new Error("D1_QUERY_FAILED");
       for (const item of results) { metrics.rowsRead += item.meta.rows_read; metrics.rowsWritten += item.meta.rows_written; }
+      meteredRequests++;
       checkBudget?.(metrics);
       return results.map(item => ({ ...item, results: item.results || [] }));
     },
     metrics: () => ({ ...metrics }),
+    metricsAreComplete: () => meteredRequests===metrics.requests,
   };
 }

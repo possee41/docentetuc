@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { NEWS_OUTBOX_WATERMARK_QUERY } from "../scripts/news-reconcile-policy.mjs";
 
 const columns = `id TEXT PRIMARY KEY,source TEXT,external_id TEXT,kind TEXT,category TEXT,title TEXT,summary TEXT,level TEXT,area TEXT,junta TEXT,location TEXT,shift TEXT,character TEXT,starts_at TEXT,ends_at TEXT,status TEXT,official_url TEXT,content_hash TEXT,source_updated_at TEXT,first_seen_at TEXT,updated_at TEXT,metadata TEXT,circuit TEXT,source_circuit_raw TEXT,circuit_inference_source TEXT,last_seen_at TEXT,last_changed_at TEXT,source_published_at TEXT,registration_open_at TEXT,registration_close_at TEXT,expires_at TEXT,source_status TEXT,normalized_status TEXT,removed_at TEXT,circuit_confidence REAL`;
 
@@ -15,7 +17,14 @@ test("D1 news outbox emits public stable IDs and tombstones without queueing oth
       CREATE TABLE juntas_import_checkpoint(root_id TEXT PRIMARY KEY,category TEXT,state_json TEXT,status TEXT,last_attempt_at TEXT,last_success_at TEXT,error_code TEXT,lease_owner TEXT,lease_until TEXT);
       CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY,revision INTEGER,cycle INTEGER,after_key TEXT,upper_key TEXT,failures INTEGER,last_error_code TEXT,last_cycle_status TEXT,last_completed_at TEXT);
       CREATE TABLE sync_state(source TEXT PRIMARY KEY,synced_at TEXT,last_attempt_at TEXT,last_successful_sync_at TEXT,sync_status TEXT,error_code TEXT,error_message TEXT);`);
-    db.exec(readFileSync(new URL("../migrations/0037_turso_public_catalog_outbox.sql", import.meta.url), "utf8"));
+    const migration37=readFileSync(new URL("../migrations/0037_turso_public_catalog_outbox.sql", import.meta.url));
+    const migration38=readFileSync(new URL("../migrations/0038_turso_news_outbox_only.sql", import.meta.url), "utf8");
+    assert.equal(createHash("sha256").update(migration37).digest("hex"),"b21ce2a0d66fa2fdfedf080063cbb1da43326ba89ba8295d83185740f23bf5a7");
+    assert.doesNotMatch(migration38,/DROP\s+TABLE|DELETE\s+FROM/i);
+    db.exec(migration37.toString("utf8"));
+    db.exec(migration38);
+    const watermarkPlan=db.prepare(`EXPLAIN QUERY PLAN ${NEWS_OUTBOX_WATERMARK_QUERY}`).all().map(row=>row.detail).join(" ");
+    assert.match(watermarkPlan,/idx_turso_public_catalog_outbox_entity_id/);
     const insert = db.prepare(`INSERT INTO publications(id,source,kind,category,title,content_hash,metadata,removed_at)
       VALUES(?,?,?,?,?,?,?,NULL)`);
     insert.run("sime:1", "SIME", "vacante", "SIME", "Vacante sintética", "a", "{}");

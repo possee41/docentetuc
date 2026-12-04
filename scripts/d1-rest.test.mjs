@@ -17,6 +17,7 @@ test("request and batch caps precede HTTP; measured cost can stop the page after
   await assert.rejects(db.batch([stmt,stmt]),/D1_BATCH_INVALID/);
   assert.equal(calls,0);
   await assert.rejects(stmt.all(),/over budget/);
+  assert.equal(db.metricsAreComplete(),true);
   await assert.rejects(stmt.all(),/D1_REQUEST_LIMIT/);
   assert.deepEqual(db.metrics(),{requests:1,rowsRead:512,rowsWritten:0});
 });
@@ -41,4 +42,5 @@ test("D1 REST batch sends a single atomic batch and aggregates provider metrics"
 test("D1 REST batch rejects an incomplete provider response without emitting details",async()=>{
   const db=createD1Rest({accountId,databaseId,token:"x".repeat(24),fetcher:async()=>new Response(JSON.stringify({success:true,result:[]}),{status:200})});
   await assert.rejects(db.batch([db.prepare("UPDATE news_items SET status=? WHERE id=?").bind("archived","n1")]),/D1_QUERY_FAILED/);
+  assert.equal(db.metricsAreComplete(),false);
 });

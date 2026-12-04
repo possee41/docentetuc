@@ -14,7 +14,7 @@ export function priorD1Usage({ runId, day, gh = args => execFileSync("gh", args,
     throw Error("D1_OPERATION_HISTORY_INCOMPLETE");
   const current = runs.workflow_runs.find(r => String(r.id) === runId);
   if (current?.created_at?.slice(0,10) !== day || current.run_attempt !== 1) throw Error("D1_OPERATION_DAY_INVALID");
-  const total = {rowsRead:0, rowsWritten:0};
+  const total = {rowsRead:0, rowsWritten:0, tursoRowsReserved:0};
   for (const r of runs.workflow_runs) {
     if (String(r.id) === runId || r.status === "queued" || r.status === "pending") continue;
     if (r.status !== "completed" || !Number.isFinite(Date.parse(r.updated_at))) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
@@ -31,7 +31,6 @@ export function priorD1Usage({ runId, day, gh = args => execFileSync("gh", args,
     // A missing copy step means the runner never reached the only step that can query D1.
     if (!step) continue;
     if (step?.conclusion === "skipped") continue;
-    if (step?.conclusion !== "success") throw Error("D1_OPERATION_COST_UNKNOWN");
     const dir = mkdtempSync(join(tmpdir(),"news-d1-"));
     try {
       gh(["run","download",String(r.id),"--repo",repo,"--name","d1-resource-receipt","--dir",dir]);
@@ -39,9 +38,10 @@ export function priorD1Usage({ runId, day, gh = args => execFileSync("gh", args,
       if (receipt.runId !== String(r.id) || receipt.day !== day || receipt.complete !== true)
         throw Error("D1_OPERATION_RECEIPT_INVALID");
       for (const key of Object.keys(total)) {
-        if (!Number.isSafeInteger(receipt[key]) || receipt[key] < 0 ||
-          !Number.isSafeInteger(total[key] + receipt[key])) throw Error("D1_OPERATION_RECEIPT_INVALID");
-        total[key] += receipt[key];
+        const value=key==="tursoRowsReserved"&&receipt.tursoReadReservation===undefined?0:
+          key==="tursoRowsReserved"?receipt.tursoReadReservation:receipt[key];
+        if (!Number.isSafeInteger(value) || value < 0 || !Number.isSafeInteger(total[key] + value)) throw Error("D1_OPERATION_RECEIPT_INVALID");
+        total[key] += value;
       }
     } finally { rmSync(dir,{recursive:true,force:true}); }
   }

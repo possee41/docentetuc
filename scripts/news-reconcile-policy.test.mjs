@@ -7,13 +7,14 @@ const cloudflare = { runRowsRead: 20_000, readHeadroom: 100_000, writeHeadroom: 
 const turso = { maxPercent: 75, metrics: [{ name: "rows_read", used: 100, limit: 500_000_000 }] };
 
 test("conciliación respeta el menor entre el presupuesto de corrida, margen acumulado y límite local", () => {
-  assert.deepEqual(newsReconcileBudgets(cloudflare, turso, { rowsRead: 85_000, rowsWritten: 0 }),
+  assert.deepEqual(newsReconcileBudgets(cloudflare, turso, { rowsRead: 85_000, rowsWritten: 0, tursoRowsReserved: 0 }),
     { d1Reads: 15_000, tursoReads: 100_000 });
 });
 
 test("métricas incompletas y margen consumido bloquean la conciliación", () => {
-  assert.throws(() => newsReconcileBudgets(cloudflare, { ...turso, metrics: [] }, { rowsRead: 0, rowsWritten: 0 }), /BUDGET_INVALID/);
-  assert.throws(() => newsReconcileBudgets(cloudflare, turso, { rowsRead: 100_000, rowsWritten: 0 }), /BUDGET_EXHAUSTED/);
+  assert.throws(() => newsReconcileBudgets(cloudflare, { ...turso, metrics: [] }, { rowsRead: 0, rowsWritten: 0, tursoRowsReserved: 0 }), /BUDGET_INVALID/);
+  assert.throws(() => newsReconcileBudgets(cloudflare, turso, { rowsRead: 100_000, rowsWritten: 0, tursoRowsReserved: 0 }), /BUDGET_EXHAUSTED/);
+  assert.throws(() => newsReconcileBudgets(cloudflare, turso, { rowsRead: 0, rowsWritten: 0, tursoRowsReserved: 375_000_000 }), /BUDGET_EXHAUSTED/);
 });
 
 test("los huérfanos se calculan por la relación news_item_id", () => {
@@ -31,11 +32,18 @@ test("la conciliación distingue IDs faltantes, sobrantes y contenido con hash d
 test("el probe del outbox usa una búsqueda limitada y detecta cola pendiente", () => {
   const db = new DatabaseSync(":memory:");
   try {
-    db.exec("CREATE TABLE turso_public_catalog_outbox(id INTEGER PRIMARY KEY,entity_type TEXT)");
+    db.exec("CREATE TABLE turso_public_catalog_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,entity_type TEXT)");
     assert.deepEqual({ ...db.prepare(NEWS_OUTBOX_WATERMARK_QUERY).get() }, { watermark: 0, pending: null });
     db.prepare("INSERT INTO turso_public_catalog_outbox(entity_type) VALUES (?)").run("news_item");
     assert.deepEqual({ ...db.prepare(NEWS_OUTBOX_WATERMARK_QUERY).get() }, { watermark: 1, pending: 1 });
-    assert.match(NEWS_OUTBOX_WATERMARK_QUERY, /ORDER BY id LIMIT 1/);
+    assert.match(NEWS_OUTBOX_WATERMARK_QUERY, /sqlite_sequence/);
+    assert.match(NEWS_OUTBOX_WATERMARK_QUERY, /entity_type,id LIMIT 1/);
     assert.doesNotMatch(NEWS_OUTBOX_WATERMARK_QUERY, /COUNT\s*\(/i);
+    db.prepare("DELETE FROM turso_public_catalog_outbox").run();
+    assert.equal(db.prepare(NEWS_OUTBOX_WATERMARK_QUERY).get().watermark, 1);
+    db.prepare("INSERT INTO turso_public_catalog_outbox(entity_type) VALUES (?)").run("publication");
+    assert.equal(db.prepare(NEWS_OUTBOX_WATERMARK_QUERY).get().pending, null);
+    db.prepare("DELETE FROM turso_public_catalog_outbox").run();
+    assert.equal(db.prepare(NEWS_OUTBOX_WATERMARK_QUERY).get().watermark, 2);
   } finally { db.close(); }
 });
