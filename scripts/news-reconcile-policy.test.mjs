@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compareNewsRows, countNewsSourceOrphans, newsReconcileBudgets } from "./news-reconcile-policy.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { compareNewsRows, countNewsSourceOrphans, newsReconcileBudgets, NEWS_OUTBOX_WATERMARK_QUERY } from "./news-reconcile-policy.mjs";
 
 const cloudflare = { runRowsRead: 20_000, readHeadroom: 100_000, writeHeadroom: 10_000 };
 const turso = { maxPercent: 75, metrics: [{ name: "rows_read", used: 100, limit: 500_000_000 }] };
@@ -25,4 +26,16 @@ test("la conciliación distingue IDs faltantes, sobrantes y contenido con hash d
   assert.deepEqual(compareNewsRows(new Map([["a", "h1"], ["b", "h2"]]),
     new Map([["a", "changed"], ["c", "h3"]])),
   { missing: ["b"], extra: ["c"], contentHashMismatches: ["a"] });
+});
+
+test("el probe del outbox usa una búsqueda limitada y detecta cola pendiente", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE turso_public_catalog_outbox(id INTEGER PRIMARY KEY,entity_type TEXT)");
+    assert.deepEqual({ ...db.prepare(NEWS_OUTBOX_WATERMARK_QUERY).get() }, { watermark: 0, pending: null });
+    db.prepare("INSERT INTO turso_public_catalog_outbox(entity_type) VALUES (?)").run("news_item");
+    assert.deepEqual({ ...db.prepare(NEWS_OUTBOX_WATERMARK_QUERY).get() }, { watermark: 1, pending: 1 });
+    assert.match(NEWS_OUTBOX_WATERMARK_QUERY, /ORDER BY id LIMIT 1/);
+    assert.doesNotMatch(NEWS_OUTBOX_WATERMARK_QUERY, /COUNT\s*\(/i);
+  } finally { db.close(); }
 });

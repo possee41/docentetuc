@@ -5,7 +5,7 @@ import { createD1Rest } from "./d1-rest.mjs";
 import { forwardNewsWindow } from "../workers/turso-catalog-transfer.mjs";
 import { verifyProviderPreflightPair } from "./verify-provider-preflight-pair.mjs";
 import { priorD1Usage } from "./news-d1-usage-ledger.mjs";
-import { compareNewsRows, countNewsSourceOrphans, newsReconcileBudgets } from "./news-reconcile-policy.mjs";
+import { compareNewsRows, countNewsSourceOrphans, newsReconcileBudgets, NEWS_OUTBOX_WATERMARK_QUERY } from "./news-reconcile-policy.mjs";
 
 const env=process.env, pageSize=100, maxRows=50_000;
 const definitions={news_item:{table:"news_items",key:"id",columns:"id origin_publication_id status editorial_title editorial_summary editorial_body topic relevance featured valid_from valid_until published_at replaced_by_news_id hero_image_url hero_image_alt hero_image_credit hero_image_source_url hero_image_rights_note hero_image_rights_url created_at updated_at".split(" ")},
@@ -40,9 +40,9 @@ const sha=row=>createHash("sha256").update(JSON.stringify(row)).digest("hex");
 const report={schemaVersion:1,operationId,candidateSha:env.CANDIDATE_SHA,readOnly:true,
   d1:{requests:0,rowsRead:0,rowsWritten:0},turso:{queries:0,rowsRead:0},catalogs:{}};
 try{
-  const outboxQuery="SELECT COALESCE(MAX(id),0) AS watermark,COUNT(*) AS pending FROM turso_public_catalog_outbox WHERE entity_type IN ('news_item','news_source')";
+  const outboxQuery=NEWS_OUTBOX_WATERMARK_QUERY;
   const outboxStart=await d1.prepare(outboxQuery).bind().first();
-  if(!outboxStart||Number(outboxStart.pending)!==0)fail("NEWS_RECONCILE_OUTBOX_NOT_DRAINED");
+  if(!outboxStart||outboxStart.pending!==null)fail("NEWS_RECONCILE_OUTBOX_NOT_DRAINED");
   const rows={},sourceParentIds=[];
   for(const [entity,definition] of Object.entries(definitions)){
     const d1Rows=new Map();let cursor="",done=false;
@@ -76,8 +76,8 @@ try{
   report.orphans={d1:0,turso:countNewsSourceOrphans(sourceParentIds,rows.news_item)};
   const outboxEnd=await d1.prepare(outboxQuery).bind().first();
   report.consistency={outboxWatermarkStart:Number(outboxStart.watermark),outboxWatermarkEnd:Number(outboxEnd?.watermark),
-    pendingAtStart:Number(outboxStart.pending),pendingAtEnd:Number(outboxEnd?.pending),stable:!!outboxEnd&&
-      Number(outboxStart.watermark)===Number(outboxEnd.watermark)&&Number(outboxEnd.pending)===0};
+    pendingAtStart:false,pendingAtEnd:outboxEnd?.pending!==null,stable:!!outboxEnd&&outboxEnd.pending===null&&
+      Number(outboxStart.watermark)===Number(outboxEnd.watermark)};
   report.d1={...d1.metrics()};
   report.match=report.consistency.stable&&Object.values(report.catalogs).every(item=>item.missing===0&&item.extra===0&&item.contentHashMismatches===0)&&report.orphans.turso===0;
   report.reportContainsEditorialContent=false;

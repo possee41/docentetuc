@@ -1,3 +1,5 @@
+export const NEWS_OUTBOX_WATERMARK_QUERY = "SELECT COALESCE((SELECT MAX(id) FROM turso_public_catalog_outbox),0) AS watermark,(SELECT id FROM turso_public_catalog_outbox ORDER BY id LIMIT 1) AS pending";
+
 export function newsReconcileBudgets(cloudflare, turso, previous, { maxD1Reads = 50_000, maxTursoReads = 100_000 } = {}) {
   const d1Run = Number(cloudflare?.runRowsRead), d1Headroom = Number(cloudflare?.readHeadroom);
   const tursoReads = turso?.metrics?.find(metric => metric.name === "rows_read");
