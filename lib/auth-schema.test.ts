@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { hasAccountIdentitySchema, hasAuthSchema, hasCommunitySavedPostsSchema, hasCommunitySchema, hasInstallationCredentialsSchema } from "./auth-schema.ts";
+import { hasAccountIdentitySchema, hasAuthSchema, hasAuthSchemaStrict, hasCommunitySavedPostsSchema, hasCommunitySchema, hasInstallationCredentialsSchema } from "./auth-schema.ts";
 
 test("auth D1 schema gate enables auth only when all required tables exist", async () => {
   let boundValues: string[] = [];
@@ -33,6 +33,13 @@ test("auth D1 schema gate fails closed when D1 is unavailable", async () => {
     prepare: () => ({ bind: () => ({ first: async () => { throw new Error("D1 unavailable"); } }) }),
   };
   assert.equal(await hasAuthSchema(database), false);
+});
+
+test("el probe de runtime conserva la diferencia entre esquema ausente y servicio no disponible", async () => {
+  const missingSchema = { prepare: () => ({ bind: () => ({ first: async <T>() => ({ count: 3 } as T) }) }) };
+  assert.equal(await hasAuthSchemaStrict(missingSchema), false);
+  const unavailable = { prepare: () => ({ bind: () => ({ first: async () => { throw new Error("quota exhausted"); } }) }) };
+  await assert.rejects(hasAuthSchemaStrict(unavailable), /AUTH_BACKEND_UNAVAILABLE/);
 });
 
 test("Comunidad requiere todas las tablas nuevas antes de habilitar endpoints", async () => {

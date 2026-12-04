@@ -28,6 +28,19 @@ export async function hasAuthSchema(database: SchemaDatabase) {
   }
 }
 
+/** Runtime probe that distinguishes a missing schema from a database outage. */
+export async function hasAuthSchemaStrict(database: SchemaDatabase) {
+  try {
+    const result = await database
+      .prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN (?, ?, ?, ?)")
+      .bind(...REQUIRED_AUTH_TABLES)
+      .first<{ count: number }>();
+    return Number(result?.count) === REQUIRED_AUTH_TABLES.length;
+  } catch {
+    throw new Error("AUTH_BACKEND_UNAVAILABLE");
+  }
+}
+
 /** Account data operations stay disabled until the explicit ownership table exists. */
 export async function hasAccountIdentitySchema(database: SchemaDatabase) {
   try {

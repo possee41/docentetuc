@@ -8,7 +8,7 @@ Este documento describe el código del candidato local, no una migración aplica
 
 | Dominio | Datos / funciones en D1 | Estado de reemplazo |
 | --- | --- | --- |
-| Identidad | Better Auth `user`, `session`, `account`, `verification`; perfiles, perfiles públicos, instalaciones y credenciales de instalación | Sin almacén privado Turso ni adaptador runtime; el constructor de auth requiere `bindings.DB` y verifica tablas SQLite |
+| Identidad | Better Auth `user`, `session`, `account`, `verification`; perfiles, perfiles públicos, instalaciones y credenciales de instalación | Adaptador Better Auth→Drizzle/libSQL y esquema Turso privado preparados; `AUTH_DATABASE_BACKEND=turso` es opt-in. El runtime conserva D1 por defecto y todavía no hay traslado productivo |
 | Preferencias personales | `profiles`, `saved_publications`, `notifications`, `training_reminders`, `designation_tracking`, eventos manuales y agenda | Permanecen en D1; se relacionan por IDs estables de publicación y usuario |
 | Push y notificaciones | suscripciones, preferencias, entregas, límites, avisos | Permanecen en D1; contiene endpoints/tokens de dispositivo y no debe mezclarse con la base pública |
 | Comunidad | reglas, moderadores, publicaciones, comentarios, denuncias, bloqueos, premoderación, restricciones y auditoría | Permanece en D1; requiere migrar privacidad, retención, relaciones y reglas de autorización |
@@ -26,6 +26,13 @@ El manifiesto implementado en `scripts/audit-d1-sql-export.mjs` clasifica las ta
 3. Conservar IDs actuales como claves opacas sin recodificarlos. Persistir favoritos, agenda, coincidencias y preferencias como referencias por ID. Al no existir joins entre bases, resolver relaciones públicas mediante consultas por lotes al catálogo o una proyección mínima de lectura que no incluya atributos privados.
 4. Usar un adaptador remoto de aplicación con interfaces explícitas para auth, datos privados y catálogo público; no simular `D1Database` indefinidamente. Cada operación debe fallar de manera independiente según su dominio. El catálogo público puede seguir operativo sin la base privada; la ausencia de la base privada no debe borrar/caducar sesiones ni presentarse como usuario anónimo.
 5. Los importadores escriben de forma canónica directamente a Turso. Para Noticias, el flujo editorial sigue siendo autoritativo donde se decida conservarlo; el outbox debe pasar a un destino durable que no dependa de D1 antes de apagar D1.
+
+### Implementación privada inicial
+
+- `db/auth-schema.ts`, `lib/turso-auth-database.ts` y `lib/auth-factory.ts` conectan Better Auth al driver web libSQL mediante Drizzle. La selección explícita `AUTH_DATABASE_BACKEND=turso` no cae a D1 si faltan credenciales o esquema: devuelve indisponibilidad 503; el modo D1 sigue intacto por defecto.
+- `turso/private-migrations/0001_auth_identity.sql` replica exactamente la estructura de `migrations/0013_auth_identity.sql`. El guard de metadata acepta bindings Turso sin exigir `DB` al ejecutar `scripts/check-auth-version-bindings.mjs --turso`.
+- Las pruebas sintéticas comprueban inicio Google OAuth (sin contactar Google), creación de usuario/sesión con Better Auth sobre `file::memory:`, persistencia tras reiniciar el adaptador y validez de la misma cookie después de copiar las filas `user/account/session/verification` a otra base local. No se leen datos reales ni se guarda el token de test fuera de memoria.
+- Este paso no migra aún `profiles`, sesiones/usuarios existentes, roles de comunidad ni los endpoints de estado de sesión que siguen consultando D1. No habilitar el flag en producción: falta completar estos dominios y sus bindings/credenciales privados.
 
 Turso es la ruta con menos costo de cambio demostrable: ya existen bases, cliente libSQL, guards de cuota, transferencias y rutas de lectura. Un segundo proveedor gratuito no ofrece una ventaja técnica acreditada aquí y agregaría un sistema de cuotas, credenciales y reconciliación nuevo. No se propone contratar servicios.
 
@@ -87,5 +94,6 @@ Un dump desconocido, con referencias rotas o incompleto queda en `readyForReview
 ## Cambios de esta preparación
 
 - Se añadió `scripts/audit-d1-sql-export.mjs` y su suite: lectura local aislada, sin valores de datos, red ni escrituras remotas.
-- No se implementó ni simuló un adaptador completo para reemplazar el runtime D1: hoy existen numerosos consumidores directos, especialmente Better Auth y rutas privadas. Marcar el objetivo como cumplido sería incorrecto. Ese trabajo debe avanzar por interfaces y dominios en etapas locales antes de pedir autorización de datos productivos.
+- Se añadió el primer adaptador local de identidad Better Auth/libSQL con migración compatible y un guard de selección fail-closed. D1 sigue como default.
+- No se implementó un reemplazo completo para rutas privadas, comunidad, notificaciones, importadores ni runtimes de Workers. Marcar la independencia total como cumplida sería incorrecto; esos consumidores siguen en el inventario y deben adaptarse por dominios.
 - No se ejecutaron consultas D1, exportaciones, importaciones, migraciones remotas, transferencias, cambios de credenciales, despliegues ni sincronizadores.

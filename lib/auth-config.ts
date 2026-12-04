@@ -27,9 +27,22 @@ export const REQUIRED_AUTH_VERSION_BINDINGS = [
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
 ] as const;
+export const REQUIRED_TURSO_AUTH_VERSION_BINDINGS = [
+  "AUTH_DATABASE_BACKEND",
+  "TURSO_PRIVATE_DATABASE_URL",
+  "TURSO_PRIVATE_AUTH_TOKEN",
+  "BETTER_AUTH_SECRET",
+  "BETTER_AUTH_URL",
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+] as const;
+
+export function requiredAuthVersionBindings(backend: "d1" | "turso" = "d1") {
+  return backend === "turso" ? REQUIRED_TURSO_AUTH_VERSION_BINDINGS : REQUIRED_AUTH_VERSION_BINDINGS;
+}
 
 /** Checks Worker version metadata by binding name only; it never reads values. */
-export function missingAuthVersionBindings(bindings: unknown): string[] {
+export function missingAuthVersionBindings(bindings: unknown, backend: "d1" | "turso" = "d1"): string[] {
   const names = new Set(
     Array.isArray(bindings)
       ? bindings.flatMap((binding) =>
@@ -39,7 +52,7 @@ export function missingAuthVersionBindings(bindings: unknown): string[] {
       )
       : [],
   );
-  return REQUIRED_AUTH_VERSION_BINDINGS.filter((name) => !names.has(name));
+  return requiredAuthVersionBindings(backend).filter((name) => !names.has(name));
 }
 
 /** Validates runtime OAuth settings without returning any secret to callers. */
