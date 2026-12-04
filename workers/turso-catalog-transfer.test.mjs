@@ -162,3 +162,49 @@ test("inverse News recovery restores public fields, archives Turso-absent items 
     assert.equal(db.targetRaw.prepare("SELECT COUNT(*) n FROM news_events WHERE news_item_id='news:stale' AND action='archive'").get().n,1);
   } finally {db.sourceRaw.close();db.remoteRaw.close();db.targetRaw.close();}
 });
+
+
+test("forward canary advances across private windows, withdrawals and a failed commit", async () => {
+  const db = databases();
+  try {
+    db.sourceRaw.exec(`DROP TABLE news_sources; DROP TABLE news_items;
+      CREATE TABLE "user"(id TEXT PRIMARY KEY);`);
+    db.sourceRaw.exec(migrations("migrations/0021_news_editorial.sql"));
+    db.sourceRaw.exec(migrations("migrations/0022_news_media_content.sql"));
+    const insert = db.sourceRaw.prepare("INSERT INTO news_items(id,status,published_at,editorial_title) VALUES(?,?,?,?)");
+    const source = db.sourceRaw.prepare(`INSERT INTO news_sources(id,news_item_id,source_name,source_title,url,normalized_url,source_type)
+      VALUES(?,?,'Ministerio',?,'https://example.org','https://example.org','official')`);
+    const expected = [];
+    for (let i = 0; i < 3017; i++) {
+      const id = "n" + (9000 - i);
+      const published = i > 199 && i % 17 === 0;
+      insert.run(id, published ? "published" : "candidate", published ? "today" : null, published ? id : "PRIVATE");
+      source.run("s" + id, id, published ? id : "PRIVATE");
+      if (published) expected.push(id);
+    }
+    const withdrawn = expected.pop();
+    for (const entityType of ["news_item","news_source"]) {
+      const args = { operationId:"news-private-windows", direction:"d1-to-turso", entityType,
+        sourceDb:db.source, targetDb:db.remote, pageSize:100, maxPagesPerRun:1, newsCanary:true,
+        checkSourceBudget:allow, checkTargetBudget:allow };
+      let page = await runPublicCatalogTransfer(args);
+      assert.equal(page.rowsCopied, 0);
+      assert.equal(page.cursor, "rowid:100");
+      assert.equal(page.runStatus, "yielded");
+      db.sourceRaw.prepare("UPDATE news_items SET status='archived' WHERE id=?").run(withdrawn);
+      await assert.rejects(runPublicCatalogTransfer({...args,targetDb:{...db.remote,
+        batch:async()=>{throw Error("SIMULATED_INTERRUPTION");}}}), /SIMULATED_INTERRUPTION/);
+      let pages = 1;
+      while (page.runStatus !== "complete") {
+        assert.ok(++pages <= 31);
+        page = await runPublicCatalogTransfer(args);
+      }
+      assert.equal(pages,31);
+      assert.equal(page.rowsCopied,expected.length);
+      const table = entityType === "news_item" ? "news_items" : "news_sources";
+      const ids = db.remoteRaw.prepare("SELECT id FROM " + table + " ORDER BY id").all().map(r=>r.id);
+      assert.deepEqual(ids,expected.map(id=>entityType === "news_item" ? id : "s"+id).sort());
+      assert.deepEqual((await runPublicCatalogTransfer(args)).rowsCopied, expected.length);
+    }
+  } finally { db.sourceRaw.close(); db.remoteRaw.close(); db.targetRaw.close(); }
+});

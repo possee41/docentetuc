@@ -1,6 +1,11 @@
 // D1 REST transport for an external Node runner. No Worker executes the SQL.
 // The caller supplies an account-scoped D1 Read or D1 Write token. The database ID here
 // selects the target; it is not an authorization boundary for that token.
+/**
+ * @param {{accountId: string, databaseId: string, token: string, fetcher?: typeof fetch,
+ *   minRequestIntervalMs?: number, maxRequests?: number, maxBatchStatements?: number,
+ *   checkBudget?: (metrics: {requests: number, rowsRead: number, rowsWritten: number}) => void}} options
+ */
 export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, minRequestIntervalMs = 0, checkBudget,
   maxRequests = Infinity, maxBatchStatements = 1000 }) {
   if (!/^[a-f0-9]{32}$/i.test(accountId || "") ||

@@ -1,3 +1,4 @@
+import { localD1TestDirectory } from "../scripts/local-d1-test-directory.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -88,13 +89,13 @@ test("Worker canary autentica, valida D1 y usa el despacho real sin enviar push"
   } finally { globalThis.fetch = originalFetch; console.log = originalLog; sqlite.close(); }
 });
 
-test("Worker canary despacha el escenario vacío con D1 real de Miniflare", async () => {
+test("Worker canary despacha el escenario vacío con D1 real de Miniflare", async (t) => {
   const { Miniflare } = require("../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare");
   const { build } = require("../node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild");
   const bundle = await build({ entryPoints: ["workers/push-canary.mjs"], bundle: true,
     write: false, format: "esm", platform: "browser", target: "es2022" });
   const mf = new Miniflare({ modules: true, script: bundle.outputFiles[0].text,
-    d1Databases: ["DB"], bindings: { CANARY_BEARER_TOKEN: token } });
+    d1Persist: localD1TestDirectory(t), d1Databases: ["DB"], bindings: { CANARY_BEARER_TOKEN: token } });
   try {
     const db = await mf.getD1Database("DB");
     for (const sql of schema.replace(/^--.*$/gm, "").split(";").map((part: string) => part.trim()).filter(Boolean))

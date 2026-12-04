@@ -40,6 +40,11 @@ if (![cloudflare.readHeadroom,cloudflare.writeHeadroom,cloudflare.runRowsRead,cl
     .every(n => Number.isSafeInteger(n) && n >= 0) ||
     previous.rowsRead >= cloudflare.readHeadroom || previous.rowsWritten >= cloudflare.writeHeadroom)
   fail("D1_CUMULATIVE_BUDGET_DENIED");
+// The query shape bounds work before HTTP. Reject anomalous provider accounting
+// after the response and before any payload is committed to Turso.
+const forward = direction === "d1-to-turso";
+const readLimit = forward ? Math.min(cloudflare.runRowsRead, NEWS_CANARY_LIMITS.forwardD1ReadLimit) : cloudflare.runRowsRead;
+const writeLimit = forward ? 0 : cloudflare.runRowsWritten;
 const d1Db = createD1Rest({ accountId: env.D1_ACCOUNT_ID, databaseId: env.D1_DATABASE_ID, token: d1Token, minRequestIntervalMs: 100,
   // Forward: one source page. Inverse: at most two prerequisites, state read/init, page and batch.
   maxRequests:direction === "d1-to-turso" ? 1 : 6,
@@ -47,7 +52,7 @@ const d1Db = createD1Rest({ accountId: env.D1_ACCOUNT_ID, databaseId: env.D1_DAT
   checkBudget: metrics => {
     if (new Date().toISOString().slice(0,10) !== day || !verifyProviderPreflightPair({cloudflare,turso,operationId,candidateSha,
       runId:env.GITHUB_RUN_ID,repository:env.GITHUB_REPOSITORY,ref:env.GITHUB_REF}).ok ||
-      metrics.rowsRead > cloudflare.runRowsRead || metrics.rowsWritten > cloudflare.runRowsWritten)
+      metrics.rowsRead > readLimit || metrics.rowsWritten > writeLimit)
       fail("D1_OPERATION_BUDGET_EXHAUSTED");
   } });
 const client = createClient({ url: env.TURSO_DATABASE_URL, authToken: env.TURSO_SYNC_AUTH_TOKEN });

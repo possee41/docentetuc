@@ -13,7 +13,7 @@
     "start": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js dev --config dist/server/wrangler.json --local --persist-to .wrangler/state --ip 127.0.0.1 --inspector-port 0",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "test": "node --experimental-strip-types --test lib/*.test.ts",
-    "test:turso-canary": "node --test scripts/d1-rest.test.mjs scripts/turso-news-canary-runner.test.mjs workers/turso-catalog-transfer.test.mjs",
+    "test:turso-canary": "node --test scripts/d1-rest.test.mjs scripts/turso-news-canary-runner.test.mjs workers/turso-catalog-transfer.test.mjs workers/turso-news-window.test.mjs",
     "turso:news-canary-page": "node scripts/run-news-turso-canary-page.mjs",
     "push:configure": "node scripts/configure-push.mjs",
     "db:generate": "drizzle-kit generate"

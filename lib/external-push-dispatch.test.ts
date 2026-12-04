@@ -1,3 +1,4 @@
+import { localD1TestDirectory } from "../scripts/local-d1-test-directory.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -11,10 +12,10 @@ const environment = { VAPID_PUBLIC_KEY: "synthetic", VAPID_PRIVATE_KEY: "synthet
   VAPID_SUBJECT: "mailto:test@example.invalid" };
 const require = createRequire(import.meta.url);
 
-test("Node despacha dos avisos ficticios en D1 canary efímera y repetir no duplica entregas", async () => {
+test("Node despacha dos avisos ficticios en D1 canary efímera y repetir no duplica entregas", async (t) => {
   const { Miniflare } = require("../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare");
   const mf = new Miniflare({ modules: true,
-    script: "export default { fetch() { return new Response('isolated'); } }", d1Databases: ["DB"] });
+    script: "export default { fetch() { return new Response('isolated'); } }", d1Persist: localD1TestDirectory(t), d1Databases: ["DB"] });
   try {
     const raw = await mf.getD1Database("DB");
     const setup = `${readFileSync("scripts/push-canary-schema.sql", "utf8")}

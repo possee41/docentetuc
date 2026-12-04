@@ -11,7 +11,7 @@ const DEFINITIONS = {
   fdci_checkpoint: { table: "fdci_import_checkpoint", tursoTable: "fdci_import_checkpoint_public", key: "id", columns: `id revision cycle last_cycle_status last_completed_at`.split(" "), filter: "last_cycle_status IN ('OK','PARTIAL')" },
 };
 const MAX_PAGE = 100, MAX_ROWS = 50_000, MAX_BYTES = 100_000_000;
-export const NEWS_CANARY_LIMITS = Object.freeze({ rowsPerRun: 100, rowsTotal: 500, bytesTotal: 10 * 1024 * 1024 });
+export const NEWS_CANARY_LIMITS = Object.freeze({ forwardD1ReadLimit: 1024, rowsPerRun: 100, rowsTotal: 500, bytesTotal: 10 * 1024 * 1024 });
 const TRANSFER_LEASE_MS = 10 * 60_000;
 export const PUBLIC_CATALOG_BOOTSTRAP_PLAN = Object.freeze([
   ...["SIME", "Capacitación Docente", "CeNET / INET", "INFoD / AulaS-TIC", "Padrones y Comunicados"]
@@ -115,7 +115,29 @@ export async function reconcilePublicNewsFromTurso(args) {
   }
 }
 
-async function transferPublicCatalogPage({direction,entityType,source="",operationId,sourceDb,targetDb,pageSize=50,maxRows=MAX_ROWS,
+// D1 tables from migration 0021 are ordinary SQLite rowid tables. Seek before
+// checking visibility so a sparse catalog cannot exhaust the account in one SELECT.
+export function forwardNewsWindow(entityType, cursor, limit) {
+  if (!["news_item", "news_source"].includes(entityType)) throw Error("NEWS_ENTITY_INVALID");
+  if (cursor && !/^rowid:-?\d{1,19}$/.test(cursor)) throw Error("NEWS_SCAN_CURSOR_INVALID");
+  const { table, columns } = DEFINITIONS[entityType];
+  const after = cursor ? "WHERE rowid > CAST(? AS INTEGER)" : "";
+  const visible = entityType === "news_item"
+    ? "p.status='published' AND p.published_at IS NOT NULL"
+    : `EXISTS (SELECT 1 FROM news_items n INDEXED BY sqlite_autoindex_news_items_1
+        WHERE n.id=p.news_item_id AND n.status='published' AND n.published_at IS NOT NULL)`;
+  // The outer join emits only a numeric scan position for excluded records.
+  // CAST to TEXT preserves every bit of the SQLite integer through REST/JSON.
+  return {
+    sql: `SELECT CAST(w.k AS TEXT) AS scan_position, ${columns.map(c => "p." + c).join(",")}
+      FROM (SELECT rowid AS k FROM ${table} NOT INDEXED ${after} ORDER BY rowid LIMIT ?) w
+      LEFT JOIN ${table} p ON p.rowid=w.k AND ${visible}
+      ORDER BY w.k`,
+    args: cursor ? [cursor.slice(6), limit] : [limit],
+  };
+}
+
+async function transferPublicCatalogPage({newsCanary=false,direction,entityType,source="",operationId,sourceDb,targetDb,pageSize=50,maxRows=MAX_ROWS,
   maxBytes=MAX_BYTES,checkSourceBudget,checkTargetBudget,now=()=>new Date().toISOString()}){
   if(typeof checkSourceBudget!=="function"||typeof checkTargetBudget!=="function")throw new Error("CATALOG_TRANSFER_PROVIDER_GUARDS_REQUIRED");
   if(!["d1-to-turso","turso-to-d1"].includes(direction)||! /^[A-Za-z0-9:_-]{6,100}$/.test(operationId||"")||
@@ -143,15 +165,26 @@ async function transferPublicCatalogPage({direction,entityType,source="",operati
   const numericKey=["fdci_checkpoint","junta_revision"].includes(entityType);
   const sourceWhere=entityType==="publication"?`${definition.filter} AND source=? AND ${definition.key}>?`:`${definition.filter} AND ${definition.key}>?`;
   const args=entityType==="publication"?[source,state.cursor,pageSize]:numericKey?[Number(state.cursor)||0,pageSize]:[state.cursor,pageSize];
-  const page=await all(sourceDb,`SELECT ${definition.columns.join(",")} FROM ${sourceTable} WHERE ${sourceWhere} ORDER BY ${definition.key} LIMIT ?`,args);
-  const rows=page.results.map(row=>Object.fromEntries(definition.columns.map(column=>[column,row[column]??null])));
+  const bounded = newsCanary && direction === "d1-to-turso" && isNewsCanary;
+  const query = bounded ? forwardNewsWindow(entityType, state.cursor, pageSize) : {
+    sql: `SELECT ${definition.columns.join(",")} FROM ${sourceTable} WHERE ${sourceWhere} ORDER BY ${definition.key} LIMIT ?`, args,
+  };
+  const page = await all(sourceDb, query.sql, query.args);
+  if (bounded && (page.results.length > pageSize || page.results.some(row =>
+    typeof row.scan_position !== "string" || !/^-?\d{1,19}$/.test(row.scan_position) || row.id === undefined)))
+    throw new Error("NEWS_SCAN_RESPONSE_INVALID");
+  const eligible = bounded ? page.results.filter(row => row.id !== null) : page.results;
+  const rows=eligible.map(row=>Object.fromEntries(definition.columns.map(column=>[column,row[column]??null])));
   if(new Set(rows.map(row=>String(row[definition.key]))).size!==rows.length||rows.some(row=>!row[definition.key]||!publicCatalogPayloadIsSafe(row)))throw new Error("CATALOG_TRANSFER_ROW_REJECTED");
   const pageBytes=new TextEncoder().encode(JSON.stringify(rows)).byteLength, totalRows=Number(state.rows_copied)+rows.length,totalBytes=Number(state.bytes_copied)+pageBytes;
   if(totalRows>maxRows||totalBytes>maxBytes)throw new Error("CATALOG_TRANSFER_LIMIT_REACHED");
   if (isNewsCanary && (aggregateRowsBefore + rows.length > NEWS_CANARY_LIMITS.rowsTotal ||
       aggregateBytesBefore + pageBytes > NEWS_CANARY_LIMITS.bytesTotal)) throw new Error("NEWS_CANARY_OPERATION_LIMIT_REACHED");
   if(!(await checkTargetBudget()).ok)throw new Error("CATALOG_TRANSFER_TARGET_BUDGET_BLOCKED");
-  const rollingHash=await checksum(`${state.rolling_hash}${JSON.stringify(rows)}`),cursor=rows.length?String(rows.at(-1)[definition.key]):String(state.cursor),done=rows.length<pageSize;
+  const rollingHash=await checksum(`${state.rolling_hash}${JSON.stringify(rows)}`);
+  const last = page.results.at(-1);
+  const cursor = last ? (bounded ? "rowid:" + last.scan_position : String(last[definition.key])) : state.cursor;
+  const done = page.results.length < pageSize;
   const reconcile=done&&direction==="turso-to-d1"&&entityType==="publication",status=reconcile?"reconciling":done?"complete":"running";
   const statements=rows.map(row=>targetDb.prepare(upsertSql(targetTable,definition)).bind(...definition.columns.map(column=>row[column])));
   statements.push(targetDb.prepare(`INSERT INTO turso_catalog_transfer_state(operation_id,direction,entity_type,source,cursor,rows_copied,bytes_copied,rolling_hash,status,updated_at)
@@ -194,7 +227,7 @@ export async function runPublicCatalogTransfer({maxPagesPerRun=10,newsCanary=fal
   if(newsCanary&&(!["news_item","news_source"].includes(args.entityType)||maxPagesPerRun!==1))throw new Error("NEWS_CANARY_ONE_PAGE_PER_RUN_REQUIRED");
   let result,pagesProcessed=0;
   while(pagesProcessed<maxPagesPerRun){
-    result=await transferPublicCatalog(args);
+    result=await transferPublicCatalog({...args,newsCanary});
     pagesProcessed++;
     if(result.status==="complete")return{...result,pagesProcessed,runStatus:"complete"};
   }
