@@ -37,12 +37,17 @@ Cada plan está fijado en código y usa un `operation_id` estable por catálogo.
      -f catalog=designaciones -f execute=true
    ```
 
-3. Aprobar los jobs de lectura solo si la política actual de esos environments lo requiere. Esperar ambos preflights y revisar el informe emparejado; aprobar el job `catalog-transfer` en `turso-news-canary-apply` únicamente si el SHA/ref visibles son los revisados, los dos proveedores confirman plan gratuito/sobrecuotas apagadas y el presupuesto da `allow`.
+3. Aprobar `catalog-transfer` en `turso-news-canary-apply` para autorizar este intento condicional, tras revisar el SHA/ref y catálogo. La corrida obtiene las métricas frescas después de la aprobación; solo transfiere si Cloudflare y Turso confirman presupuesto, plan gratuito y sobrecuotas desactivadas. Si una guardia niega o vence, no se escribe. Revisar los artefactos de ambas cuotas y paired checks al finalizar.
 4. Revisar el artefacto `d1-resource-receipt`: run, día, `meteringComplete`, contadores reales D1, filas/bytes del lote y reservas Turso estimadas. No continuar ante recibo ausente, incompleto o discrepante.
 5. Si el resultado es `yielded`, despachar el mismo catálogo otra vez. El ID de operación y el cursor se derivan del catálogo y se reanudan en Turso. Si queda `complete`, no volver a despacharlo.
 6. Tras el backfill, mantener el lector en D1. Hacer la reconciliación remota de solo lectura con nuevas atestaciones y presupuesto vigente; solo paridad exacta habilita una futura aprobación independiente de lector/propietario. No usar este workflow como aprobación implícita de migraciones D1, outbox, sincronizadores o despliegues.
 
-Los workflows existentes conservan sus environments y secretos; no requieren tokens nuevos ni actualización manual de SHA. La rama exacta y el Apply humano quedan como barreras. No reducir revisores ni editar políticas de environment para acelerar una corrida.
+El workflow genérico usa una sola aprobación: `turso-news-canary-apply`. El job calcula ambos preflights y solo continúa si los dos autorizan; la aprobación es condicional y no produce escritura cuando un proveedor bloquea. Para habilitarlo una vez, copiar los secretos de solo lectura ya existentes desde sus environments actuales a `turso-news-canary-apply`:
+
+- `CLOUDFLARE_API_TOKEN` desde `turso-news-canary-cloudflare-read`.
+- `TURSO_PLATFORM_READ_TOKEN` desde `turso-news-canary-turso-read`.
+
+Son los mismos tokens, con los permisos de lectura ya validados; no generar credenciales ni borrar las copias existentes. Mantener intactas las reglas de rama, revisores y bypass del environment Apply. No requiere cambios a SHA ni a los environments de lectura, que siguen siendo usados por el workflow News.
 
 ## Consistencia, rollback y bloqueos restantes
 

@@ -9,7 +9,7 @@ on:
         type: choice
         options: [designaciones, capacitaciones, padrones, comunicados]
       execute:
-        description: Transfer up to 25 pages after paired quota checks and protected Apply approval
+        description: Execute after paired live quota checks and protected Apply approval
         required: true
         default: false
         type: boolean
@@ -23,94 +23,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  identity:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Bind operation to this reviewed branch commit
-        env:
-          CATALOG: ${{ inputs.catalog }}
-        run: |
-          [[ "$CATALOG" =~ ^(designaciones|capacitaciones|padrones|comunicados)$ ]]
-          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
-
-  cloudflare:
-    needs: identity
-    runs-on: ubuntu-latest
-    environment: turso-news-canary-cloudflare-read
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: '24' }
-      - name: Read fresh Cloudflare quota and D1 budget
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
-        run: node scripts/cloudflare-resource-analytics-report.mjs
-      - name: Attest this run, branch commit and catalog operation
-        env:
-          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
-          CANDIDATE_SHA: ${{ github.sha }}
-        run: node scripts/create-provider-preflight-attestation.mjs --provider cloudflare --report cloudflare-usage.json --output cloudflare-attestation.json
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('cloudflare-usage.json') != '' }}
-        with: { name: preflight-cloudflare, path: '*cloudflare*.json', if-no-files-found: error }
-
-  turso:
-    needs: identity
-    runs-on: ubuntu-latest
-    environment: turso-news-canary-turso-read
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: '24' }
-      - name: Reserve prior Turso writes from verified operation receipts
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/prepare-turso-catalog-reservations.mjs
-      - name: Read organization-wide Turso Free quota
-        env:
-          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
-          TURSO_ORGANIZATION_SLUG: possee41
-          TURSO_PLATFORM_TOKEN_NAME: docentetuc-analytics-org-readcombo-20261202
-          TURSO_USAGE_MAX_PERCENT: '75'
-          TURSO_USAGE_REPORT_FILE: turso-usage.json
-        run: node scripts/check-turso-free-usage.mjs
-      - name: Attest this run, branch commit and catalog operation
-        env:
-          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
-          CANDIDATE_SHA: ${{ github.sha }}
-        run: node scripts/create-provider-preflight-attestation.mjs --provider turso --report turso-usage.json --output turso-attestation.json
-      - uses: actions/upload-artifact@v4
-        with: { name: preflight-turso, path: '*turso*.json', if-no-files-found: error }
-
-  paired-preflight:
-    needs: [identity, cloudflare, turso]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false }
-      - uses: actions/setup-node@v4
-        with: { node-version: '24' }
-      - uses: actions/download-artifact@v4
-        with: { pattern: preflight-*, path: provider-reports, merge-multiple: true }
-      - name: Require current paired budgets
-        env:
-          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
-          CANDIDATE_SHA: ${{ github.sha }}
-          PREFLIGHT_CLOUDFLARE: provider-reports/cloudflare-attestation.json
-          PREFLIGHT_TURSO: provider-reports/turso-attestation.json
-        run: node scripts/verify-provider-preflight-pair.mjs --cloudflare "$PREFLIGHT_CLOUDFLARE" --turso "$PREFLIGHT_TURSO"
-      - uses: actions/upload-artifact@v4
-        with: { name: paired-public-catalog-preflight, path: provider-reports/*.json, if-no-files-found: error }
-
   catalog-transfer:
-    if: inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
-    needs: [identity, cloudflare, turso, paired-preflight]
+    if: inputs.execute == true && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
     runs-on: ubuntu-latest
     environment: turso-news-canary-apply
     timeout-minutes: 15
@@ -122,13 +36,41 @@ jobs:
       - uses: pnpm/action-setup@v4
         with: { version: 11.19.0 }
       - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v4
-        with: { name: paired-public-catalog-preflight, path: provider-reports }
-      - name: Require protected Apply approval and explicit operation authorization
+      - name: Require explicit protected Apply authorization
         env:
           APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
         run: test "$APPROVED" = true
-      - name: Transfer bounded catalog batch
+      - name: Reserve prior Turso usage from verified operation receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-turso-catalog-reservations.mjs
+      - name: Read and attest live Cloudflare resources
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
+          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          node scripts/cloudflare-resource-analytics-report.mjs
+          node scripts/create-provider-preflight-attestation.mjs --provider cloudflare --report cloudflare-usage.json --output cloudflare-attestation.json
+      - name: Read and attest live organization-wide Turso resources
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+          TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_PLATFORM_TOKEN_NAME: docentetuc-analytics-org-readcombo-20261202
+          TURSO_USAGE_MAX_PERCENT: '75'
+          TURSO_USAGE_REPORT_FILE: turso-usage.json
+          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          node scripts/check-turso-free-usage.mjs
+          node scripts/create-provider-preflight-attestation.mjs --provider turso --report turso-usage.json --output turso-attestation.json
+      - name: Require fresh paired quotas for this run and catalog
+        env:
+          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: node scripts/verify-provider-preflight-pair.mjs --cloudflare cloudflare-attestation.json --turso turso-attestation.json
+      - name: Transfer the resumable bounded catalog batch
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -139,8 +81,8 @@ jobs:
           CANDIDATE_SHA: ${{ github.sha }}
           PUBLIC_CATALOG_NAME: ${{ inputs.catalog }}
           TURSO_CATALOG_APPLY_APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
-          CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
-          TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
+          CLOUDFLARE_PREFLIGHT_REPORT: cloudflare-attestation.json
+          TURSO_PREFLIGHT_REPORT: turso-attestation.json
           D1_READ_TOKEN: ${{ secrets.D1_READ_TOKEN }}
           D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
@@ -150,3 +92,19 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ always() && hashFiles('d1-receipt.json') != '' }}
         with: { name: d1-resource-receipt, path: d1-receipt.json, retention-days: 90 }
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('cloudflare-usage.json') != '' }}
+        with:
+          name: cloudflare-usage
+          path: |
+            cloudflare-usage.json
+            cloudflare-attestation.json
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('turso-usage.json') != '' }}
+        with:
+          name: turso-usage
+          path: |
+            turso-usage.json
+            turso-attestation.json
+          retention-days: 90
