@@ -39,6 +39,7 @@ GitHub tiene `CLOUDFLARE_API_TOKEN` en `juntas-production`. El workflow de lectu
 - `turso-test` existe, pero no tiene secretos Turso ni variables de destino. Los preflights existentes referencian `TURSO_INIT_AUTH_TOKEN`, que sí está poblado.
 - Los environments `turso-news-canary-apply`, `turso-news-canary-cloudflare-read` y `turso-news-canary-turso-read` contienen secretos/variables de Canary Noticias, incluidos una URL de Turso en Apply, `TURSO_SYNC_AUTH_TOKEN` y tokens D1. Permanecen fuera de esta comprobación y no se usaron.
 - No aparece ningún secreto `TURSO_PRIVATE_*` en los environments del repositorio. El checkout documenta `docentetuc-public-test` como destino Turso de prueba; no hay evidencia de un destino privado Turso productivo. El D1 productivo sigue siendo el destino actual.
+- La configuración activa `wrangler.cloudflare.jsonc` identifica el binding productivo `DB` como `docentetuc-db` (ID `baaf5886-0123-4948-96da-aa7106424549`). El candidato `wrangler.turso-independent.candidate.jsonc` requiere `TURSO_DATABASE_URL` + `TURSO_READ_AUTH_TOKEN` para público y `TURSO_PRIVATE_DATABASE_URL` + `TURSO_PRIVATE_AUTH_TOKEN` para privado. Son destinos declarados por código; no se hizo una consulta de inventario a Cloudflare.
 - El token Platform API sí está demostrado como solo lectura. La presencia de `TURSO_READ_AUTH_TOKEN` está verificada; su imposibilidad efectiva de escribir no se probó contra la base, porque esta tarea no requiere escrituras SQL.
 
 ## Siguiente ejecución del preflight
