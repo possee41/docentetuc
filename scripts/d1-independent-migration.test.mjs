@@ -137,7 +137,7 @@ test("exportación sintética, transformación separada, sesión válida, concil
     assert.equal(Number((await targetPublic.execute("SELECT COUNT(*) AS n FROM news_items")).rows[0].n), 1);
     assert.equal(Number((await targetPrivate.execute("SELECT COUNT(*) AS n FROM news_items WHERE status='candidate'")).rows[0].n), 1, JSON.stringify({ source: (await source.execute("SELECT id,status,created_by_user_id FROM news_items WHERE status='candidate'")).rows, target: (await targetPrivate.execute("SELECT id,status,created_by_user_id FROM news_items")).rows }));
     assert.equal((await targetPublic.execute("PRAGMA table_info(news_items)")).rows.some(row => row.name === "created_by_user_id"), false);
-    console.log(JSON.stringify({ ok: true, source: "synthetic local libSQL fixture", exportedRows: 7,
+    console.log(JSON.stringify({ ok: true, source: "synthetic local libSQL fixture", syntheticDomainRows: 8,
       importedTo: { publicTables: publicTables.length, privateTables: privateTables.length },
       reconciled: true, sessionStillValid: true, recoveryRoundTrip: true, privatePublicIsolation: true }));
   } finally {
