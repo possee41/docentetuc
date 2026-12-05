@@ -14,7 +14,7 @@ export async function suspendAutomation(db, owner, reason) {
 }
 
 export async function automationRequest(request, env, authorized, delegate) {
-  // These guards close before D1 access. Existing pilot flags/secrets are untouched.
+  // These guards close before control-store access. Existing pilot flags/secrets are untouched.
   if (env.FDCI_AUTOMATION_ENABLED !== "true" || !env.DB || !env.FDCI_AUTOMATION_SECRET ||
       env.FDCI_AUTOMATION_SECRET === env.FDCI_IMPORT_SECRET ||
       env.IMPORT_GATE_ALLOWED_SOURCE !== "fdci") return reply(503, "AUTOMATION_DISABLED");
@@ -115,9 +115,9 @@ export async function automationRequest(request, env, authorized, delegate) {
     if (!response.ok) await suspendAutomation(env.DB, owner, "GATEWAY_HTTP_ERROR");
     return response;
   } catch {
-    // If D1 cannot persist the halt, RUNNING remains latched; expiry fences writes
+    // If the control store cannot persist the halt, RUNNING remains latched; expiry fences writes
     // and the next start will halt after recovery, never silently resume.
-    try { if (state?.owner === owner) await suspendAutomation(env.DB, owner, "D1_OR_RESPONSE_ERROR"); } catch { /* fail closed */ }
+    try { if (state?.owner === owner) await suspendAutomation(env.DB, owner, "DATABASE_OR_RESPONSE_ERROR"); } catch { /* fail closed */ }
     return reply(503, "AUTOMATION_STORAGE_UNAVAILABLE");
   }
 }

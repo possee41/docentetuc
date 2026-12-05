@@ -7,6 +7,8 @@ import juntasCheckpoint from "./juntas-checkpoint-gateway.mjs";
 import { fdciCheckpoint } from "./fdci-checkpoint.mjs";
 import { automationRequest } from "./fdci-automation.mjs";
 import { fdciDelta } from "./fdci-delta.mjs";
+import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
+import { isTursoPublicOwner } from "./turso-public-owner.mjs";
 
 const routes = new Map([
   ["/api/internal/news-discovery", ["NEWS_IMPORT_SECRET", newsSource]],
@@ -142,11 +144,11 @@ async function handleLease(request, env) {
   return Response.json({ ok: true, source, owner, openedAt, expiresAt }, { headers: noStore });
 }
 
-const gateway = { async fetch(request, env) {
+async function handleRequest(request, env, dependencies = {}) {
   const url = new URL(request.url);
   if (url.pathname === "/api/internal/fdci-delta" && env.FDCI_DELTA_ENABLED !== "true") return reply(503, "DELTA_DISABLED");
   if (url.pathname.startsWith("/api/internal/fdci-automation/"))
-    return automationRequest(request, env, authorized, (next, scopedEnv) => gateway.fetch(next, scopedEnv));
+    return automationRequest(request, env, authorized, (next, scopedEnv) => handleRequest(next, scopedEnv, dependencies));
   if (url.pathname === GATE_PATH) return handleLease(request, env);
   const identityRequest = url.pathname === "/api/internal/import-identity" && request.method === "GET";
   if (url.search && url.pathname !== "/api/internal/sime-import" && !identityRequest) return reply(404, "NOT_FOUND");
@@ -169,6 +171,12 @@ const gateway = { async fetch(request, env) {
   if (checked.error) return checked.error;
   if (identityRequest) return Response.json({ name: checked.identity.database_name, id: checked.identity.database_id },
     { headers: noStore });
+  if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso" &&
+      (receiver === fdci || receiver === sime || receiver === publicSources)) {
+    const ownerSource = { fdci: "Capacitación Docente", sime: "SIME", juntas: "Padrones y Comunicados",
+      cenet: "CeNET / INET", infd: "INFoD / AulaS-TIC" }[requestedSource];
+    if (!ownerSource || !isTursoPublicOwner(env, ownerSource)) return reply(503, "PUBLIC_CATALOG_OWNER_REQUIRED");
+  }
   let owner;
   if (leaseMode(env)) {
     const lease = await readLease(env);
@@ -190,5 +198,34 @@ const gateway = { async fetch(request, env) {
   }
   if (receiver === publicSources && requestedSource === "juntas") return receiveAuthenticatedPublicSources(request, env);
   return receiver === fdci ? receiveAuthenticatedFdci(request, env) : receiver.fetch(request, env);
-} };
+}
+
+export function createSourceImportGateway(dependencies = {}) { return { async fetch(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === 'true') return reply(503, 'MAINTENANCE_MODE');
+  if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== "turso") return handleRequest(request, env);
+  const path = new URL(request.url).pathname;
+  const known = path === GATE_PATH || path === "/api/internal/import-identity" || routes.has(path)
+    || ["/api/internal/juntas-checkpoint", "/api/internal/fdci-checkpoint", "/api/internal/fdci-delta"].includes(path)
+    || path.startsWith("/api/internal/fdci-automation/");
+  if (!known) return handleRequest(request, env);
+  if (!env.TURSO_PRIVATE_DATABASE_URL || !env.TURSO_PRIVATE_AUTH_TOKEN) return reply(503, "IMPORT_DISABLED");
+  let client;
+  try {
+    const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env);
+    if (!budget.ok) return reply(503, "TURSO_RESOURCE_BUDGET_BLOCKED");
+    const [{ createClient }, { privateDatabaseFor }] = await Promise.all([
+      dependencies.createClient ? Promise.resolve({ createClient: dependencies.createClient }) : import("@libsql/client/web"),
+      dependencies.privateDatabaseFor ? Promise.resolve({ privateDatabaseFor: dependencies.privateDatabaseFor }) : import("../lib/private-database-factory.ts")]);
+    client = createClient({ url: env.TURSO_PRIVATE_DATABASE_URL, authToken: env.TURSO_PRIVATE_AUTH_TOKEN });
+    const privateBindings = { AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: env.TURSO_PRIVATE_DATABASE_URL,
+      TURSO_PRIVATE_AUTH_TOKEN: env.TURSO_PRIVATE_AUTH_TOKEN };
+    const database = privateDatabaseFor(privateBindings, () => client);
+    await database.prepare("SELECT 1 FROM import_gateway_identity WHERE id=1").first();
+    return await handleRequest(request, { ...env, DB: database, __NEWS_PRIVATE_DATABASE: database }, dependencies);
+  } catch {
+    return reply(503, "PRIVATE_DATABASE_UNAVAILABLE");
+  } finally { client?.close(); }
+} }; }
+
+const gateway = createSourceImportGateway();
 export default gateway;

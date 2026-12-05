@@ -7,7 +7,8 @@ const block=(name,next)=>workflow.slice(workflow.indexOf(`  ${name}:`),workflow.
 const cloudflare=block("cloudflare-preflight","turso-preflight");
 const turso=block("turso-preflight","paired-preflight");
 const paired=block("paired-preflight","catalog-transfer");
-const transfer=workflow.slice(workflow.indexOf("  catalog-transfer:"));
+const transfer=block("catalog-transfer","full-d1-migration");
+const migration=workflow.slice(workflow.indexOf("  full-d1-migration:"));
 
 test("reuses read-environment secrets and applies only a same-run paired preflight",()=>{
   assert.match(cloudflare,/environment: turso-news-canary-cloudflare-read/);
@@ -20,7 +21,13 @@ test("reuses read-environment secrets and applies only a same-run paired preflig
   assert.match(paired,/github\.sha/);
   assert.match(transfer,/environment: turso-news-canary-apply/);
   assert.doesNotMatch(transfer,/secrets\.CLOUDFLARE_API_TOKEN|secrets\.TURSO_PLATFORM_READ_TOKEN/);
+  assert.match(migration,/inputs\.execute == true/);
+  assert.match(migration,/D1_TURSO_EXECUTE: \$\{\{ inputs\.execute \}\}/);
+  assert.match(migration,/secrets\.CLOUDFLARE_API_TOKEN \|\| secrets\.D1_EXPORT_TOKEN/);
+  assert.match(migration,/D1_WRITER_FREEZE_REPORT_FILE/);
   assert.match(workflow,/options: \[designaciones, capacitaciones, padrones, comunicados\]/);
-  assert.match(workflow,/if: inputs\.execute == true/);
+  assert.match(workflow,/inputs\.execute == true/);
   assert.match(transfer,/name: Transfer bounded catalog batch/);
+  assert.match(transfer,/TURSO_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_READ_AUTH_TOKEN \}\}/);
+  assert.match(transfer,/node scripts\/probe-turso-read-only\.mjs[\s\S]*?name: Transfer bounded catalog batch/);
 });

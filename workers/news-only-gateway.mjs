@@ -9,6 +9,7 @@
 // The News wrappers (production and canary) keep their own hard-coded Worker and
 // D1 identity checks before delegating here.
 import newsSource from './news-source-receiver.mjs';
+import { checkTursoFreeResourceBudget } from './turso-resource-budget.mjs';
 
 const GATE_PATH = '/api/internal/import-gate';
 const IDENTITY_PATH = '/api/internal/import-identity';
@@ -135,7 +136,7 @@ async function handleLease(request, env) {
   return Response.json({ ok: true, source, owner, openedAt, expiresAt }, { headers: noStore });
 }
 
-const gateway = { async fetch(request, env) {
+async function handleRequest(request, env) {
   const url = new URL(request.url);
   const identityRequest = url.pathname === IDENTITY_PATH && request.method === 'GET';
   if (url.pathname !== GATE_PATH && url.pathname !== NEWS_PATH && !identityRequest) return reply(404, 'NOT_FOUND');
@@ -163,6 +164,32 @@ const gateway = { async fetch(request, env) {
   const owner = request.headers.get('x-import-gate-owner');
   if (!validOwner(owner) || lease.opened_by !== owner) return reply(409, 'GATE_OWNER_MISMATCH');
   return newsSource.fetch(request, { ...env, NEWS_AUTO_PUBLISH: checked.autoPublish ? '1' : '0' });
-} };
+}
+
+export function createNewsOnlyGateway(dependencies = {}) { return { async fetch(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === 'true') return reply(503, 'MAINTENANCE_MODE');
+  if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== 'turso') return handleRequest(request, env);
+  const url = new URL(request.url);
+  if (![GATE_PATH, NEWS_PATH, IDENTITY_PATH].includes(url.pathname)) return handleRequest(request, env);
+  if (!env.TURSO_PRIVATE_DATABASE_URL || !env.TURSO_PRIVATE_AUTH_TOKEN) return reply(503, 'IMPORT_DISABLED');
+  let client;
+  try {
+    const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env);
+    if (!budget.ok) return reply(503, 'TURSO_RESOURCE_BUDGET_BLOCKED');
+    const [{ createClient }, { privateDatabaseFor }] = await Promise.all([
+      dependencies.createClient ? Promise.resolve({ createClient: dependencies.createClient }) : import('@libsql/client/web'),
+      dependencies.privateDatabaseFor ? Promise.resolve({ privateDatabaseFor: dependencies.privateDatabaseFor }) : import('../lib/private-database-factory.ts')]);
+    client = createClient({ url: env.TURSO_PRIVATE_DATABASE_URL, authToken: env.TURSO_PRIVATE_AUTH_TOKEN });
+    const privateBindings = { AUTH_DATABASE_BACKEND: 'turso', TURSO_PRIVATE_DATABASE_URL: env.TURSO_PRIVATE_DATABASE_URL,
+      TURSO_PRIVATE_AUTH_TOKEN: env.TURSO_PRIVATE_AUTH_TOKEN };
+    const database = privateDatabaseFor(privateBindings, () => client);
+    await database.prepare('SELECT 1 FROM import_gateway_identity WHERE id=1').first();
+    return await handleRequest(request, { ...env, DB: database, __NEWS_PRIVATE_DATABASE: database });
+  } catch {
+    return reply(503, 'PRIVATE_DATABASE_UNAVAILABLE');
+  } finally { client?.close(); }
+} }; }
+
+const gateway = createNewsOnlyGateway();
 
 export default gateway;

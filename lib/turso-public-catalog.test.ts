@@ -144,6 +144,17 @@ test("sync kill switch avoids touching D1 or Turso", async () => {
   assert.deepEqual(result, { status: "disabled" });
 });
 
+test("el puente de snapshot D1 queda retirado en modo independiente", async () => {
+  let d1Read = false, tursoOpened = false;
+  const result = await syncPublicCatalog({ AUTH_DATABASE_BACKEND: "turso", TURSO_SYNC_ENABLED: "true",
+    DB: { prepare() { d1Read = true; throw new Error("D1 access forbidden"); } } }, {
+    createClient() { tursoOpened = true; throw new Error("legacy bridge must not open Turso"); },
+  });
+  assert.deepEqual(result, { status: "disabled", reason: "D1_BRIDGE_RETIRED_IN_TURSO_MODE" });
+  assert.equal(d1Read, false);
+  assert.equal(tursoOpened, false);
+});
+
 test("Turso resource quota blocks the sync before opening D1 or the database", async () => {
   let d1Read = false, tursoOpened = false;
   const result = await syncPublicCatalog({ TURSO_SYNC_ENABLED: "true", TURSO_DATABASE_URL: "libsql://test.turso.io",

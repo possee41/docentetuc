@@ -180,7 +180,7 @@ export async function receiveAuthenticatedFdci(request, env) {
 const worker = { async fetch(request, env) {
   if (new URL(request.url).pathname !== "/api/internal/fdci-import") return reply({ error: "No encontrado." }, 404);
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
-  if (!env.FDCI_IMPORT_SECRET || !env.DB) return reply({ error: "Receptor no configurado." }, 503);
+  if (!env.FDCI_IMPORT_SECRET || (!env.DB && !isTursoPublicOwner(env, SOURCE))) return reply({ error: "Receptor no configurado." }, 503);
   if (!await authorized(request.headers.get("authorization"), env.FDCI_IMPORT_SECRET)) return reply({ error: "No autorizado." }, 401);
   return receiveAuthenticatedFdci(request, env);
 } };

@@ -1,0 +1,9 @@
+{
+  "routeCount": 43,
+  "d1RouteCount": 43,
+  "inventorySha256": "e882c51122d8a6fc273f652d410532053749e1da094d0617cf690ae81109cb0a",
+  "productionDatabaseName": "docentetuc-db",
+  "productionCrons": [
+    "*/5 * * * *"
+  ]
+}

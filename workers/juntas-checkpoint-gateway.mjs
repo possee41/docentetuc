@@ -1,5 +1,6 @@
 // Narrow checkpoint operations for the external Junta runner. Never accepts SQL from the caller.
 import { JUNTA_EXTERNAL_SOURCES } from "../lib/junta-external-sources.ts";
+import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
 
 const roots = new Map(JUNTA_EXTERNAL_SOURCES.flatMap(([id, category]) =>
   category === "Padrones" ? [[id, category], [`probe:${id}`, category]] : [[id, category]]));
@@ -12,7 +13,7 @@ const reply = (body, status = 200) => Response.json(body, { status, headers: { "
 
 const operations = {
   prior: (db, [id]) => root(id) && db.prepare("SELECT status,last_success_at FROM juntas_import_checkpoint WHERE root_id=?").bind(id),
-  noticePrior: (db, [id]) => roots.get(id) === "Comunicados" && db.prepare("SELECT id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.noticeKey') END AS notice_key,CASE WHEN json_valid(metadata) AND json_extract(metadata,'$.official.bodyHash') IS NOT NULL THEN '' ELSE summary END AS summary,source_published_at FROM publications WHERE source='Padrones y Comunicados' AND id >= 'notice:' || ?1 || ':' AND id < 'notice:' || ?1 || ';' ORDER BY source_published_at DESC,id LIMIT 1000").bind(id),
+  noticePrior: (_db, [id], publicDb = _db) => roots.get(id) === "Comunicados" && publicDb.prepare("SELECT id,CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.noticeKey') END AS notice_key,CASE WHEN json_valid(metadata) AND json_extract(metadata,'$.official.bodyHash') IS NOT NULL THEN '' ELSE summary END AS summary,source_published_at FROM publications WHERE source='Padrones y Comunicados' AND id >= 'notice:' || ?1 || ':' AND id < 'notice:' || ?1 || ';' ORDER BY source_published_at DESC,id LIMIT 1000").bind(id),
   init: (db, [id, category, state]) => root(id) && roots.get(id) === category && validText(state, 100_000) &&
     db.prepare("INSERT OR IGNORE INTO juntas_import_checkpoint(root_id,category,state_json,status) VALUES(?,?,?,'PARTIAL')").bind(id, category, state),
   claim: (db, [owner, until, now, id, clock]) => root(id) && validText(owner, 80) && validDate(until) && validDate(now) && validDate(clock) &&
@@ -32,14 +33,14 @@ const operations = {
     db.prepare("INSERT INTO juntas_import_applied(root_id,file_id,signature) VALUES(?,?,?) ON CONFLICT(root_id,file_id) DO UPDATE SET signature=excluded.signature WHERE signature<>excluded.signature")
       .bind(id, file, signature),
   health: (db, args) => args.length === 0 && db.prepare("SELECT root_id,category,status,last_success_at,error_code FROM juntas_import_checkpoint ORDER BY root_id"),
-  syncHealth: (db, args) => args.length === 0 && db.prepare("SELECT source,sync_status,last_successful_sync_at,error_code FROM sync_state WHERE source IN ('Padrones','Comunicados','Llamados abiertos')"),
-  syncSave: (db, [category, attempt, success, status, code]) => categories.includes(category) && validDate(attempt) &&
+  syncHealth: (_db, args, publicDb = _db) => args.length === 0 && publicDb.prepare("SELECT source,sync_status,last_successful_sync_at FROM sync_state WHERE source IN ('Padrones','Comunicados','Llamados abiertos')"),
+  syncSave: (_db, [category, attempt, success, status, code], publicDb = _db) => categories.includes(category) && validDate(attempt) &&
     (success === null || validDate(success)) && ["OK", "PARTIAL"].includes(status) &&
     (code === null || code === "JUNTAS_PARTIAL_SOURCE") &&
-    db.prepare(`INSERT INTO sync_state(source,synced_at,item_count,last_attempt_at,last_successful_sync_at,sync_status,error_code)
-      VALUES(?,'',0,?,?,?,?) ON CONFLICT(source) DO UPDATE SET
+    publicDb.prepare(`INSERT INTO sync_state(source,synced_at,last_attempt_at,last_successful_sync_at,sync_status)
+      VALUES(?,'',?,?,?) ON CONFLICT(source) DO UPDATE SET
       last_attempt_at=excluded.last_attempt_at,last_successful_sync_at=excluded.last_successful_sync_at,
-      sync_status=excluded.sync_status,error_code=excluded.error_code`).bind(category, attempt, success, status, code),
+      sync_status=excluded.sync_status`).bind(category, attempt, success, status),
 };
 const reads = new Set(["prior", "noticePrior", "get", "signatures", "health", "syncHealth"]);
 const firsts = new Set(["prior", "get"]);
@@ -63,7 +64,7 @@ async function readBody(request) {
   catch { throw new Error("INVALID_REQUEST"); }
 }
 
-const worker = { async fetch(request, env) {
+async function handleRequest(request, env, dependencies = {}) {
   if (request.method !== "POST" || !request.headers.get("content-type")?.startsWith("application/json")) return reply({ error: "INVALID_REQUEST" }, 400);
   let payload;
   try { payload = await readBody(request); }
@@ -73,11 +74,45 @@ const worker = { async fetch(request, env) {
   if (!Object.hasOwn(operations, op) || !Array.isArray(args) ||
       (op === "signatures" ? args.length < 2 || args.length > 26 : args.length !== arity[op]))
     return reply({ error: "INVALID_OPERATION" }, 400);
-  try {
-    const statement = operations[op](env.DB, args);
+  const execute = async (database, publicDatabase = database) => {
+    const statement = operations[op](database, args, publicDatabase);
     if (!statement) return reply({ error: "INVALID_ARGUMENTS" }, 400);
     const result = reads.has(op) ? firsts.has(op) ? await statement.first() : await statement.all() : await statement.run();
     return reply({ ok: true, result: reads.has(op) ? result : { meta: result.meta } });
-  } catch { return reply({ error: "D1_OPERATION_FAILED" }, 503); }
-} };
+  };
+  try {
+    if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== "turso") return await execute(env.DB);
+    if (!env.TURSO_PRIVATE_DATABASE_URL || !env.TURSO_PRIVATE_AUTH_TOKEN) return reply({ error: "PRIVATE_DATABASE_UNAVAILABLE" }, 503);
+    const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env);
+    if (!budget.ok) return reply({ error: "TURSO_RESOURCE_BUDGET_BLOCKED" }, 503);
+    const [{ createClient }, { privateDatabaseFor }, { createTursoPublicDatabase, isTursoPublicOwner }] = await Promise.all([
+      dependencies.createClient ? Promise.resolve({ createClient: dependencies.createClient }) : import("@libsql/client/web"),
+      dependencies.privateDatabaseFor ? Promise.resolve({ privateDatabaseFor: dependencies.privateDatabaseFor }) : import("../lib/private-database-factory.ts"),
+      import("./turso-public-owner.mjs")]);
+    let privateClient, publicClient;
+    try {
+      privateClient = createClient({ url: env.TURSO_PRIVATE_DATABASE_URL, authToken: env.TURSO_PRIVATE_AUTH_TOKEN });
+      const privateBindings = { AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: env.TURSO_PRIVATE_DATABASE_URL,
+        TURSO_PRIVATE_AUTH_TOKEN: env.TURSO_PRIVATE_AUTH_TOKEN };
+      const privateDb = privateDatabaseFor(privateBindings, () => privateClient);
+      const publicOperation = op === "noticePrior" || op === "syncHealth" || op === "syncSave";
+      let publicDb = privateDb;
+      if (publicOperation) {
+        if (op === "syncSave" && !isTursoPublicOwner(env, "Padrones y Comunicados"))
+          return reply({ error: "PUBLIC_CATALOG_OWNER_NOT_CONFIGURED" }, 503);
+        const token = op === "syncSave" ? env.TURSO_SYNC_AUTH_TOKEN : env.TURSO_READ_AUTH_TOKEN;
+        if (!env.TURSO_DATABASE_URL || !token) return reply({ error: "PUBLIC_CATALOG_UNAVAILABLE" }, 503);
+        publicClient = createClient({ url: env.TURSO_DATABASE_URL, authToken: token });
+        publicDb = createTursoPublicDatabase(publicClient);
+      }
+      return await execute(privateDb, publicDb);
+    } finally { publicClient?.close(); privateClient?.close(); }
+  } catch { return reply({ error: "DATABASE_OPERATION_FAILED" }, 503); }
+}
+
+export function createJuntasCheckpointGateway(dependencies = {}) {
+  return { async fetch(request, env) { return handleRequest(request, env, dependencies); } };
+}
+
+const worker = createJuntasCheckpointGateway();
 export default worker;

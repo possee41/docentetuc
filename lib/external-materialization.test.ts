@@ -128,7 +128,8 @@ test("un ciclo combina evento de publicación, recordatorio y alertas por fecha 
 
 test("el Worker despacha push sin invocar materialización ni leer perfiles", () => {
   const route = readFileSync(new URL("../app/api/push/dispatch/route.ts", import.meta.url), "utf8");
-  assert.match(route, /dispatchPushNotifications\(getD1\(\), env\)/);
+  assert.match(route, /dispatchPushNotifications\(getPrivateD1\(\), env/);
+  assert.match(route, /getPublicReadDatabase\(getD1/);
   assert.doesNotMatch(route, /NotificationService|materializeScheduledNotifications|profiles/);
 });
 

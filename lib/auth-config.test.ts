@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { missingAuthVersionBindings, readAuthConfiguration, REQUIRED_AUTH_VERSION_BINDINGS } from "./auth-config.ts";
+import { missingAuthVersionBindings, readAuthConfiguration, REQUIRED_AUTH_VERSION_BINDINGS, REQUIRED_TURSO_AUTH_VERSION_BINDINGS } from "./auth-config.ts";
 
 const complete = {
   BETTER_AUTH_SECRET: "a-secure-test-secret-that-is-long-enough-for-auth",
@@ -62,6 +62,14 @@ test("la barrera de versión detecta bindings OAuth ausentes sin leer sus valore
     { name: "GOOGLE_CLIENT_ID", type: "secret_text" },
   ]), []);
   assert.deepEqual(missingAuthVersionBindings(null), [...REQUIRED_AUTH_VERSION_BINDINGS]);
+});
+
+test("la barrera de versión permite auth Turso sin binding D1", () => {
+  const metadata = (names: readonly string[]) => names.map((name) => ({ name, type: "secret_text" }));
+  assert.deepEqual(missingAuthVersionBindings(metadata(REQUIRED_TURSO_AUTH_VERSION_BINDINGS), "turso"), []);
+  assert.deepEqual(missingAuthVersionBindings(metadata(["DB", ...REQUIRED_AUTH_VERSION_BINDINGS]), "turso"), [
+    "AUTH_DATABASE_BACKEND", "TURSO_PRIVATE_DATABASE_URL", "TURSO_PRIVATE_AUTH_TOKEN",
+  ]);
 });
 
 test("la configuración web consolidada fija el URL canónico y recupera el identificador OAuth histórico", () => {

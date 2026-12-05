@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeSimeVacancy } from "./sime-publications.ts";
@@ -52,4 +53,9 @@ test("recorre SIME por junta, palabras y estado sin duplicados ni tope oculto", 
   assert.throws(() => parseSimeCatalogFilters(new URLSearchParams("junta=otra")));
   await assert.rejects(simeCatalogPage(db, filters, "bad-cursor", now));
   sqlite.close();
+});
+
+test("el endpoint SIME usa el lector público seleccionable y no abre D1 al elegir Turso", () => {
+  const route = readFileSync(new URL("../app/api/sime/route.ts", import.meta.url), "utf8");
+  assert.match(route, /getPublicReadDatabase\(getD1, env as PublicAppSettings\)/);
 });

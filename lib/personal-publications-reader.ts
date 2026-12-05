@@ -1,4 +1,3 @@
-import { PERSONAL_PUBLICATIONS_QUERY } from "./personal-publications.ts";
 import type { PublicAppSettings } from "./public-app.ts";
 import type { Publication } from "./types.ts";
 
@@ -9,14 +8,11 @@ type Database = { prepare(sql: string): { bind(...values: unknown[]): { all<T>()
 export async function readPersonalPublications(
   privateDb: Database,
   publicDb: Database,
-  settings: PublicAppSettings,
+  _settings: PublicAppSettings,
   userId: string,
 ) {
-  if (settings.PUBLIC_APP_BACKEND !== "turso") {
-    return privateDb.prepare(PERSONAL_PUBLICATIONS_QUERY)
-      .bind(userId, userId, userId, userId).all<Publication>();
-  }
-
+  // Relationships stay private; catalog rows are hydrated from the selected
+  // public backend. This also works when both stores happen to be D1.
   const references = await privateDb.prepare(`SELECT publication_id FROM saved_publications WHERE user_id=?
     UNION SELECT publication_id FROM training_reminders WHERE user_id=?
     UNION SELECT publication_id FROM designation_tracking WHERE user_id=?

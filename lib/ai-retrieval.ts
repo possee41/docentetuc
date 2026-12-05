@@ -34,19 +34,28 @@ function intentWhere(intent: ReturnType<typeof detectIntent>) {
 
 // A bounded candidate set from D1, independent of /api/app's 1,500-row list.
 // The existing intent-aware ranker reduces these rows to at most eight citations.
-export async function retrieveAIRecords(database: D1Database, question: string, options: { focusedId?: string; agendaUserId?: string } = {}) {
+export async function retrieveAIRecords(
+  database: D1Database,
+  question: string,
+  options: { focusedId?: string; agendaUserId?: string } = {},
+  privateDatabase: D1Database = database,
+) {
   const intent = detectIntent(question);
   if (intent === "conversacion_general") return [];
   const terms = aiSearchTerms(question);
   const search = terms.length ? publicationSearchQuery(terms.join(" "), undefined, 80) : null;
+  const agendaIds = intent === "agenda" && options.agendaUserId
+    ? (await privateDatabase.prepare(`SELECT publication_id FROM saved_publications WHERE user_id=? AND in_agenda=1
+      ORDER BY saved_at DESC LIMIT 100`).bind(options.agendaUserId).all<{ publication_id: string }>()).results.map(row => row.publication_id)
+    : [];
   const [matching, recent, focused, agenda] = await Promise.all([
     search ? database.prepare(search.sql).bind(...search.params).all<Publication>() : Promise.resolve({ results: [] as Publication[] }),
     database.prepare(`SELECT * FROM publications WHERE ${intentWhere(intent)} AND ${canonical}
       ORDER BY CASE WHEN normalized_status IN ('ACTIVE','UPCOMING') THEN 0 ELSE 1 END,
       COALESCE(source_published_at,last_changed_at,updated_at) DESC LIMIT 80`).all<Publication>(),
     options.focusedId ? database.prepare(`SELECT * FROM publications WHERE id=? AND ${publicKinds}`).bind(options.focusedId).first<Publication>() : Promise.resolve(null),
-    intent === "agenda" && options.agendaUserId ? database.prepare(`SELECT p.* FROM saved_publications s JOIN publications p ON p.id=s.publication_id
-      WHERE s.user_id=? AND s.in_agenda=1 ORDER BY s.saved_at DESC LIMIT 100`).bind(options.agendaUserId).all<Publication>() : Promise.resolve({ results: [] as Publication[] }),
+    agendaIds.length ? database.prepare(`SELECT * FROM publications WHERE id IN (${agendaIds.map(() => "?").join(",")})`)
+      .bind(...agendaIds).all<Publication>() : Promise.resolve({ results: [] as Publication[] }),
   ]);
   const unique = new Map<string, Publication>();
   for (const item of [focused, ...agenda.results, ...matching.results.slice(0, 80), ...recent.results]) if (item) unique.set(item.id, item);

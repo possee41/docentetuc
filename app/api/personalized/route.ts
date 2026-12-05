@@ -1,4 +1,4 @@
-import { getD1 } from "@/db";
+import { getD1, getPrivateD1 } from "@/db";
 import { env } from "cloudflare:workers";
 import { authError, currentUser } from "@/lib/current-user";
 import { hydrateProfile } from "@/lib/profile";
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   catch { return Response.json({ error: "Filtros inválidos." }, { status: 400 }); }
   try {
     const user = await currentUser(request);
-    const db = getD1();
+    const db = getPrivateD1();
     const row = await db.prepare("SELECT * FROM profiles WHERE user_id=?").bind(user.userId).first<Record<string, unknown>>();
     if (!row) return Response.json({ items: [], nextCursor: null, scanned: 0, profileRequired: true });
     const profile = hydrateProfile(row);

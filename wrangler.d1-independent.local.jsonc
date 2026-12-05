@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "docentetuc-d1-independent-local",
+  "main": "dist/server/worker-entry.mjs",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "preview_urls": false,
+  "assets": { "directory": "dist/client" },
+  "vars": {
+    "AUTH_DATABASE_BACKEND": "turso",
+    "PUBLIC_APP_BACKEND": "turso",
+    "PUBLIC_NEWS_BACKEND": "turso",
+    "PUBLIC_APP_CACHE_ENABLED": "false",
+    "PUSH_DISPATCH_MODE": "worker",
+    "LEGACY_SYNC_PAUSED": "true",
+    "TURSO_ORGANIZATION_SLUG": "possee41",
+    "TURSO_USAGE_MAX_PERCENT": "75",
+    "TURSO_LOCAL_SYNTHETIC_MODE": "true"
+  }
+}

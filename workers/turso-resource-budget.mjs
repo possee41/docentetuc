@@ -12,10 +12,21 @@ export async function checkTursoFreeResourceBudget(env, fetcher = fetch) {
   if (!token) return { ok: false, reason: "PLATFORM_TOKEN_REQUIRED" };
   if (!/^[A-Za-z0-9_-]+$/.test(organization) || !Number.isFinite(maxPercent) || maxPercent <= 0 || maxPercent >= 100)
     return { ok: false, reason: "BUDGET_CONFIGURATION_INVALID" };
+  let apiBase = "https://api.turso.tech";
+  if (env.TURSO_PLATFORM_API_BASE) {
+    try {
+      const requested = new URL(env.TURSO_PLATFORM_API_BASE);
+      const syntheticLoopback = env.TURSO_LOCAL_SYNTHETIC_MODE === "true" && requested.protocol === "http:"
+        && ["localhost", "127.0.0.1"].includes(requested.hostname) && !requested.username && !requested.password
+        && !requested.search && !requested.hash && (requested.pathname === "/" || requested.pathname === "");
+      if (!syntheticLoopback) return { ok: false, reason: "BUDGET_CONFIGURATION_INVALID" };
+      apiBase = requested.origin;
+    } catch { return { ok: false, reason: "BUDGET_CONFIGURATION_INVALID" }; }
+  }
 
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
   try {
-    const usageResponse = await fetcher(`https://api.turso.tech/v1/organizations/${organization}/usage`, {
+    const usageResponse = await fetcher(`${apiBase}/v1/organizations/${organization}/usage`, {
       headers, signal: AbortSignal.timeout(10_000),
     });
     if (!usageResponse.ok) return { ok: false, reason: usageResponse.status === 403 ? "ORG_USAGE_FORBIDDEN" : "USAGE_API_UNAVAILABLE" };
@@ -23,7 +34,7 @@ export async function checkTursoFreeResourceBudget(env, fetcher = fetch) {
     const usage = usagePayload?.organization?.usage;
     if (!usage || typeof usage !== "object") return { ok: false, reason: "USAGE_RESPONSE_INVALID" };
 
-    const subscriptionResponse = await fetcher(`https://api.turso.tech/v1/organizations/${organization}/subscription`, {
+    const subscriptionResponse = await fetcher(`${apiBase}/v1/organizations/${organization}/subscription`, {
       headers, signal: AbortSignal.timeout(10_000),
     });
     if (!subscriptionResponse.ok) return { ok: false, reason: "SUBSCRIPTION_API_UNAVAILABLE" };

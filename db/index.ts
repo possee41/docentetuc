@@ -13,3 +13,4 @@ export function getDb() {
 }
 
 export { getD1 } from "./d1";
+export { getPrivateDatabase as getPrivateD1 } from "@/lib/private-database";

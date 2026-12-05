@@ -5,11 +5,13 @@ import type { CommunityDatabase } from "./community.ts";
 type Row = Record<string, unknown>;
 const SOURCES = ["SIME", "Comunicados", "Padrones", "Llamados abiertos", "Capacitación Docente", "INFoD / AulaS-TIC", "CeNET / INET"];
 
-export async function adminDashboard(database: CommunityDatabase, now = new Date()) {
+export async function adminDashboard(database: CommunityDatabase, publicDatabaseOrNow: CommunityDatabase | Date = database, requestedNow = new Date()) {
+  const publicDatabase = publicDatabaseOrNow instanceof Date ? database : publicDatabaseOrNow;
+  const now = publicDatabaseOrNow instanceof Date ? publicDatabaseOrNow : requestedNow;
   const [users, rows, sync] = await Promise.all([
     database.prepare('SELECT COUNT(*) AS count FROM "user"').bind().first<{ count: number }>(),
-    database.prepare("SELECT id, kind, source, category, metadata, starts_at, ends_at, updated_at, source_published_at, removed_at, normalized_status FROM publications WHERE removed_at IS NULL").bind().all<BoardPublication & { source: string }>(),
-    adminSyncStatus(database),
+    publicDatabase.prepare("SELECT id, kind, source, category, metadata, starts_at, ends_at, updated_at, source_published_at, removed_at, normalized_status FROM publications WHERE removed_at IS NULL").bind().all<BoardPublication & { source: string }>(),
+    adminSyncStatus(publicDatabase),
   ]);
   const counts = { users: Number(users?.count || 0), sime: 0, acts: 0, calls: 0, communiques: 0, padrones: 0, fdci: 0, infod: 0, cenet: 0 };
   for (const row of rows.results || []) {
@@ -106,7 +108,7 @@ export async function adminAIStatus(database: CommunityDatabase, settings: Recor
   return { provider: settings.AI_PROVIDER || "No configurado", model: settings.AI_MODEL || "No configurado",
     available: Boolean(settings.AI_PROVIDER && settings.AI_MODEL && settings.AI_API_KEY),
     recentRequests: Number(usage?.count || 0), requestWindow: "ventana activa de 15 minutos",
-    recentErrors: "No se conserva un historial de errores de IA en D1.",
+    recentErrors: "No se conserva un historial de errores de IA.",
     webFallback: settings.AI_WEB_SEARCH_PROVIDER || "Desactivado" };
 }
 
@@ -124,7 +126,7 @@ export async function adminNotificationStatus(database: CommunityDatabase, setti
     : settings.PUSH_DISPATCH_MODE === "external" ? "external"
     : settings.VAPID_PUBLIC_KEY && settings.VAPID_PRIVATE_KEY && settings.VAPID_SUBJECT ? "worker" : "disabled";
   return { mode, workerDispatchEnabled: mode === "worker", externalExecutionVerified: false,
-    simulation: "Solo disponible en canary; no hay registro de ensayos en esta D1.", deliveries,
+    simulation: "Solo disponible en canary; no hay registro de ensayos en esta base.", deliveries,
     recentErrorCodes: (errors.results || []).map((row) => row.code).filter((code): code is string =>
       typeof code === "string" && /^[A-Z0-9_]{2,60}$/.test(code)),
     lastAttemptAt: (rows.results || []).map((row) => row.lastAttemptAt).filter(Boolean).sort().at(-1) || null,

@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { getD1 } from "@/db";
+import { getPrivateD1 } from "@/db";
 import { authError, authStatus, currentUser } from "@/lib/current-user";
 import { changedRows, mayAccessPushDevice } from "@/lib/installation-ownership";
 import { UPSERT_PUSH_SUBSCRIPTION_SQL, WebPushProvider, validSubscription } from "@/lib/push";
@@ -13,7 +13,7 @@ const time = (value: unknown, fallback: string) => typeof value === "string" && 
 
 export async function GET(request: Request) {
   try {
-    const user = await currentUser(request), db = getD1(), id = deviceId(request);
+    const user = await currentUser(request), db = getPrivateD1(), id = deviceId(request);
     if (!await mayAccessPushDevice(db, user.userId, id)) return Response.json({ error: "No se pudo verificar este dispositivo." }, { status: 403 });
     const [subscription, preferences] = await Promise.all([
       db.prepare("SELECT COUNT(*) count FROM push_subscriptions WHERE user_id=? AND device_id=? AND active=1").bind(user.userId, id).first<{ count: number }>(),
@@ -27,7 +27,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const user = await currentUser(request), db = getD1(), id = deviceId(request);
+    const user = await currentUser(request), db = getPrivateD1(), id = deviceId(request);
     if (!validDevice(id)) return Response.json({ error: "Dispositivo inválido." }, { status: 400 });
     if (!await mayAccessPushDevice(db, user.userId, id)) return Response.json({ error: "No se pudo verificar este dispositivo." }, { status: 403 });
     const body = await request.json() as Record<string, unknown>, action = String(body.action || "");

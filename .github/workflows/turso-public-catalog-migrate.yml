@@ -1,11 +1,12 @@
-name: Turso bounded public catalog migration
+name: Turso catalog and full migration
 
 on:
   workflow_dispatch:
     inputs:
       catalog:
         description: Public catalog to resume; News remains on its completed dedicated canary workflow
-        required: true
+        required: false
+        default: designaciones
         type: choice
         options: [designaciones, capacitaciones, padrones, comunicados]
       execute:
@@ -13,6 +14,16 @@ on:
         required: true
         default: false
         type: boolean
+      mode:
+        description: Catalog transfer, full D1 migration, or pre-/post-cutover rollback
+        required: true
+        default: catalog
+        type: choice
+        options: [catalog, migrate, rollback-before-cutover, rollback-after-cutover]
+      operation_id:
+        description: Stable operation identifier required for full migration and resumptions
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -30,9 +41,18 @@ jobs:
       - name: Require the exact candidate ref and immutable run SHA
         env:
           CANDIDATE_SHA: ${{ github.sha }}
+          MODE: ${{ inputs.mode }}
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CATALOG: ${{ inputs.catalog }}
         run: |
           [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
+          if [[ "$MODE" == "catalog" ]]; then
+            [[ "$CATALOG" =~ ^(designaciones|capacitaciones|padrones|comunicados)$ ]]
+          else
+            [[ "${{ inputs.execute }}" == "true" ]]
+            [[ "$OPERATION_ID" =~ ^[A-Za-z0-9:_-]{6,100}$ ]]
+          fi
 
   cloudflare-preflight:
     needs: identity
@@ -48,7 +68,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
-          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
+          OPERATION_ID: ${{ inputs.mode == 'catalog' && format('public-catalog-{0}-v1', inputs.catalog) || inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
         run: |
           node scripts/cloudflare-resource-analytics-report.mjs
@@ -73,9 +93,18 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - name: Reserve prior Turso usage from verified operation receipts
+        if: inputs.mode == 'catalog'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/prepare-turso-catalog-reservations.mjs
+      - name: Add full-migration reservation to delayed-usage reserves
+        if: inputs.mode != 'catalog'
+        env:
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+        run: |
+          node scripts/prepare-turso-catalog-reservations.mjs
+          node scripts/write-d1-turso-migration-reservation.mjs
       - name: Read and attest live organization-wide Turso resources
         env:
           TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
@@ -83,7 +112,7 @@ jobs:
           TURSO_PLATFORM_TOKEN_NAME: docentetuc-analytics-org-readcombo-20261202
           TURSO_USAGE_MAX_PERCENT: '75'
           TURSO_USAGE_REPORT_FILE: turso-usage.json
-          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
+          OPERATION_ID: ${{ inputs.mode == 'catalog' && format('public-catalog-{0}-v1', inputs.catalog) || inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
         run: |
           node scripts/check-turso-free-usage.mjs
@@ -109,7 +138,7 @@ jobs:
         with: { pattern: preflight-*, path: provider-reports, merge-multiple: true }
       - name: Verify fresh paired budgets for the same run, SHA and operation
         env:
-          OPERATION_ID: public-catalog-${{ inputs.catalog }}-v1
+          OPERATION_ID: ${{ inputs.mode == 'catalog' && format('public-catalog-{0}-v1', inputs.catalog) || inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
           PREFLIGHT_CLOUDFLARE: provider-reports/cloudflare-attestation.json
           PREFLIGHT_TURSO: provider-reports/turso-attestation.json
@@ -121,7 +150,7 @@ jobs:
           retention-days: 1
 
   catalog-transfer:
-    if: inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    if: inputs.mode == 'catalog' && inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
     needs: [identity, cloudflare-preflight, turso-preflight, paired-preflight]
     runs-on: ubuntu-latest
     environment: turso-news-canary-apply
@@ -140,6 +169,11 @@ jobs:
         env:
           APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
         run: test "$APPROVED" = true
+      - name: Verify the configured Turso read credential with one constant row
+        env:
+          TURSO_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
+          TURSO_READ_AUTH_TOKEN: ${{ secrets.TURSO_READ_AUTH_TOKEN }}
+        run: node scripts/probe-turso-read-only.mjs
       - name: Transfer bounded catalog batch
         env:
           GH_TOKEN: ${{ github.token }}
@@ -178,3 +212,51 @@ jobs:
             provider-reports/turso-usage.json
             provider-reports/turso-attestation.json
           retention-days: 90
+
+  full-d1-migration:
+    if: inputs.mode != 'catalog' && inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    needs: [identity, cloudflare-preflight, turso-preflight, paired-preflight]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-apply
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with: { version: 11.19.0 }
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with: { name: paired-catalog-preflight, path: provider-reports }
+      - name: Export, audit, resume/import, and reconcile in one isolated job
+        env:
+          D1_TURSO_APPLY_APPROVED: 'true'
+          D1_TURSO_EXECUTE: ${{ inputs.execute }}
+          D1_TURSO_MODE: ${{ inputs.mode }}
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_WORKSPACE: ${{ github.workspace }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.D1_EXPORT_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_WRITER_FREEZE_REPORT_FILE: writer-freeze-evidence.json
+          D1_EXPORT_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
+          D1_DATABASE_NAME: ${{ vars.D1_DATABASE_NAME }}
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          TURSO_PUBLIC_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
+          TURSO_PUBLIC_AUTH_TOKEN: ${{ secrets.TURSO_SYNC_AUTH_TOKEN }}
+          TURSO_PRIVATE_DATABASE_URL: ${{ vars.TURSO_PRIVATE_DATABASE_URL }}
+          TURSO_PRIVATE_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_AUTH_TOKEN }}
+          CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
+          TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
+        run: pnpm d1:migrate-to-turso
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('writer-freeze-evidence.json') != '' }}
+        with: { name: d1-writer-freeze-evidence, path: writer-freeze-evidence.json, retention-days: 90 }

@@ -31,7 +31,8 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
       if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
     }
     if (metrics.requests >= maxRequests) throw Error("D1_REQUEST_LIMIT");
-    checkBudget?.(metrics);
+    const estimatedRead = /^\s*SELECT\b/i.test(sql) ? 1 : 0;
+    checkBudget?.(metrics, { phase: "before", kind: "query", estimatedRead, estimatedWrite: 0 });
     metrics.requests++;
     let response;
     try {
@@ -52,7 +53,7 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
     metrics.rowsRead += meta.rows_read;
     metrics.rowsWritten += meta.rows_written;
     meteredRequests++;
-    checkBudget?.(metrics);
+    checkBudget?.(metrics, { phase: "after", kind: "query", estimatedRead: 0, estimatedWrite: 0 });
     return { ...result[0], results: result[0].results || [] };
   }
 
@@ -83,7 +84,8 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
         if (wait) await new Promise(resolve => setTimeout(resolve, wait));
       }
       if (metrics.requests >= maxRequests) throw Error("D1_REQUEST_LIMIT");
-      checkBudget?.(metrics);
+      const estimatedWrite = statements.filter(statement => /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement.sql)).length;
+      checkBudget?.(metrics, { phase: "before", kind: "batch", estimatedRead: 0, estimatedWrite });
       metrics.requests++;
       let response;
       try { response = await fetcher(url, { method: "POST", headers: {
@@ -99,7 +101,7 @@ export function createD1Rest({ accountId, databaseId, token, fetcher = fetch, mi
             !Number.isSafeInteger(item?.meta?.rows_written) || item.meta.rows_written < 0)) throw new Error("D1_QUERY_FAILED");
       for (const item of results) { metrics.rowsRead += item.meta.rows_read; metrics.rowsWritten += item.meta.rows_written; }
       meteredRequests++;
-      checkBudget?.(metrics);
+      checkBudget?.(metrics, { phase: "after", kind: "batch", estimatedRead: 0, estimatedWrite: 0 });
       return results.map(item => ({ ...item, results: item.results || [] }));
     },
     metrics: () => ({ ...metrics }),

@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { assertMigrationExecutionAuthorized, assertPairedBudget, initializePrivateMigrationLedger, migrationReservation, verifyCloudflareExportToken } from "./run-d1-turso-migration.mjs";
+import { addTursoMigrationReservation } from "./write-d1-turso-migration-reservation.mjs";
+
+test("toda migración y rollback exige execute=true explícito", () => {
+  for (const mode of ["migrate", "rollback-before-cutover", "rollback-after-cutover"]) {
+    assert.throws(() => assertMigrationExecutionAuthorized({ mode, execute: false }), /D1_TURSO_EXECUTE_REQUIRED/);
+    assert.doesNotThrow(() => assertMigrationExecutionAuthorized({ mode, execute: true }));
+  }
+  assert.throws(() => assertMigrationExecutionAuthorized({ mode: "cutover", execute: true }), /D1_TURSO_MODE_INVALID/);
+});
+import { createClient } from "@libsql/client";
+
+const cloudflare = { decision: "allow", safeToStart: true, d1BudgetOk: true, workersBudgetOk: true, storageStatus: "OK",
+  readHeadroom: 100_000, runRowsRead: 100_000, d1QueryCompletedAt: "2026-12-05T12:00:00.000Z" };
+const turso = { decision: "allow", organizationBudgetEnforced: true, freePlanConfirmed: true, overages: false,
+  metrics: [
+    { name: "rows_read", limit: 500_000_000, projectedUsed: 100 },
+    { name: "rows_written", limit: 10_000_000, projectedUsed: 100 },
+    { name: "storage_bytes", limit: 5_000_000_000, projectedUsed: 100 },
+    { name: "bytes_synced", limit: 3_000_000_000, projectedUsed: 100 },
+  ] };
+
+test("full migration reserves cumulative D1 and Turso budgets before export", () => {
+  assert.deepEqual(migrationReservation({ maxRows: 1000, maxBytes: 10_000 }), {
+    rows_read: 5000, rows_written: 3000, storage_bytes: 1_040_000, bytes_synced: 1_040_000,
+  });
+  assert.equal(assertPairedBudget(cloudflare, turso, { maxRows: 1000, maxBytes: 10_000 }).rows_read, 5000);
+  assert.throws(() => assertPairedBudget({ ...cloudflare, readHeadroom: 999 }, turso, { maxRows: 1000, maxBytes: 10_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
+  assert.throws(() => assertPairedBudget(cloudflare, { ...turso, metrics: turso.metrics.map(metric => metric.name === "rows_written" ? { ...metric, projectedUsed: metric.limit - 1 } : metric) }, { maxRows: 1000, maxBytes: 10_000 }), /MIGRATION_TURSO_RESERVATION_DENIED_ROWS_WRITTEN/);
+});
+
+test("full migration reservation adds to prior receipts while usage ingestion is delayed", () => {
+  const existing = ["TURSO_USAGE_RESERVED_ROWS_READ=12", "TURSO_USAGE_RESERVED_ROWS_WRITTEN=5",
+    "TURSO_USAGE_RESERVED_STORAGE_BYTES=200", "TURSO_USAGE_RESERVED_BYTES_SYNCED=300"].join("\n");
+  const migration = migrationReservation({ maxRows: 100, maxBytes: 1024 });
+  assert.deepEqual(addTursoMigrationReservation(existing, {
+    TURSO_USAGE_RESERVED_ROWS_READ: migration.rows_read,
+    TURSO_USAGE_RESERVED_ROWS_WRITTEN: migration.rows_written,
+    TURSO_USAGE_RESERVED_STORAGE_BYTES: migration.storage_bytes,
+    TURSO_USAGE_RESERVED_BYTES_SYNCED: migration.bytes_synced,
+  }), {
+    TURSO_USAGE_RESERVED_ROWS_READ: 1412,
+    TURSO_USAGE_RESERVED_ROWS_WRITTEN: 1205,
+    TURSO_USAGE_RESERVED_STORAGE_BYTES: 1_004_296,
+    TURSO_USAGE_RESERVED_BYTES_SYNCED: 1_004_396,
+  });
+});
+
+test("Cloudflare token check is read-only and never emits the token", async () => {
+  let request;
+  const result = await verifyCloudflareExportToken("synthetic-token", async (url, options) => {
+    request = { url, options };
+    return Response.json({ success: true, result: { status: "active", id: "synthetic-id" } });
+  });
+  assert.equal(request.options.method, "GET");
+  assert.match(request.url, /user\/tokens\/verify$/);
+  assert.equal(JSON.stringify(result).includes("synthetic-token"), false);
+  await assert.rejects(verifyCloudflareExportToken("synthetic-token", async () => Response.json({ success: true, result: { status: "expired" } })), /D1_EXPORT_TOKEN_NOT_ACTIVE/);
+});
+
+test("private target initialization is additive, complete on an empty database, and rejects partial schemas", async () => {
+  const empty = createClient({ url: "file::memory:" });
+  const initialized = await initializePrivateMigrationLedger(empty);
+  assert.deepEqual(initialized, { initialized: true, mode: "new-private-target" });
+  for (const table of ["news_automation_control", "fdci_import_checkpoint", "fdci_automation_control", "fdci_delta_state", "external_notice_cycle"])
+    assert.equal((await empty.execute(`SELECT count(*) AS n FROM "${table}"`)).rows[0].n, 0, `${table} defaults are supplied by D1 export`);
+  const ready = await initializePrivateMigrationLedger(empty);
+  assert.deepEqual(ready, { initialized: false, mode: "already-ready" });
+  await empty.close();
+
+  const partial = createClient({ url: "file::memory:" });
+  await partial.execute("CREATE TABLE user(id TEXT PRIMARY KEY)");
+  await assert.rejects(initializePrivateMigrationLedger(partial), /D1_MIGRATION_PRIVATE_SCHEMA_PARTIAL/);
+  await partial.close();
+});

@@ -1,7 +1,22 @@
 // Called only after the shared gateway verifies authentication, identity and lease owner.
 import { importNewsCandidates, NEWS_SOURCES } from '../lib/news-discovery.ts';
 import { normalizeNewsSourceUrl } from '../lib/news-editorial.ts';
+import { checkTursoFreeResourceBudget } from './turso-resource-budget.mjs';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
+async function newsDatabase(env) {
+ if(env.AUTH_DATABASE_BACKEND?.trim().toLowerCase()!=='turso') {
+  if(!env.DB) throw new Error('NEWS_DATABASE_UNAVAILABLE');
+  return {database:env.DB,close:()=>{}};
+ }
+ if(env.__NEWS_PRIVATE_DATABASE) return {database:env.__NEWS_PRIVATE_DATABASE,close:()=>{}};
+ const budget=await checkTursoFreeResourceBudget(env);
+ if(!budget.ok) throw new Error('NEWS_RESOURCE_BUDGET_BLOCKED');
+ const [{ createClient },{ privateDatabaseFor }] = await Promise.all([
+  import('@libsql/client/web'),import('../lib/private-database-factory.ts')]);
+ const client=createClient({url:env.TURSO_PRIVATE_DATABASE_URL,authToken:env.TURSO_PRIVATE_AUTH_TOKEN});
+ return {database:privateDatabaseFor({AUTH_DATABASE_BACKEND:'turso',TURSO_PRIVATE_DATABASE_URL:env.TURSO_PRIVATE_DATABASE_URL,
+  TURSO_PRIVATE_AUTH_TOKEN:env.TURSO_PRIVATE_AUTH_TOKEN},()=>client),close:()=>client.close()};
+}
 const newsReceiver = {async fetch(request,env){
  if(request.method!=='POST')return reply({error:'METHOD_NOT_ALLOWED'},405);
  if(!request.headers.get('content-type')?.startsWith('application/json'))return reply({error:'JSON_REQUIRED'},415);
@@ -23,10 +38,11 @@ const newsReceiver = {async fetch(request,env){
   articles.push({feed,url,title:input.title.trim(),fingerprint:input.fingerprint,publishedAt:new Date(input.publishedAt).toISOString(),updatedAt:new Date(input.updatedAt).toISOString(),
     ...(typeof input.summary==='string'&&input.summary.trim()?{summary:input.summary.trim().slice(0,600)}:{})});
  }
- const autoPublish=env.NEWS_AUTO_PUBLISH==='1';
- try{const result=await importNewsCandidates(env.DB,articles,new Date(),1,{autoPublish});
+ const autoPublish=env.NEWS_AUTO_PUBLISH==='1'; let store;
+ try{store=await newsDatabase(env);const result=await importNewsCandidates(store.database,articles,new Date(),1,{autoPublish});
    return reply({status:'OK',result,totalReceived:articles.length,autoPublish,notifications:false});}
  catch{return reply({error:'NEWS_PERSISTENCE_FAILED'},503);}
+ finally{store?.close();}
 }};
 
 export default newsReceiver;

@@ -1,0 +1,47 @@
+name: D1 independence regression audit
+on:
+  pull_request:
+    paths:
+      - 'app/api/**'
+      - 'lib/**'
+      - 'db/**'
+      - 'workers/**'
+      - 'scripts/**'
+      - 'config/d1-independence-baseline.json'
+      - '.openai/hosting.json'
+      - 'wrangler.*'
+      - '.github/workflows/**'
+  push:
+    paths:
+      - 'app/api/**'
+      - 'lib/**'
+      - 'db/**'
+      - 'workers/**'
+      - 'scripts/**'
+      - 'config/d1-independence-baseline.json'
+      - '.openai/hosting.json'
+      - 'wrangler.*'
+      - '.github/workflows/**'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Install locked project dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Inventory D1 dependency surfaces
+        run: node scripts/d1-independence-audit.mjs
+      - name: Test dependency detection and no-binding behavior
+        run: node --experimental-strip-types --test scripts/d1-independence.test.mjs

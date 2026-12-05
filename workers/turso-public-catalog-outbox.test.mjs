@@ -40,6 +40,15 @@ test("outbox aplica upsert idempotente antes de confirmar los IDs estables en D1
   assert.equal(fixture.calls.closed, true);
 });
 
+test("el freeze operativo pausa el outbox sin abrir conexiones ni leer D1", async () => {
+  let touched = false;
+  const result = await syncPublicCatalogOutbox({ DOCENTETUC_MAINTENANCE_MODE: "true", TURSO_OUTBOX_SYNC_ENABLED: "true" }, {
+    checkResourceBudget: async () => { touched = true; return budget(); }, createClient: () => { touched = true; return {}; },
+  });
+  assert.deepEqual(result, { status: "maintenance" });
+  assert.equal(touched, false);
+});
+
 test("si falla el acuse D1, el evento permanece reintentable y el cliente se cierra", async () => {
   const fixture = setup([{ id: 9, entity_type: "publication", entity_id: row.id, operation: "delete", payload_json: null }], { failAck: true });
   await assert.rejects(syncPublicCatalogOutbox(env(fixture.DB), { checkResourceBudget: budget, createClient: () => fixture.client,
@@ -98,6 +107,24 @@ test("el consumidor publica el checkpoint reducido de FDCI sin cursor ni errores
   assert.doesNotMatch(JSON.stringify(fixture.calls.client), /after_key|upper_key|last_error_code|failures/i);
 });
 
+test("el outbox de Noticias publica estado reducido y rechaza fuentes malformadas", async () => {
+  const status = { id: 1, last_attempt_at: "2026-12-04T10:00:00Z", last_successful_at: "2026-12-04T10:00:00Z",
+    status: "success", sources_json: JSON.stringify([{ key: "ministry", status: "OK", articles: 2,
+      latestPublishedAt: "2026-12-04T09:00:00Z", errorType: null }]), pending_candidates: 3, updated_at: "2026-12-04T10:00:00Z" };
+  const fixture = setup([{ id: 15, entity_type: "news_sync_status", entity_id: "1", operation: "upsert", payload_json: JSON.stringify(status) }]);
+  const result = await syncPublicCatalogOutbox({ ...env(fixture.DB), TURSO_OUTBOX_SCOPE: "news" }, {
+    checkResourceBudget: budget, createClient: () => fixture.client, now: () => 1_000, randomUUID: () => "owner" });
+  assert.equal(result.status, "ok");
+  assert.ok(fixture.calls.outboxQuery.includes("'news_sync_status'"));
+  assert.ok(fixture.calls.client.some(statement => statement.sql?.startsWith("INSERT INTO news_sync_status")));
+  const bad = { ...status, sources_json: JSON.stringify([{ ...JSON.parse(status.sources_json)[0], errorType: "private message" }]) };
+  const unsafe = setup([{ id: 16, entity_type: "news_sync_status", entity_id: "1", operation: "upsert", payload_json: JSON.stringify(bad) }]);
+  await assert.rejects(syncPublicCatalogOutbox({ ...env(unsafe.DB), TURSO_OUTBOX_SCOPE: "news" }, {
+    checkResourceBudget: budget, createClient: () => unsafe.client, now: () => 1_000, randomUUID: () => "owner" }),
+  /TURSO_OUTBOX_NEWS_STATUS_INVALID/);
+  assert.equal(unsafe.calls.client.some(statement => statement.sql?.startsWith("INSERT INTO news_sync_status")), false);
+});
+
 test("el modo Noticias conserva eventos de otros catálogos y confirma solo sus propios IDs", async () => {
   const news = { id: "news:2", origin_publication_id: null, status: "published", editorial_title: "Pública",
     editorial_summary: "", editorial_body: null, topic: null, relevance: "informativa", featured: 0,
@@ -108,7 +135,35 @@ test("el modo Noticias conserva eventos de otros catálogos y confirma solo sus 
   const result = await syncPublicCatalogOutbox({ ...env(fixture.DB), TURSO_OUTBOX_SCOPE: "news" }, {
     checkResourceBudget: budget, createClient: () => fixture.client, now: () => 1_000, randomUUID: () => "owner" });
   assert.equal(result.status, "ok");
-  assert.match(fixture.calls.outboxQuery, /WHERE entity_type IN \('news_item','news_source'\)/);
+  assert.match(fixture.calls.outboxQuery, /WHERE entity_type IN \('news_item','news_source','news_sync_status'\)/);
   assert.ok(fixture.calls.client.some(statement => statement.sql?.startsWith("INSERT INTO news_items")));
   assert.deepEqual(fixture.calls.deletedIds, [7]);
+});
+
+test("el modo privado lee el outbox Turso sin D1 y mantiene el límite aunque Turso no exponga filas físicas", async () => {
+  const news = { id: "news:private", origin_publication_id: null, status: "published", editorial_title: "Pública",
+    editorial_summary: "", editorial_body: null, topic: null, relevance: "informativa", featured: 0,
+    valid_from: null, valid_until: null, published_at: "2026-12-04", replaced_by_news_id: null,
+    hero_image_url: null, hero_image_alt: null, hero_image_credit: null, hero_image_source_url: null,
+    hero_image_rights_note: null, hero_image_rights_url: null, created_at: "2026-12-04", updated_at: "2026-12-04" };
+  const calls = { target: [], source: [], closed: 0 };
+  const target = { async execute(statement) { calls.target.push(statement); return { rows: statement.sql.includes("RETURNING") ? [{ owner: "owner" }] : [] }; },
+    async batch(statements) { calls.target.push(...statements); }, close() { calls.closed++; } };
+  const source = { async execute(statement) { calls.source.push(statement);
+    if (statement.sql.startsWith("SELECT")) return { rows: [{ id: 8, entity_type: "news_item", entity_id: news.id,
+      operation: "upsert", payload_json: JSON.stringify(news) }] }; return { rowsAffected: 1 }; }, close() { calls.closed++; } };
+  const result = await syncPublicCatalogOutbox({ TURSO_OUTBOX_SYNC_ENABLED: "true", TURSO_OUTBOX_SCOPE: "news",
+    AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: "libsql://private.synthetic.invalid",
+    TURSO_PRIVATE_AUTH_TOKEN: "private", TURSO_DATABASE_URL: "libsql://public.synthetic.invalid",
+    TURSO_SYNC_AUTH_TOKEN: "write", TURSO_PLATFORM_READ_TOKEN: "read" }, {
+    checkResourceBudget: budget, createClient: ({ url }) => url.includes("private") ? source : target,
+    now: () => 1_000, randomUUID: () => "owner" });
+  assert.equal(result.status, "ok");
+  assert.equal(result.source, "turso_private");
+  assert.equal(result.sourceRowsRead, null);
+  assert.equal(result.sourcePhysicalReadAvailable, false);
+  assert.ok(calls.target.some(statement => statement.sql?.startsWith("INSERT INTO news_items")));
+  assert.ok(calls.source[0].sql.includes("LIMIT 100"));
+  assert.equal(calls.source[1].sql.startsWith("DELETE FROM turso_public_catalog_outbox"), true);
+  assert.equal(calls.closed, 2);
 });

@@ -1,14 +1,19 @@
 import application from "./index.js";
-import { runScheduledTask } from "./scheduled-task.mjs";
+import { createScheduledHandler } from "./scheduled-task.mjs";
 import documents from "./juntas-shell.mjs";
 import { juntasDocument } from "./juntas-document.mjs";
 import { juntasPublicApi } from "./juntas-public-api.mjs";
 import { publicAppApi } from "./public-app-api.mjs";
 import { publicSnapshotApi } from "./public-snapshot.mjs";
+import { tursoActivationResponse, tursoScheduledActivationClosed } from "./turso-activation-gate.mjs";
 export { PublicSnapshot } from "./public-snapshot.mjs";
+
+const scheduled = createScheduledHandler((request, environment, context) => application.fetch(request, environment, context));
 
 const worker = {
   fetch(request, environment, context) {
+    const activation = tursoActivationResponse(request, environment);
+    if (activation) return activation;
     const document = juntasDocument(request, documents);
     if (document) return document;
     const database = () => {
@@ -19,9 +24,8 @@ const worker = {
       || application.fetch(request, environment, context);
   },
   async scheduled(controller, environment, context) {
-    await runScheduledTask(controller.cron, environment.CRON_SECRET,
-      (request) => application.fetch(request, environment, context),
-      environment.LEGACY_SYNC_PAUSED === "true", environment.PUSH_DISPATCH_MODE);
+    if (tursoScheduledActivationClosed(environment)) return "turso-activation-closed";
+    return scheduled(controller, environment, context);
   },
 };
 
