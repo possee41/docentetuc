@@ -13,7 +13,8 @@ export function readPrivateAuthDatabaseSettings(bindings: PrivateAuthDatabaseBin
   if (!url || !authToken) return null;
   try {
     const parsed = new URL(url.replace(/^libsql:/, "https:"));
-    if (!["https:", "wss:"].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    const localHttp = parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname);
+    if (!(parsed.protocol === "https:" || parsed.protocol === "wss:" || localHttp) || !parsed.hostname || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
   } catch { return null; }
   return { url, authToken };
 }

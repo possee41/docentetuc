@@ -6,6 +6,12 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const sourceExtensions = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
 const d1Runtime = /(?:from\s*["']@\/db(?:\/d1)?["']|\bgetD1\s*\(|\bgetDb\s*\(|\benv\.DB\b|\bbindings\.DB\b|\bdatabase\s*:\s*bindings\.DB\b)/;
 const routePattern = /(?:^|\/)route\.tsx?$/;
+const directD1Access = /(?:\bgetD1\s*\(\s*\)|\bgetDb\s*\(\s*\)|\b(?:env|bindings)\.DB\b)/;
+const backendSelectorUse = /\b(?:getPrivateD1|privateDatabaseFor|getPublicReadDatabase|juntasPublicApi)\s*\(/;
+const backendAdapterModules = new Set([
+  "db/d1.ts", "db/index.ts", "lib/auth-factory.ts", "lib/current-user.ts", "lib/private-database-factory.ts",
+  "lib/public-app.ts", "lib/turso-public-catalog.ts", "lib/juntas-public-api.ts", "lib/community-route.ts",
+]);
 
 function filesUnder(directory) {
   const absolute = resolve(root, directory);
@@ -55,12 +61,20 @@ function parseJsonc(file) {
   return JSON.parse(source(file).replace(/^\s*\/\/.*$/gm, "").replace(/,\s*([}\]])/g, "$1"));
 }
 
+export function classifyD1Route(routeSource, adapterModules, unreviewedModules = []) {
+  if (directD1Access.test(routeSource) || unreviewedModules.length) return "operational-d1-required";
+  if (backendSelectorUse.test(routeSource) || adapterModules.length) return "conditional-backend-adapter";
+  return "unclassified-d1-path";
+}
+
 export function auditD1Independence() {
   const apiRoutes = filesUnder("app/api").filter((file) => routePattern.test(rel(file)));
   const routeInventory = apiRoutes.map((file) => {
     const modules = moduleClosure(file);
+    const route = `/${rel(file).replace(/^app\/api\//, "api/").replace(/\/route\.tsx?$/, "")}`;
     return {
-      route: `/${rel(file).replace(/^app\/api\//, "api/").replace(/\/route\.tsx?$/, "")}`,
+      route,
+      sourcePath: file,
       databaseDependentModules: modules.filter((module) => d1Runtime.test(source(module))).map(rel).sort(),
     };
   }).sort((a, b) => a.route.localeCompare(b.route));
@@ -83,22 +97,52 @@ export function auditD1Independence() {
 
   const hostConfigPath = resolve(root, ".openai/hosting.json");
   const hosting = fileSafe(hostConfigPath) ? JSON.parse(source(hostConfigPath)) : {};
-  const databaseScripts = filesUnder("scripts").filter((file) => d1Runtime.test(source(file))).map(rel).sort();
+  const independentConfigPath = resolve(root, "wrangler.d1-independent.local.jsonc");
+  const independentConfig = fileSafe(independentConfigPath) ? parseJsonc(independentConfigPath) : null;
+  const routeClassifications = routeInventory.map((route) => {
+    const routeText = source(route.sourcePath);
+    const adapterModules = route.databaseDependentModules.filter((module) => backendAdapterModules.has(module));
+    const unreviewedModules = route.databaseDependentModules.filter((module) => module !== rel(route.sourcePath)
+      && !backendAdapterModules.has(module) && !backendSelectorUse.test(source(resolve(root, module))));
+    return { route: route.route, classification: classifyD1Route(routeText, adapterModules, unreviewedModules), adapterModules, unreviewedModules };
+  });
+  const scheduledTaskFiles = ["app/api/community/retention/route.ts", "app/api/push/dispatch/route.ts"];
+  const scheduledBudgetGuard = scheduledTaskFiles.every((path) => {
+    const file = resolve(root, path);
+    return fileSafe(file) && source(file).includes("turso-scheduled-budget");
+  });
+  const scriptFiles = filesUnder("scripts").filter((file) => file !== resolve(root, "scripts/d1-independence-audit.mjs")
+    && d1Runtime.test(source(file)));
+  const databaseScripts = scriptFiles.filter((file) => !file.endsWith(".test.mjs")).map(rel).sort();
+  const historicalTestScripts = scriptFiles.filter((file) => file.endsWith(".test.mjs")).map(rel).sort();
   const importerComponents = filesUnder("scripts").filter((file) => /(?:import|runner|receiver|gateway)/i.test(file.split(/[\\/]/).at(-1))).map(rel).sort();
   const databaseWorkers = filesUnder("workers").filter((file) => d1Runtime.test(source(file))).map(rel).sort();
   const independentBlockers = [];
-  if (hosting.d1) independentBlockers.push(`hosting.d1=${hosting.d1}`);
-  for (const worker of workerBindings) if (worker.databaseBindings.length) independentBlockers.push(`${worker.config}:D1_BINDING`);
-  for (const route of routeInventory) if (route.databaseDependentModules.length) independentBlockers.push(`${route.route}:D1_DEPENDENT`);
+  if (!independentConfig) independentBlockers.push("INDEPENDENT_LOCAL_CONFIG_MISSING");
+  if (independentConfig?.d1_databases?.length) independentBlockers.push("INDEPENDENT_LOCAL_CONFIG_HAS_D1");
+  for (const route of routeClassifications) if (route.classification !== "conditional-backend-adapter")
+    independentBlockers.push(`${route.route}:UNCLASSIFIED_D1_PATH`);
+  if (!scheduledBudgetGuard) independentBlockers.push("SCHEDULED_TURSO_BUDGET_GUARD_MISSING");
 
   return {
     mode: "audit-only; no production access",
     hostingDatabaseBinding: hosting.d1 ?? null,
-    routes: routeInventory,
+    independentRuntimeConfig: independentConfig ? {
+      path: rel(independentConfigPath), databaseBindings: independentConfig.d1_databases || [], crons: independentConfig.triggers?.crons || [],
+      authBackend: independentConfig.vars?.AUTH_DATABASE_BACKEND || null,
+      publicBackend: independentConfig.vars?.PUBLIC_APP_BACKEND || null,
+    } : null,
+    routes: routeInventory.map((route) => ({ route: route.route, databaseDependentModules: route.databaseDependentModules })),
     d1DependentRoutes: routeInventory.filter((route) => route.databaseDependentModules.length).map((route) => route.route),
+    routeClassifications,
+    operationalD1Routes: routeClassifications.filter((route) => route.classification === "operational-d1-required").map((route) => route.route),
+    unclassifiedD1Routes: routeClassifications.filter((route) => route.classification === "unclassified-d1-path").map((route) => route.route),
+    scheduledBudgetGuard,
     workerBindings,
+    transitionAndHistoricalD1Bindings: workerBindings,
     resourceWorkflows,
     databaseScripts,
+    historicalTestScripts,
     importerComponents,
     databaseWorkers,
     independentBlockers: [...new Set(independentBlockers)].sort(),

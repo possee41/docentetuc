@@ -15,8 +15,9 @@
     "test": "node --experimental-strip-types --test lib/*.test.ts",
     "audit:d1-independence": "node scripts/d1-independence-audit.mjs",
     "test:d1-independence": "node --experimental-strip-types --test scripts/d1-independence.test.mjs",
+    "test:d1-independent-workerd": "node scripts/d1-independent-workerd-smoke.mjs",
     "test:d1-export-audit": "node --test scripts/audit-d1-sql-export.test.mjs",
-    "test:turso-canary": "node --experimental-strip-types --test scripts/d1-rest.test.mjs scripts/libsql-rows-read.test.mjs scripts/news-d1-usage-ledger.test.mjs scripts/news-reconcile-policy.test.mjs scripts/news-reconciliation.test.mjs scripts/public-catalog-transfer-runner.test.mjs scripts/turso-batch-workflow.test.mjs scripts/turso-news-canary-runner.test.mjs workers/automation-turso.test.mjs workers/fdci-receiver.test.mjs workers/public-source-receiver.test.mjs workers/juntas-checkpoint-gateway.test.mjs workers/news-only-gateway.test.mjs workers/source-import-gateway.test.mjs workers/turso-catalog-transfer.test.mjs workers/turso-news-window.test.mjs workers/turso-public-catalog-outbox-schema.test.mjs workers/turso-public-catalog-outbox.test.mjs",
+    "test:turso-canary": "node --experimental-strip-types --test scripts/d1-rest.test.mjs scripts/libsql-rows-read.test.mjs scripts/news-d1-usage-ledger.test.mjs scripts/news-reconcile-policy.test.mjs scripts/news-reconciliation.test.mjs scripts/public-catalog-transfer-runner.test.mjs scripts/turso-batch-workflow.test.mjs scripts/turso-news-canary-runner.test.mjs lib/turso-scheduled-budget.test.mjs workers/automation-turso.test.mjs workers/fdci-receiver.test.mjs workers/public-source-receiver.test.mjs workers/juntas-checkpoint-gateway.test.mjs workers/news-only-gateway.test.mjs workers/source-import-gateway.test.mjs workers/turso-catalog-transfer.test.mjs workers/turso-news-window.test.mjs workers/turso-public-catalog-outbox-schema.test.mjs workers/turso-public-catalog-outbox.test.mjs",
     "turso:news-canary-page": "node scripts/run-news-turso-canary-page.mjs",
     "push:configure": "node scripts/configure-push.mjs",
     "db:generate": "drizzle-kit generate"

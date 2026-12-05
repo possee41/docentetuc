@@ -2,12 +2,18 @@ import { env } from "cloudflare:workers";
 import { getPrivateD1 } from "@/db";
 import { hasCommunitySchema } from "@/lib/auth-schema";
 import { purgeExpiredCommunityContent, type CommunityDatabase } from "@/lib/community";
+import { checkScheduledTursoBudget, scheduledBudgetUnavailableResponse } from "@/lib/turso-scheduled-budget.mjs";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   if (!env.CRON_SECRET || request.headers.get("x-docentetuc-cron") !== env.CRON_SECRET) {
     return Response.json({ error: "No autorizado." }, { status: 401 });
+  }
+  const budget = await checkScheduledTursoBudget(env as unknown as Record<string, string | undefined>, "retention");
+  if (!budget.ok) {
+    console.error("community_retention_budget_blocked", budget.reason);
+    return scheduledBudgetUnavailableResponse();
   }
   const database = getPrivateD1();
   if (!await hasCommunitySchema(database)) return Response.json({ ok: true, skipped: "schema_unavailable" });

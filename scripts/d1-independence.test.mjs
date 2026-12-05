@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { auditD1Independence } from "./d1-independence-audit.mjs";
+import { auditD1Independence, classifyD1Route } from "./d1-independence-audit.mjs";
 import { getPublicApp } from "../lib/public-app.ts";
 import { runScheduledTask } from "./scheduled-task.mjs";
 
@@ -26,7 +26,14 @@ test("route, binding, cron, workflow, importer and permission inventory stays re
   assert.equal(report.routes.length, baseline.routeCount, "API route inventory changed; review D1-independence classification");
   assert.equal(report.d1DependentRoutes.length, baseline.d1RouteCount, "D1-dependent route set changed; review before updating baseline");
   assert.equal(fingerprint(inventory), baseline.inventorySha256, "D1 access, Cron, importer, binding, workflow or permission footprint changed");
-  assert.equal(report.independentBlockers.includes("hosting.d1=DB"), true);
+  assert.equal(report.hostingDatabaseBinding, "DB", "production remains in D1 transition mode");
+  assert.deepEqual(report.independentRuntimeConfig.databaseBindings, []);
+  assert.equal(report.independentRuntimeConfig.authBackend, "turso");
+  assert.equal(report.independentRuntimeConfig.publicBackend, "turso");
+  assert.equal(report.routeClassifications.length, baseline.routeCount);
+  assert.deepEqual(report.unclassifiedD1Routes, []);
+  assert.equal(report.scheduledBudgetGuard, true);
+  assert.deepEqual(report.independentBlockers, []);
   assert.equal(report.workerBindings.find((item) => item.config === "wrangler.cloudflare.jsonc")?.databaseBindings[0]?.database_name,
     baseline.productionDatabaseName);
   assert.deepEqual(report.workerBindings.find((item) => item.config === "wrangler.cloudflare.jsonc")?.crons, baseline.productionCrons);
@@ -56,8 +63,17 @@ test("disabled scheduled dispatch performs no internal request and cannot reach 
   assert.equal(requests, 0);
 });
 
-test("strict independent mode fails closed while D1 is bound", () => {
+test("strict mode accepts only the classified Turso runtime and keeps D1 transition refs visible", () => {
   assert.equal(report.hostingDatabaseBinding, "DB");
   assert.ok(report.d1DependentRoutes.length > 0);
-  assert.ok(report.independentBlockers.some((blocker) => blocker.includes("wrangler.cloudflare.jsonc:D1_BINDING")));
+  assert.deepEqual(report.transitionAndHistoricalD1Bindings.find(item => item.config === "wrangler.cloudflare.jsonc")?.databaseBindings,
+    [{ binding: "DB", database_name: baseline.productionDatabaseName }]);
+  assert.deepEqual(report.independentBlockers, []);
+});
+
+test("un selector no oculta un acceso directo y las rutas sin clase bloquean", () => {
+  assert.equal(classifyD1Route("getD1().prepare('SELECT 1')", ["lib/private-database-factory.ts"]), "operational-d1-required");
+  assert.equal(classifyD1Route("getPrivateD1().prepare('SELECT 1')", ["lib/private-database-factory.ts"], ["lib/unreviewed-direct-d1.ts"]), "operational-d1-required");
+  assert.equal(classifyD1Route("getPrivateD1().prepare('SELECT 1')", []), "conditional-backend-adapter");
+  assert.equal(classifyD1Route("callDatabaseHelper()", []), "unclassified-d1-path");
 });

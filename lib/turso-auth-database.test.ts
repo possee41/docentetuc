@@ -110,6 +110,16 @@ test("el backend Turso opt-in requiere URL y token y no hace fallback implícito
     TURSO_PRIVATE_DATABASE_URL: "libsql://private.example.invalid",
     TURSO_PRIVATE_AUTH_TOKEN: "synthetic",
   }), { url: "libsql://private.example.invalid", authToken: "synthetic" });
+  assert.deepEqual(readPrivateAuthDatabaseSettings({
+    AUTH_DATABASE_BACKEND: "turso",
+    TURSO_PRIVATE_DATABASE_URL: "http://127.0.0.1:8890/private",
+    TURSO_PRIVATE_AUTH_TOKEN: "synthetic-local-only",
+  }), { url: "http://127.0.0.1:8890/private", authToken: "synthetic-local-only" });
+  assert.equal(readPrivateAuthDatabaseSettings({
+    AUTH_DATABASE_BACKEND: "turso",
+    TURSO_PRIVATE_DATABASE_URL: "http://private.example.invalid",
+    TURSO_PRIVATE_AUTH_TOKEN: "synthetic",
+  }), null);
   assert.equal(readPrivateAuthDatabaseSettings({ AUTH_DATABASE_BACKEND: "d1", ...settings }), null);
 });
 
