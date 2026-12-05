@@ -8,7 +8,7 @@ test("migration reservation step receives the scoped workflow token used by gh",
   const step = workflow.match(/- name: Add full-migration reservation[\s\S]*?(?=\n      - name:|\n  paired-preflight:)/)?.[0];
   assert.ok(step, "full migration reservation step exists");
   assert.match(step, /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/);
-  assert.match(workflow, /permissions:\s*\n  contents:\s*read\n  actions:\s*read/);
+  assert.match(workflow, /permissions:\s*\r?\n  contents:\s*read\r?\n  actions:\s*read/);
 });
 
 test("read-only diagnosis wires existing public sync token only to its SELECT probe and reads freeze from vars context", () => {

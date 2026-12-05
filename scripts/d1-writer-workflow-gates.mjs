@@ -11,6 +11,7 @@ const WORKFLOW_JOBS = Object.freeze({
 export const D1_WRITER_WORKFLOW_JOBS = WORKFLOW_JOBS;
 export const D1_WRITER_WORKFLOWS = Object.freeze(Object.keys(WORKFLOW_JOBS));
 export const ACTIVE_RUN_STATUSES = Object.freeze(["queued", "in_progress", "waiting", "requested", "pending"]);
+export const REQUIRED_D1_WRITER_BRANCH_RULES = Object.freeze(["deletion", "non_fast_forward", "pull_request"]);
 
 function jobBlock(source, job) {
   const start = source.search(new RegExp(`^  ${job}:\\s*$`, "m"));
@@ -97,4 +98,34 @@ export async function verifyD1WriterWorkflowGates({ repo, defaultBranch, token, 
   }
   return { verified: missing.length === 0, reason: missing.length ? "FREEZE_GATE_MISSING" : null,
     checked: D1_WRITER_WORKFLOWS.length, missing };
+}
+
+export async function verifyD1WriterBranchProtection({ repo, branches, token, fetcher = fetch } = {}) {
+  if (repo !== "possee41/docentetuc" || !token || !Array.isArray(branches) || branches.length !== 2 ||
+      branches.some(branch => !/^[A-Za-z0-9._/-]{1,100}$/.test(branch || "") || branch.includes("..")) ||
+      new Set(branches).size !== branches.length) {
+    return { verified: false, reason: "BRANCH_PROTECTION_CONFIGURATION_UNAVAILABLE", branches: [] };
+  }
+  const checked = [];
+  for (const branch of branches) {
+    let response, rules;
+    try {
+      response = await fetcher(`https://api.github.com/repos/${repo}/rules/branches/${encodeURIComponent(branch)}`,
+        { method: "GET", headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`,
+          "X-GitHub-Api-Version": "2022-11-28" }, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) return { verified: false, reason: "BRANCH_PROTECTION_READ_FAILED", branches: checked, failedBranch: branch, httpStatus: response.status };
+      rules = await response.json();
+    } catch { return { verified: false, reason: "BRANCH_PROTECTION_READ_FAILED", branches: checked, failedBranch: branch };
+    }
+    if (!Array.isArray(rules)) return { verified: false, reason: "BRANCH_PROTECTION_RESPONSE_INVALID", branches: checked, failedBranch: branch };
+    const types = new Set(rules.map(rule => rule?.type));
+    const pullRequest = rules.find(rule => rule?.type === "pull_request");
+    const approvals = Number(pullRequest?.parameters?.required_approving_review_count);
+    const required = [...REQUIRED_D1_WRITER_BRANCH_RULES];
+    const missing = required.filter(type => !types.has(type));
+    if (!Number.isSafeInteger(approvals) || approvals < 1) missing.push("pull_request.required_approving_review_count>=1");
+    checked.push({ branch, requiredRules: required, approvals: Number.isSafeInteger(approvals) ? approvals : null });
+    if (missing.length) return { verified: false, reason: "BRANCH_PROTECTION_RULE_MISSING", branches: checked, failedBranch: branch, missing };
+  }
+  return { verified: true, branches: checked };
 }

@@ -28,7 +28,17 @@ test("full migration reserves cumulative D1 and Turso budgets before export", ()
   });
   assert.equal(assertPairedBudget(cloudflare, turso, { maxRows: 1000, maxBytes: 10_000 }).rows_read, 5000);
   assert.throws(() => assertPairedBudget({ ...cloudflare, readHeadroom: 999 }, turso, { maxRows: 1000, maxBytes: 10_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
+  assert.throws(() => assertPairedBudget({ ...cloudflare, readHeadroom: undefined }, turso,
+    { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 0 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
+  assert.throws(() => assertPairedBudget({ ...cloudflare, runRowsRead: "unknown" }, turso,
+    { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 0 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
   assert.throws(() => assertPairedBudget(cloudflare, { ...turso, metrics: turso.metrics.map(metric => metric.name === "rows_written" ? { ...metric, projectedUsed: metric.limit - 1 } : metric) }, { maxRows: 1000, maxBytes: 10_000 }), /MIGRATION_TURSO_RESERVATION_DENIED_ROWS_WRITTEN/);
+});
+
+test("batch-spool mode skips only additional D1 reservation and still requires measured counters", () => {
+  assert.doesNotThrow(() => assertPairedBudget(cloudflare, turso, { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 0 }));
+  assert.throws(() => assertPairedBudget({ ...cloudflare, readHeadroom: null }, turso,
+    { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 0 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
 });
 
 test("full migration reservation adds to prior receipts while usage ingestion is delayed", () => {
