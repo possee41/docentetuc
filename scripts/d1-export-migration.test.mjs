@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createClient } from "@libsql/client";
+import { appendD1MigrationReceipt, importD1ExportPage, openD1SqlExport, prepareD1ExportMigration, reconcileD1Export, rollbackD1ExportImport } from "./d1-export-migration.mjs";
+import { D1_TABLE_GROUPS } from "./audit-d1-sql-export.mjs";
+
+const root = new URL("../", import.meta.url);
+const privateMigrations = ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql"];
+const publicMigrations = ["0001_public_catalog.sql", "0002_full_public_catalog.sql", "0002_public_news_sync_status.sql", "0003_public_catalog_source_health.sql", "0004_catalog_transfer_state.sql"];
+
+async function target(files, folder) {
+  const client = createClient({ url: "file::memory:" });
+  for (const file of files) await client.executeMultiple(await readFile(new URL(`turso/${folder}/${file}`, root), "utf8"));
+  return client;
+}
+
+async function completeVersionedSchemaDump(targets) {
+  const publicOnly = new Set(["publications", "sync_state", "juntas_document_revisions", "turso_catalog_transfer_state"]);
+  const names = [...new Set(Object.values(D1_TABLE_GROUPS).flat())].sort();
+  const sql = ["PRAGMA foreign_keys=OFF;"];
+  for (const name of names) {
+    if (name === "public_snapshot_revision") {
+      sql.push("CREATE TABLE public_snapshot_revision(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);");
+      continue;
+    }
+    const db = publicOnly.has(name) ? targets.public : targets.private;
+    const result = await db.execute({ sql: "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", args: [name] });
+    assert.equal(result.rows.length, 1, `versioned schema is missing migration target for ${name}`);
+    sql.push(`${result.rows[0].sql};`);
+  }
+  return sql.join("\n");
+}
+
+const dump = `
+PRAGMA foreign_keys=ON;
+CREATE TABLE "user" (id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,emailVerified INTEGER NOT NULL DEFAULT 0,image TEXT,createdAt DATE NOT NULL,updatedAt DATE NOT NULL);
+CREATE TABLE "session" (id TEXT PRIMARY KEY NOT NULL,expiresAt DATE NOT NULL,token TEXT NOT NULL UNIQUE,createdAt DATE NOT NULL,updatedAt DATE NOT NULL,ipAddress TEXT,userAgent TEXT,userId TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE);
+CREATE TABLE "account" (id TEXT PRIMARY KEY NOT NULL,accountId TEXT NOT NULL,providerId TEXT NOT NULL,userId TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,accessToken TEXT,refreshToken TEXT,idToken TEXT,accessTokenExpiresAt DATE,refreshTokenExpiresAt DATE,scope TEXT,password TEXT,createdAt DATE NOT NULL,updatedAt DATE NOT NULL);
+CREATE TABLE news_items (id TEXT PRIMARY KEY NOT NULL,origin_publication_id TEXT,status TEXT NOT NULL,editorial_title TEXT NOT NULL DEFAULT '',editorial_summary TEXT NOT NULL DEFAULT '',editorial_body TEXT,topic TEXT,relevance TEXT NOT NULL DEFAULT 'informativa',featured INTEGER NOT NULL DEFAULT 0,valid_from TEXT,valid_until TEXT,approved_at TEXT,published_at TEXT,created_by_user_id TEXT REFERENCES "user"(id),approved_by_user_id TEXT REFERENCES "user"(id),replaced_by_news_id TEXT REFERENCES news_items(id),hero_image_url TEXT,hero_image_alt TEXT,hero_image_credit TEXT,hero_image_source_url TEXT,hero_image_rights_note TEXT,hero_image_rights_url TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE news_sources (id TEXT PRIMARY KEY NOT NULL,news_item_id TEXT NOT NULL REFERENCES news_items(id),publication_id TEXT,source_name TEXT NOT NULL,source_title TEXT NOT NULL,url TEXT NOT NULL,normalized_url TEXT NOT NULL,source_type TEXT NOT NULL,is_primary INTEGER NOT NULL DEFAULT 0,position INTEGER NOT NULL DEFAULT 0,source_published_at TEXT,created_at TEXT NOT NULL);
+CREATE TABLE news_events (id TEXT PRIMARY KEY NOT NULL,news_item_id TEXT NOT NULL REFERENCES news_items(id),actor_user_id TEXT REFERENCES "user"(id),actor_kind TEXT NOT NULL,action TEXT NOT NULL,previous_status TEXT,next_status TEXT,details TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL);
+CREATE TABLE news_sync_status (id INTEGER PRIMARY KEY,last_attempt_at TEXT NOT NULL,last_successful_at TEXT,status TEXT NOT NULL,sources_json TEXT NOT NULL,pending_candidates INTEGER NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE fdci_import_checkpoint (id INTEGER PRIMARY KEY,revision INTEGER NOT NULL,cycle INTEGER NOT NULL,after_key TEXT NOT NULL,upper_key TEXT NOT NULL,failures INTEGER NOT NULL,last_error_code TEXT,last_cycle_status TEXT,last_completed_at TEXT);
+CREATE TABLE juntas_import_checkpoint (root_id TEXT PRIMARY KEY,category TEXT NOT NULL,state_json TEXT NOT NULL,status TEXT NOT NULL,last_attempt_at TEXT,last_success_at TEXT,error_code TEXT,lease_owner TEXT,lease_until TEXT);
+INSERT INTO "user" VALUES ('u1','Synthetic','teacher@example.invalid',1,NULL,'2026-01-01','2026-01-02');
+INSERT INTO "session" VALUES ('s1','2030-01-01','session-token-synthetic','2026-01-01','2026-01-01',NULL,'test-agent','u1');
+INSERT INTO "account" (id,accountId,providerId,userId,createdAt,updatedAt) VALUES ('a1','google-subject','google','u1','2026-01-01','2026-01-01');
+INSERT INTO news_items(id,status,editorial_title,editorial_summary,editorial_body,created_by_user_id,approved_by_user_id,created_at,updated_at,published_at) VALUES
+ ('draft','candidate','Private draft','secret summary','private notes','u1','u1','2026-01-01','2026-01-02',NULL),
+ ('published','published','Public notice','Public summary','Public body','u1','u1','2026-01-01','2026-01-02','2026-01-02');
+INSERT INTO news_sources VALUES ('src-draft','draft',NULL,'Official','Draft source','https://example.invalid/draft','https://example.invalid/draft','official',1,0,NULL,'2026-01-01');
+INSERT INTO news_sources VALUES ('src-pub','published',NULL,'Official','Public source','https://example.invalid/public','https://example.invalid/public','official',1,0,NULL,'2026-01-01');
+INSERT INTO news_events VALUES ('event1','draft','u1','admin','create_candidate',NULL,'candidate','{}','2026-01-01');
+INSERT INTO news_sync_status VALUES (1,'2026-01-01',NULL,'partial','[{"source":"SIME","status":"ok","itemCount":2,"error":"teacher@example.invalid"}]',1,'2026-01-01');
+INSERT INTO fdci_import_checkpoint VALUES (1,4,2,'private-cursor','private-upper',9,'private-error','PARTIAL','2026-01-01');
+INSERT INTO juntas_import_checkpoint VALUES ('r1','Padrones','{"cursor":"private","owner":"secret"}','PARTIAL','2026-01-01',NULL,'private-error','u1','2026-01-02');
+`;
+
+test("full synthetic D1 table inventory is generated from versioned Turso schemas and maps to both stores", async () => {
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  const targets = { private: privateDb, public: publicDb };
+  const source = openD1SqlExport(await completeVersionedSchemaDump(targets));
+  const prepared = await prepareD1ExportMigration(source, targets);
+  const sourceTables = new Set(Object.values(D1_TABLE_GROUPS).flat());
+  assert.equal(prepared.plan.length, sourceTables.size - 1 + 5, "one derived table is omitted and five ownership projections are duplicated");
+  assert.ok(prepared.plan.some(item => item.owner === "private" && item.table === "external_publication_events"));
+  assert.ok(prepared.plan.some(item => item.owner === "public" && item.table === "sync_state"));
+  assert.ok(prepared.plan.some(item => item.owner === "public" && item.table === "turso_catalog_transfer_state"));
+  assert.deepEqual(prepared.derivedTablesOmitted, ["public_snapshot_revision"]);
+  source.close();
+  await privateDb.close();
+  await publicDb.close();
+});
+
+test("official D1 dump imports resumably with private records and safe public projections", async () => {
+  const source = openD1SqlExport(dump);
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  // The local Turso migration seeds id=1 placeholders; this synthetic source
+  // models a clean bootstrap target with those placeholders absent.
+  await privateDb.execute("DELETE FROM fdci_import_checkpoint");
+  const targets = { private: privateDb, public: publicDb };
+  const receiptDir = await mkdtemp(join(tmpdir(), "d1-export-receipt-"));
+  const receiptPath = join(receiptDir, "import.jsonl");
+  let cursor = null, rows = 0, pages = 0;
+  const first = await importD1ExportPage(source, targets, { cursor, rowLimit: 1, byteLimit: 1024 * 1024,
+    maxCumulativeRows: 100, maxCumulativeBytes: 1024 * 1024,
+    beforeWrite: entries => appendD1MigrationReceipt(receiptPath, entries) });
+  assert.equal(first.importedRows, 1);
+  rows += first.importedRows;
+  pages++;
+  // Simulate a lost cursor checkpoint after the target commit: the same page
+  // is replayed, recognizes its identical row, and does not create a new receipt.
+  const recovered = await importD1ExportPage(source, targets, { cursor: null, rowLimit: 1, byteLimit: 1024 * 1024,
+    maxCumulativeRows: 100, maxCumulativeBytes: 1024 * 1024,
+    beforeWrite: entries => appendD1MigrationReceipt(receiptPath, entries) });
+  assert.equal(recovered.importedRows, 0);
+  cursor = recovered.cursor;
+  while (cursor) {
+    const page = await importD1ExportPage(source, targets, { cursor, rowLimit: 1, byteLimit: 1024 * 1024, maxCumulativeRows: 100, maxCumulativeBytes: 1024 * 1024,
+      beforeWrite: entries => appendD1MigrationReceipt(receiptPath, entries) });
+    cursor = page.cursor;
+    rows += page.importedRows;
+    pages++;
+  }
+  assert.ok(pages > 1, "row limit causes resumable pages");
+  assert.ok(rows > 0);
+  const privateNews = (await privateDb.execute("SELECT id,status,created_by_user_id FROM news_items ORDER BY id")).rows;
+  assert.deepEqual(privateNews.map(row => [row.id, row.status, row.created_by_user_id]), [["draft", "candidate", "u1"], ["published", "published", "u1"]]);
+  const publicNews = (await publicDb.execute("SELECT id,status,editorial_title FROM news_items")).rows;
+  assert.deepEqual(publicNews.map(row => [row.id, row.status, row.editorial_title]), [["published", "published", "Public notice"]]);
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM news_sources")).rows[0].n, 2);
+  assert.equal((await publicDb.execute("SELECT count(*) AS n FROM news_sources")).rows[0].n, 1);
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM news_events")).rows[0].n, 1);
+  assert.equal((await publicDb.execute("SELECT count(*) AS n FROM news_sync_status")).rows[0].n, 1);
+  assert.equal((await privateDb.execute("SELECT sources_json FROM news_sync_status")).rows[0].sources_json.includes("teacher@example.invalid"), true);
+  assert.equal((await publicDb.execute("SELECT sources_json FROM news_sync_status")).rows[0].sources_json.includes("teacher@example.invalid"), false);
+  assert.equal((await publicDb.execute("SELECT last_cycle_status FROM fdci_import_checkpoint_public")).rows[0].last_cycle_status, "PARTIAL");
+  assert.equal((await privateDb.execute("SELECT last_error_code FROM fdci_import_checkpoint")).rows[0].last_error_code, "private-error");
+  const reconciliation = await reconcileD1Export(source, targets);
+  assert.equal(reconciliation.ok, true);
+  assert.equal((await importD1ExportPage(source, targets, { rowLimit: 2 })).importedRows, 0, "exact replay is idempotent");
+  const receipt = (await readFile(receiptPath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  const rollback = await rollbackD1ExportImport(source, targets, receipt);
+  assert.equal(rollback.deletedRows, receipt.length);
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM \"user\"")).rows[0].n, 0);
+  assert.equal((await publicDb.execute("SELECT count(*) AS n FROM news_items")).rows[0].n, 0);
+  source.close();
+  await privateDb.close();
+  await publicDb.close();
+  await rm(receiptDir, { recursive: true, force: true });
+});
+
+test("refuses cumulative budget overflow and broken source foreign keys", async () => {
+  const source = openD1SqlExport(dump);
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  await privateDb.execute("DELETE FROM fdci_import_checkpoint");
+  await assert.rejects(importD1ExportPage(source, { private: privateDb, public: publicDb }, {
+    rowLimit: 1, cumulativeRows: 1, maxCumulativeRows: 1,
+  }), /D1_EXPORT_CUMULATIVE_BUDGET_EXCEEDED/);
+  source.close();
+  await privateDb.close();
+  await publicDb.close();
+  assert.throws(() => openD1SqlExport(dump.replace("'test-agent','u1')", "'test-agent','missing-user')")), /D1_EXPORT_FOREIGN_KEY_VIOLATIONS/);
+});
+
+test("rollback refuses to delete a migrated row edited after import", async () => {
+  const source = openD1SqlExport(dump);
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  await privateDb.execute("DELETE FROM fdci_import_checkpoint");
+  const receipt = [];
+  const first = await importD1ExportPage(source, { private: privateDb, public: publicDb }, {
+    rowLimit: 2, beforeWrite: async rows => { receipt.push(...rows); },
+  });
+  assert.equal(first.importedRows, 2);
+  await privateDb.execute("UPDATE \"user\" SET name='post-cutover-change' WHERE id='u1'");
+  await assert.rejects(rollbackD1ExportImport(source, { private: privateDb, public: publicDb }, receipt), /D1_EXPORT_ROLLBACK_CONFLICT/);
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM account WHERE id='a1'")).rows[0].n, 1, "preflight conflict performs no partial deletions");
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM \"user\" WHERE id='u1'")).rows[0].n, 1);
+  source.close();
+  await privateDb.close();
+  await publicDb.close();
+});
