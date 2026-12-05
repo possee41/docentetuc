@@ -28,6 +28,8 @@ const shouldTest = !args.includes("--skip-tests");
 const failures = [];
 const digest = (buffer) => createHash("sha256").update(buffer).digest("hex");
 const git = (...command) => execFileSync("git", command, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const readMigrationFromRef = (ref, name) => execFileSync("git", ["show", `${ref}:migrations/${name}`],
+  { cwd: root, maxBuffer: 32 * 1024 * 1024 });
 
 const head = git("rev-parse", "HEAD");
 if (authorizedSha && authorizedSha !== head) failures.push("HEAD_SHA_MISMATCH");
@@ -59,8 +61,8 @@ if (config.migrations) failures.push("DURABLE_OBJECT_MIGRATION_PRESENT");
 if (JSON.stringify(config.triggers?.crons) !== JSON.stringify(manifest.expectedCrons)) failures.push("WEB_CRONS_CHANGED");
 
 const migrationFiles = readdirSync(resolve(root, "migrations")).filter((name) => name.endsWith(".sql")).sort();
-const inventoryDigest = (names, readMigration = name => readFileSync(resolve(root, "migrations", name))) =>
-  digest(names.map(name => `${name}:${digest(readMigration(name))}`).join("\n"));
+const inventoryDigest = (names, ref = "HEAD") =>
+  digest(names.map(name => `${name}:${digest(readMigrationFromRef(ref, name))}`).join("\n"));
 const migrationDigest = inventoryDigest(migrationFiles);
 if (migrationFiles.length !== manifest.migrationCount || migrationDigest !== manifest.migrationDigest)
   failures.push("UNAUTHORIZED_MIGRATION_CHANGE");
@@ -77,10 +79,8 @@ if (!migrationBaseline || migrationBaseline.ref !== integrationRef || !Number.is
     const baselinePaths = git("ls-tree", "-r", "--name-only", integrationRef, "--", "migrations")
       .split("\n").filter(path => /^migrations\/.+\.sql$/.test(path)).sort();
     const baselineNames = baselinePaths.map(path => path.slice("migrations/".length));
-    const readBaselineMigration = name => execFileSync("git", ["show", `${integrationRef}:migrations/${name}`],
-      { cwd: root, maxBuffer: 32 * 1024 * 1024 });
     if (baselineNames.length !== migrationBaseline.count || baselineNames.some(name => !migrationFiles.includes(name)) ||
-        inventoryDigest(baselineNames, readBaselineMigration) !== migrationBaseline.digest) failures.push("MIGRATION_BASELINE_CHANGED");
+        inventoryDigest(baselineNames, integrationRef) !== migrationBaseline.digest) failures.push("MIGRATION_BASELINE_CHANGED");
 
     for (const name of baselineNames) {
       const baselineBlob = git("rev-parse", `${integrationRef}:migrations/${name}`);
@@ -90,7 +90,7 @@ if (!migrationBaseline || migrationBaseline.ref !== integrationRef || !Number.is
 
     const baselineSet = new Set(baselineNames);
     const additions = migrationFiles.filter(name => !baselineSet.has(name)).map(name => ({
-      path: `migrations/${name}`, sha256: digest(readFileSync(resolve(root, "migrations", name))),
+      path: `migrations/${name}`, sha256: digest(readMigrationFromRef("HEAD", name)),
     }));
     const expectedAdditions = manifest.migrationAdditions.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)));
     if (JSON.stringify(additions) !== JSON.stringify(expectedAdditions)) failures.push("MIGRATION_ADDITIONS_UNRECONCILED");

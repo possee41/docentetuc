@@ -20,23 +20,25 @@ test("el manifiesto concilia las migraciones históricas y fija solo adiciones s
   }).filter(item => item.path.endsWith(".sql")).sort((a, b) => a.path.localeCompare(b.path));
   assert.equal(tree.length, baseline.count);
   for (const entry of tree) {
-    const currentBlob = execFileSync("git", ["hash-object", "--", entry.path],
+    const candidateBlob = execFileSync("git", ["rev-parse", `HEAD:${entry.path}`],
       { cwd: fileURLToPath(root), encoding: "utf8" }).trim();
-    assert.equal(currentBlob, entry.blob, `historical migration changed: ${entry.path}`);
+    assert.equal(candidateBlob, entry.blob, `historical migration changed: ${entry.path}`);
   }
   const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-  const inventoryDigest = names => digest(names.map(name => `${name}:${digest(readFileSync(new URL(`migrations/${name}`, root)))}`).join("\n"));
+  const readMigration = (ref, name) => execFileSync("git", ["show", `${ref}:migrations/${name}`],
+    { cwd: fileURLToPath(root) });
+  const inventoryDigest = (names, ref = "HEAD") => digest(names.map(name => `${name}:${digest(readMigration(ref, name))}`).join("\n"));
   const baselineNamesFromTree = tree.map(item => item.path.slice("migrations/".length));
-  assert.equal(inventoryDigest(baselineNamesFromTree), baseline.digest);
+  assert.equal(inventoryDigest(baselineNamesFromTree, baseline.ref), baseline.digest);
   const baselineNames = new Set(tree.map(item => item.path));
   const currentNames = readdirSync(new URL("migrations", root)).filter(name => name.endsWith(".sql")).sort();
   const additions = currentNames.filter(name => !baselineNames.has(`migrations/${name}`)).map(name => ({
     path: `migrations/${name}`,
-    sha256: createHash("sha256").update(readFileSync(new URL(`migrations/${name}`, root))).digest("hex"),
+    sha256: createHash("sha256").update(readMigration("HEAD", name)).digest("hex"),
   }));
   assert.deepEqual(additions, manifest.migrationAdditions);
   assert.equal(currentNames.length, manifest.migrationCount);
-  assert.equal(inventoryDigest(currentNames), manifest.migrationDigest);
+  assert.equal(inventoryDigest(currentNames, "HEAD"), manifest.migrationDigest);
   assert.equal(new Set(currentNames.map(name => /^(\d+)_/.exec(name)?.[1]).filter(Boolean)).size,
     currentNames.length, "migration sequence prefixes must be unique");
 });
