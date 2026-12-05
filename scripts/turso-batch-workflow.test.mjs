@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { inventoryCloudflareWorkers } from "./inventory-cloudflare-workers.mjs";
 
 const workflow=readFileSync(new URL("../.github/workflows/turso-public-catalog-migrate.yml",import.meta.url),"utf8");
-const block=(name,next)=>workflow.slice(workflow.indexOf(`  ${name}:`),workflow.indexOf(`  ${next}:`));
-const cloudflare=block("cloudflare-preflight","turso-preflight");
-const turso=block("turso-preflight","paired-preflight");
-const paired=block("paired-preflight","catalog-transfer");
-const diagnose=block("diagnose","catalog-transfer");
-const transfer=block("catalog-transfer","full-d1-migration");
-const migration=workflow.slice(workflow.indexOf("  full-d1-migration:"));
+const jobNames=[...workflow.matchAll(/^  ([a-z0-9-]+):\r?$/gm)].map(match=>({name:match[1],index:match.index}));
+const block=name=>{
+  const current=jobNames.find(job=>job.name===name);
+  if(!current)throw Error(`missing workflow job: ${name}`);
+  const next=jobNames.find(job=>job.index>current.index);
+  return workflow.slice(current.index,next?.index??workflow.length);
+};
+const identity=block("identity");
+const cloudflare=block("cloudflare-preflight");
+const turso=block("turso-preflight");
+const paired=block("paired-preflight");
+const diagnose=block("diagnose");
+const workerInventory=block("worker-inventory");
+const transfer=block("catalog-transfer");
+const migration=block("full-d1-migration");
 
 test("reuses read-environment secrets and applies only a same-run paired preflight",()=>{
   assert.match(cloudflare,/environment: turso-news-canary-cloudflare-read/);
@@ -34,8 +43,8 @@ test("reuses read-environment secrets and applies only a same-run paired preflig
 });
 
 test("diagnose is Apply-protected and cannot enter a write job",()=>{
-  assert.match(workflow,/options: \[diagnose, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
-  assert.match(workflow,/MODE" == "diagnose"[\s\S]*?EXECUTE" == "false"/);
+  assert.match(workflow,/options: \[diagnose, worker-inventory, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
+  assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory"[\s\S]*?EXECUTE" == "false"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
   assert.match(diagnose,/if: \$\{\{ !cancelled\(\) && needs\.identity\.result == 'success'/);
   assert.equal((diagnose.match(/if: \$\{\{ !cancelled\(\)/g) || []).length,3);
@@ -52,4 +61,55 @@ test("diagnose is Apply-protected and cannot enter a write job",()=>{
   assert.doesNotMatch(diagnose,/wrangler d1 export|d1:migrate-to-turso|run-public-catalog-turso-transfer|executeMultiple|\.batch\(/);
   assert.doesNotMatch(diagnose,/needs:.*paired-preflight/);
   assert.match(workflow,/inputs\.mode == 'migrate' \|\| inputs\.mode == 'rollback-before-cutover' \|\| inputs\.mode == 'rollback-after-cutover'/);
+});
+
+test("worker inventory is a separately bounded, Apply-protected read-only workflow job",()=>{
+  assert.match(workerInventory,/inputs\.mode == 'worker-inventory'/);
+  assert.match(workerInventory,/inputs\.execute == false/);
+  assert.match(workerInventory,/environment: turso-news-canary-apply/);
+  assert.match(workerInventory,/secrets\.D1_EXPORT_TOKEN/);
+  assert.match(workerInventory,/D1_TURSO_EXECUTE: 'false'/);
+  assert.match(workerInventory,/node scripts\/inventory-cloudflare-workers\.mjs/);
+  assert.doesNotMatch(workerInventory,/wrangler d1 export|\/d1\/database\/[^\s]+\/query|TURSO_SYNC_AUTH_TOKEN|\.batch\(/);
+  assert.match(cloudflare,/if: inputs\.mode != 'worker-inventory'/);
+  assert.match(turso,/if: inputs\.mode != 'worker-inventory'/);
+  assert.match(paired,/inputs\.mode != 'worker-inventory'/);
+});
+
+test("inventory reads official zone routes, Worker settings and Cron endpoints and sanitizes secret bindings",async()=>{
+  const calls=[];
+  const payloads=new Map([
+    ["/client/v4/zones?account.id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&name=docentetuc.com.ar&per_page=50&page=1",{result:[{id:"zone-1",name:"docentetuc.com.ar"}],result_info:{total_pages:1},success:true}],
+    ["/client/v4/zones/zone-1/workers/routes",{result:[
+      {id:"r1",pattern:"docentetuc.com.ar/api/*",script:"docentetuc-sources-1-2"},
+      {id:"r2",pattern:"docentetuc.com.ar/fdci/*",script:"docentetuc-fdci-receiver-1-1"},
+      {id:"r3",pattern:"docentetuc.example/other/*",script:"other-worker"}],success:true}],
+  ]);
+  const fetcher=async(url,init={})=>{
+    const parsed=new URL(url);calls.push({path:parsed.pathname+parsed.search,method:init.method||"GET"});
+    let payload=payloads.get(parsed.pathname+parsed.search);
+    if(!payload&&parsed.pathname.endsWith("/settings"))payload={success:true,result:{
+      bindings:[{name:"DB",type:"d1"},{name:"PRIVATE_TOKEN",type:"secret_text",text:"never-print-this"},{name:"LEGACY_SYNC_PAUSED",type:"plain_text",text:"true"}],
+      compatibility_date:"2026-05-15",compatibility_flags:["nodejs_compat"],limits:{cpu_ms:50}}};
+    if(!payload&&parsed.pathname.endsWith("/schedules"))payload={success:true,result:{schedules:[{cron:"*/5 * * * *"}]}};
+    if(!payload&&parsed.pathname.endsWith("/deployments"))payload={success:true,result:{deployments:[{created_on:"2026-12-05T00:00:00Z",versions:[{number:4,percentage:100}]}]}};
+    if(!payload&&parsed.pathname.endsWith("/subdomain"))payload={success:true,result:{enabled:true,previews_enabled:false}};
+    if(!payload)throw Error(`unexpected official API request ${parsed.pathname}`);
+    return new Response(JSON.stringify(payload),{status:200,headers:{"content-type":"application/json"}});
+  };
+  const report=await inventoryCloudflareWorkers({account:"a".repeat(32),token:"synthetic-token-not-output",fetcher});
+  assert.deepEqual(report.zoneLookup,{status:200,matched:1},JSON.stringify({calls,zoneLookup:report.zoneLookup}));
+  assert.deepEqual(report.workers.map(item=>item.name),["docentetuc-sources-1-2","docentetuc-fdci-receiver-1-1"]);
+  assert.deepEqual(report.workers[0].routes,[{zone:"docentetuc.com.ar",pattern:"docentetuc.com.ar/api/*"}]);
+  assert.deepEqual(report.workers[1].routes,[{zone:"docentetuc.com.ar",pattern:"docentetuc.com.ar/fdci/*"}]);
+  assert.deepEqual(report.workers[0].cron,["*/5 * * * *"]);
+  assert.deepEqual(report.workers[0].configuration.bindings,[{name:"DB",type:"d1"},{name:"PRIVATE_TOKEN",type:"secret_text"},{name:"LEGACY_SYNC_PAUSED",type:"plain_text"}]);
+  assert.equal(JSON.stringify(report).includes("never-print-this"),false);
+  assert.equal(JSON.stringify(report).includes("synthetic-token-not-output"),false);
+  assert.ok(calls.some(call=>call.path.startsWith("/client/v4/zones?account.id=")));
+  assert.ok(calls.some(call=>call.path==="/client/v4/zones/zone-1/workers/routes"&&call.method==="GET"));
+  assert.ok(calls.some(call=>call.path.endsWith("/settings")&&call.method==="GET"));
+  assert.ok(calls.some(call=>call.path.endsWith("/schedules")&&call.method==="GET"));
+  assert.ok(calls.every(call=>call.method==="GET"));
+  assert.equal(report.execution.mutationAttempted,false);
 });

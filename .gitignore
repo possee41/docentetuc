@@ -53,6 +53,8 @@ next-env.d.ts
 /*.tar.gz
 *.tsbuildinfo
 /turso-test-report.json
+*.d1-batch.sqlite*
+*.d1-extraction.sqlite*
 /.android-toolchain/
 /android/.gradle/
 /android/local.properties
