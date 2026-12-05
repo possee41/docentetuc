@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createClient } from "@libsql/client";
-import { appendD1MigrationReceipt, importD1ExportPage, openD1SqlExport, prepareD1ExportMigration, reconcileD1Export, rollbackD1ExportImport } from "./d1-export-migration.mjs";
+import { appendD1MigrationReceipt, fingerprintD1Export, importD1ExportPage, openD1SqlExport, prepareD1ExportMigration, reconcileD1Export, rollbackD1ExportImport } from "./d1-export-migration.mjs";
+import { markD1TursoCutover, readD1MigrationState, rollbackAfterCutover, rollbackBeforeCutover, runD1TursoMigration } from "./d1-turso-migration-runner.mjs";
 import { D1_TABLE_GROUPS } from "./audit-d1-sql-export.mjs";
 
 const root = new URL("../", import.meta.url);
-const privateMigrations = ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql"];
+const privateMigrations = ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql"];
 const publicMigrations = ["0001_public_catalog.sql", "0002_full_public_catalog.sql", "0002_public_news_sync_status.sql", "0003_public_catalog_source_health.sql", "0004_catalog_transfer_state.sql"];
 
 async function target(files, folder) {
@@ -71,6 +72,7 @@ test("full synthetic D1 table inventory is generated from versioned Turso schema
   assert.ok(prepared.plan.some(item => item.owner === "public" && item.table === "sync_state"));
   assert.ok(prepared.plan.some(item => item.owner === "public" && item.table === "turso_catalog_transfer_state"));
   assert.deepEqual(prepared.derivedTablesOmitted, ["public_snapshot_revision"]);
+  assert.deepEqual(prepared.migrationMetadataOmitted, []);
   source.close();
   await privateDb.close();
   await publicDb.close();
@@ -123,7 +125,7 @@ test("official D1 dump imports resumably with private records and safe public pr
   assert.equal((await privateDb.execute("SELECT last_error_code FROM fdci_import_checkpoint")).rows[0].last_error_code, "private-error");
   const reconciliation = await reconcileD1Export(source, targets);
   assert.equal(reconciliation.ok, true);
-  assert.equal((await importD1ExportPage(source, targets, { rowLimit: 2 })).importedRows, 0, "exact replay is idempotent");
+  assert.equal((await importD1ExportPage(source, targets, { rowLimit: 2, beforeWrite: async () => {} })).importedRows, 0, "exact replay is idempotent");
   const receipt = (await readFile(receiptPath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
   const rollback = await rollbackD1ExportImport(source, targets, receipt);
   assert.equal(rollback.deletedRows, receipt.length);
@@ -166,4 +168,153 @@ test("rollback refuses to delete a migrated row edited after import", async () =
   source.close();
   await privateDb.close();
   await publicDb.close();
+});
+
+function d1WriterFor(source) {
+  return {
+    prepare(sql) { return { bind(...args) { return {
+      all: () => ({ results: source.prepare(sql).all(...args) }),
+      run: () => source.prepare(sql).run(...args),
+    }; } }; },
+    async batch(statements) {
+      source.exec("BEGIN");
+      try {
+        for (const statement of statements) source.prepare(statement.sql).run(...statement.args);
+        source.exec("COMMIT");
+      } catch (error) { source.exec("ROLLBACK"); throw error; }
+    },
+    metrics: () => ({ requests: 1, rowsRead: 0, rowsWritten: 0 }),
+  };
+}
+
+test("durable migration resumes after interruption, enforces budgets, reconciles and rolls back without losing Turso writes", async () => {
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  await privateDb.execute("DELETE FROM fdci_import_checkpoint");
+  const ledger = privateDb, targets = { private: privateDb, public: publicDb }, source = openD1SqlExport(dump);
+  const budgetCalls = [];
+  const options = { source, targets, ledger, operationId: "full-migration-synthetic-v1", owner: "test-runner",
+    authorized: true, rowLimit: 1, byteLimit: 1024 * 1024, maxCumulativeRows: 100, maxCumulativeBytes: 1024 * 1024,
+    authorizeBatch: async budget => { budgetCalls.push(budget); }, now: () => Date.parse("2026-12-05T12:00:00.000Z") };
+  await assert.rejects(runD1TursoMigration({ ...options, authorizeBatch: undefined }), /D1_MIGRATION_PAIRED_BUDGET_GUARD_REQUIRED/);
+  await assert.rejects(runD1TursoMigration({ ...options, authorizeBatch: async () => { throw Error("BUDGET_EXHAUSTED"); } }), /BUDGET_EXHAUSTED/);
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM \"user\"")).rows[0].n, 0, "denied budget did not transfer rows");
+  let interrupted = false;
+  await assert.rejects(runD1TursoMigration({ ...options, afterPage: async () => { if (!interrupted) { interrupted = true; throw Error("SIMULATED_INTERRUPT"); } } }), /SIMULATED_INTERRUPT/);
+  const checkpoint = await readD1MigrationState(ledger, options.operationId);
+  assert.equal(checkpoint.run.status, "importing");
+  assert.ok(checkpoint.run.cursor);
+  assert.ok(checkpoint.receipts.length > 0);
+  assert.equal(JSON.stringify(checkpoint).includes("teacher@example.invalid"), false, "receipt ledger does not contain row values");
+  const resumed = await runD1TursoMigration(options);
+  assert.equal(resumed.status, "reconciled");
+  assert.ok(resumed.rows > 0);
+  assert.ok(budgetCalls.every(item => item.nextRowsMax <= 1 && item.nextBytesMax <= 1024 * 1024));
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM turso_public_catalog_outbox")).rows[0].n, 0, "migration doesn't enqueue duplicate News projections");
+  await markD1TursoCutover(ledger, { operationId: options.operationId, approved: true });
+  await assert.rejects(rollbackBeforeCutover({ source, targets, ledger, operationId: options.operationId, approved: true }), /D1_POST_CUTOVER_RECONCILIATION_REQUIRED/);
+
+  await privateDb.execute("UPDATE \"user\" SET name='edited-in-turso' WHERE id='u1'");
+  await privateDb.execute("INSERT INTO \"user\"(id,name,email,emailVerified,createdAt,updatedAt) VALUES('u2','New user','new@example.invalid',0,'2026-01-01','2026-01-01')");
+  await privateDb.execute("INSERT INTO session(id,expiresAt,token,createdAt,updatedAt,userId) VALUES('s2','2030-01-01','new-session-token','2026-01-01','2026-01-01','u2')");
+  source.prepare("UPDATE \"user\" SET name='concurrent-d1-write' WHERE id='u1'").run();
+  await assert.rejects(rollbackAfterCutover({ source, targets, d1Writer: d1WriterFor(source), ledger, operationId: options.operationId,
+    approved: true, maxRowsScanned: 100_000, authorizeBudget: async () => {} }), /D1_ROLLBACK_BASELINE_UNVERIFIED_USER/);
+  assert.equal((await privateDb.execute("SELECT name FROM \"user\" WHERE id='u1'")).rows[0].name, "edited-in-turso", "failed rollback leaves Turso-owned writes intact");
+  source.prepare("UPDATE \"user\" SET name='Synthetic' WHERE id='u1'").run();
+  const rollback = await rollbackAfterCutover({ source, targets, d1Writer: d1WriterFor(source), ledger, operationId: options.operationId,
+    approved: true, maxRowsScanned: 100_000, authorizeBudget: async () => {} });
+  assert.equal(rollback.status, "ready-to-switch-reader-to-d1");
+  assert.equal(source.prepare("SELECT name FROM \"user\" WHERE id='u1'").get().name, "edited-in-turso");
+  assert.equal(source.prepare("SELECT email FROM \"user\" WHERE id='u2'").get().email, "new@example.invalid");
+  assert.equal(source.prepare("SELECT userId FROM session WHERE id='s2'").get().userId, "u2");
+  assert.equal((await readD1MigrationState(ledger, options.operationId)).run.status, "rolled_back");
+  source.close(); await privateDb.close(); await publicDb.close();
+});
+
+test("a crash after the last page resumes reconciliation without rescanning or double-counting", async () => {
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  await privateDb.execute("DELETE FROM fdci_import_checkpoint");
+  const source = openD1SqlExport(dump), targets = { private: privateDb, public: publicDb };
+  const options = { source, targets, ledger: privateDb, operationId: "final-page-recovery-v1", owner: "test-runner",
+    authorized: true, rowLimit: 100, byteLimit: 1024 * 1024, maxCumulativeRows: 100, maxCumulativeBytes: 1024 * 1024,
+    authorizeBatch: async () => {}, now: () => Date.parse("2026-12-05T12:00:00.000Z") };
+  await assert.rejects(runD1TursoMigration({ ...options, afterPage: async page => {
+    assert.equal(page.complete, true);
+    throw Error("INTERRUPTED_AFTER_FINAL_PAGE");
+  } }), /INTERRUPTED_AFTER_FINAL_PAGE/);
+  const checkpoint = await readD1MigrationState(privateDb, options.operationId);
+  assert.equal(checkpoint.run.status, "importing");
+  assert.ok(checkpoint.run.cursor, "completed scan has a durable reconciliation cursor");
+  const recovered = await runD1TursoMigration(options);
+  assert.equal(recovered.status, "reconciled");
+  assert.equal(recovered.pages, 0, "resume reconciles without replaying imported rows");
+  assert.equal(recovered.rows, checkpoint.run.cumulative_rows);
+  source.close(); await privateDb.close(); await publicDb.close();
+});
+
+test("approved pre-cutover rollback is resumable and refuses a changed D1 source", async () => {
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  await privateDb.execute("DELETE FROM fdci_import_checkpoint");
+  const source = openD1SqlExport(dump), targets = { private: privateDb, public: publicDb };
+  const options = { source, targets, ledger: privateDb, operationId: "precutover-rollback-v1", owner: "test-runner",
+    authorized: true, rowLimit: 1, byteLimit: 1024 * 1024, maxCumulativeRows: 100, maxCumulativeBytes: 1024 * 1024,
+    authorizeBatch: async () => {}, now: () => Date.parse("2026-12-05T12:00:00.000Z") };
+  await assert.rejects(runD1TursoMigration({ ...options, afterPage: async () => { throw Error("INTERRUPTED"); } }), /INTERRUPTED/);
+  source.prepare("UPDATE \"user\" SET name='changed-source' WHERE id='u1'").run();
+  await assert.rejects(rollbackBeforeCutover({ source, targets, ledger: privateDb, operationId: options.operationId, approved: true }), /D1_MIGRATION_SOURCE_CHANGED/);
+  source.prepare("UPDATE \"user\" SET name='Synthetic' WHERE id='u1'").run();
+  const result = await rollbackBeforeCutover({ source, targets, ledger: privateDb, operationId: options.operationId, approved: true });
+  assert.equal(result.ok, true);
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM \"user\"")).rows[0].n, 0);
+  assert.equal((await readD1MigrationState(privateDb, options.operationId)).run.status, "rolled_back");
+  source.close(); await privateDb.close(); await publicDb.close();
+});
+
+test("migration ledger enforces a single active operation at the database level", async () => {
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const index = await privateDb.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_d1_migration_single_active'");
+  assert.match(String(index.rows[0]?.sql), /UNIQUE INDEX[\s\S]*WHERE status = 'importing'/i);
+  await privateDb.execute(`INSERT INTO d1_migration_runs(operation_id,source_sha256,status,created_at,updated_at)
+    VALUES('active-run-0001',?, 'importing','now','now')`, ["a".repeat(64)]);
+  await assert.rejects(privateDb.execute(`INSERT INTO d1_migration_runs(operation_id,source_sha256,status,created_at,updated_at)
+    VALUES('active-run-0002',?, 'importing','now','now')`, ["b".repeat(64)]), /UNIQUE constraint failed/);
+  await privateDb.close();
+});
+
+test("logical D1 fingerprint ignores dump formatting but rejects changed source rows on resume", async () => {
+  const a = openD1SqlExport(dump), b = openD1SqlExport(`\n${dump}\n`);
+  assert.equal(fingerprintD1Export(a), fingerprintD1Export(b));
+  b.prepare("UPDATE \"user\" SET name='changed' WHERE id='u1'").run();
+  assert.notEqual(fingerprintD1Export(a), fingerprintD1Export(b));
+  a.close(); b.close();
+});
+
+test("existing public News rows are reused only when identical and conflicting edits are never overwritten", async () => {
+  for (const conflict of [false, true]) {
+    const source = openD1SqlExport(dump), privateDb = await target(privateMigrations, "private-migrations"), publicDb = await target(publicMigrations, "migrations");
+    await privateDb.execute("DELETE FROM fdci_import_checkpoint");
+    await publicDb.execute(`INSERT INTO news_items(id,status,editorial_title,editorial_summary,editorial_body,relevance,featured,published_at,created_at,updated_at)
+      VALUES('published','published',?,'Public summary','Public body','informativa',0,'2026-01-02','2026-01-01','2026-01-02')`, [conflict ? "Operator edit" : "Public notice"]);
+    const targets = { private: privateDb, public: publicDb };
+    if (conflict) await assert.rejects(importD1ExportPage(source, targets, { rowLimit: 10_000, beforeWrite: async () => {} }), /D1_EXPORT_IDENTITY_CONFLICT_NEWS_ITEMS/);
+    else {
+      const page = await importD1ExportPage(source, targets, { rowLimit: 10_000, maxCumulativeRows: 10_000, maxCumulativeBytes: 10_000_000, beforeWrite: async () => {} });
+      assert.equal(page.complete, true);
+      assert.equal((await publicDb.execute("SELECT count(*) AS n FROM news_items WHERE id='published'")).rows[0].n, 1);
+    }
+    assert.equal((await publicDb.execute("SELECT editorial_title FROM news_items WHERE id='published'")).rows[0].editorial_title, conflict ? "Operator edit" : "Public notice");
+    source.close(); await privateDb.close(); await publicDb.close();
+  }
+});
+
+test("official D1 migration metadata is audited then safely omitted from application data import", async () => {
+  const privateDb = await target(privateMigrations, "private-migrations"), publicDb = await target(publicMigrations, "migrations");
+  const source = openD1SqlExport(`${dump}\nCREATE TABLE d1_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL); INSERT INTO d1_migrations VALUES(1,'0001');`);
+  const prepared = await prepareD1ExportMigration(source, { private: privateDb, public: publicDb });
+  assert.deepEqual(prepared.migrationMetadataOmitted, ["d1_migrations"]);
+  assert.equal(prepared.plan.some(item => item.table === "d1_migrations"), false);
+  source.close(); await privateDb.close(); await publicDb.close();
 });

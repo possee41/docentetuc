@@ -6,6 +6,7 @@ import { auditD1SqlExport, D1_TABLE_GROUPS } from "./audit-d1-sql-export.mjs";
 // A D1 export is parsed locally, then imported only through caller-supplied DBs.
 // No network client or credential is created by this module.
 const DERIVED_TABLES = new Set(["public_snapshot_revision"]);
+const MIGRATION_METADATA_TABLES = new Set(["d1_migrations", "__drizzle_migrations"]);
 const PRIVATE_ORDER = [
   "user", "account", "session", "verification", "profiles", "public_profiles", "account_installations",
   "installation_credentials", "saved_publications", "notifications", "training_reminders", "designation_tracking",
@@ -39,6 +40,8 @@ const PRIVATE_TABLES = [...new Set([
 const PUBLIC_NEWS_FIELDS = new Set(["id", "news_item_id", "publication_id", "origin_publication_id", "status", "editorial_title", "editorial_summary", "editorial_body", "topic", "relevance", "featured", "valid_from", "valid_until", "published_at", "replaced_by_news_id", "hero_image_url", "hero_image_alt", "hero_image_credit", "hero_image_source_url", "hero_image_rights_note", "hero_image_rights_url", "created_at", "updated_at", "source_name", "source_title", "url", "normalized_url", "source_type", "is_primary", "position", "source_published_at"]);
 const SENSITIVE_KEY = /(user|account|profile|email|phone|dni|password|token|cookie|session|saved|agenda|notification|reminder|designation|private|teacher|person|actor|approved_by|created_by)/i;
 const SENSITIVE_TEXT = /\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b|\b(?:dni|cuil|cuit|tel(?:éfono)?|celular)\s*(?:n[º°o]?\s*)?[:#-]?\s*\d{7,}\b/i;
+const TARGET_TABLES_CACHE = new WeakMap();
+const TARGET_SCHEMA_CACHE = new WeakMap();
 
 function fail(code) { throw new Error(code); }
 const quote = value => `"${String(value).replaceAll('"', '""')}"`;
@@ -55,6 +58,7 @@ const rowsOf = result => result?.results || result?.rows || [];
 // accompanying target batch, and serialize writers with the caller's lease.
 export async function appendD1MigrationReceipt(path, receiptRows) {
   if (!Array.isArray(receiptRows) || receiptRows.some(row => !row || !row.table || !row.owner || !Array.isArray(row.key) || !/^[a-f0-9]{64}$/.test(row.sha256))) fail("D1_EXPORT_RECEIPT_INVALID");
+  receiptRows = receiptRows.filter(row => row.inserted !== false);
   const handle = await openFile(path, "a", 0o600);
   try {
     if (receiptRows.length) await handle.writeFile(receiptRows.map(row => JSON.stringify(row)).join("\n") + "\n", "utf8");
@@ -76,6 +80,21 @@ export function openD1SqlExport(sql) {
   } catch (error) { db.close(); throw error; }
 }
 
+// A logical snapshot fingerprint allows a resumed run to re-export D1 while
+// writes remain frozen, without persisting the sensitive SQL dump remotely.
+export function fingerprintD1Export(db) {
+  const hash = createHash("sha256");
+  const tables = [...tableNamesSqlite(db)].sort();
+  for (const table of tables) {
+    const columns = sourceColumns(db, table);
+    hash.update(`${table}\0${columns.join("\0")}\n`);
+    const order = primaryKey(db, table);
+    const rows = db.prepare(`SELECT * FROM ${quote(table)} ORDER BY ${order.length ? order.map(quote).join(",") : "rowid"}`).iterate();
+    for (const row of rows) hash.update(`${stableJson(row)}\n`);
+  }
+  return hash.digest("hex");
+}
+
 function tableNamesSqlite(db) {
   return new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name));
 }
@@ -90,7 +109,10 @@ async function targetTableInfo(db, table) {
 }
 
 async function targetTables(db) {
-  return new Set((await queryRows(db, "SELECT name FROM sqlite_master WHERE type='table'")).map(row => String(row.name)));
+  if (TARGET_TABLES_CACHE.has(db)) return TARGET_TABLES_CACHE.get(db);
+  const tables = new Set((await queryRows(db, "SELECT name FROM sqlite_master WHERE type='table'")).map(row => String(row.name)));
+  TARGET_TABLES_CACHE.set(db, tables);
+  return tables;
 }
 
 async function targetBatch(db, statements) {
@@ -193,12 +215,12 @@ function compareRows(sourceRows, targetRows, columns) {
 export async function prepareD1ExportMigration(source, targets) {
   const tables = tableNamesSqlite(source);
   const classified = new Set(Object.values(D1_TABLE_GROUPS).flat());
-  for (const table of tables) if (!classified.has(table) && !DERIVED_TABLES.has(table)) fail(`D1_EXPORT_TABLE_UNCLASSIFIED_${table.toUpperCase()}`);
+  for (const table of tables) if (!classified.has(table) && !DERIVED_TABLES.has(table) && !MIGRATION_METADATA_TABLES.has(table)) fail(`D1_EXPORT_TABLE_UNCLASSIFIED_${table.toUpperCase()}`);
   const publicTargetTables = await targetTables(targets.public);
   const privateTargetTables = await targetTables(targets.private);
   const missing = [];
   for (const table of tables) {
-    if (DERIVED_TABLES.has(table)) continue;
+    if (DERIVED_TABLES.has(table) || MIGRATION_METADATA_TABLES.has(table)) continue;
     if (PRIVATE_TABLES.includes(table) && !privateTargetTables.has(table)) missing.push(`private:${table}`);
     if (PUBLIC_COLUMNS[table] && !publicTargetTables.has(table)) missing.push(`public:${table}`);
     if (table === "fdci_import_checkpoint" && !publicTargetTables.has("fdci_import_checkpoint_public")) missing.push("public:fdci_import_checkpoint_public");
@@ -212,7 +234,19 @@ export async function prepareD1ExportMigration(source, targets) {
       if (tables.has("fdci_import_checkpoint")) plan.push({ owner: "public", table });
     } else if (tables.has(table)) plan.push({ owner: "public", table });
   }
-  return { plan, derivedTablesOmitted: [...tables].filter(table => DERIVED_TABLES.has(table)).sort() };
+  return { plan, derivedTablesOmitted: [...tables].filter(table => DERIVED_TABLES.has(table)).sort(),
+    migrationMetadataOmitted: [...tables].filter(table => MIGRATION_METADATA_TABLES.has(table)).sort() };
+}
+
+export async function measureD1ExportPlan(source, targets, preparedPlan) {
+  const prepared = preparedPlan || await prepareD1ExportMigration(source, targets);
+  let rows = 0, bytes = 0;
+  for (const item of prepared.plan) {
+    const projection = projectionRows(source, targets[item.owner], item.table, item.owner);
+    for (const row of projection.rows) { rows++; bytes += Buffer.byteLength(JSON.stringify(row)); }
+  }
+  if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(bytes)) fail("D1_EXPORT_MEASURE_INVALID");
+  return { rows, bytes, tables: prepared.plan.length };
 }
 
 function cursorDecode(cursor) {
@@ -230,11 +264,16 @@ function primaryKey(source, table) {
     .sort((a, b) => Number(a.pk) - Number(b.pk)).map(row => String(row.name));
 }
 
-async function assertTargetColumns(target, table, columns) {
-  const names = new Set((await targetTableInfo(target, table)).map(row => String(row.name)));
+async function assertTargetColumns(target, table, columns, expectedPk) {
+  let cache = TARGET_SCHEMA_CACHE.get(target);
+  if (!cache) { cache = new Map(); TARGET_SCHEMA_CACHE.set(target, cache); }
+  if (!cache.has(table)) cache.set(table, targetTableInfo(target, table));
+  const info = await cache.get(table);
+  const names = new Set(info.map(row => String(row.name)));
   for (const column of columns) if (!names.has(column)) fail(`D1_EXPORT_TARGET_COLUMN_MISSING_${table.toUpperCase()}_${column.toUpperCase()}`);
-  const targetPk = (await targetTableInfo(target, table)).filter(row => Number(row.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)).map(row => String(row.name));
+  const targetPk = info.filter(row => Number(row.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk)).map(row => String(row.name));
   if (!targetPk.length) fail(`D1_EXPORT_TARGET_PRIMARY_KEY_MISSING_${table.toUpperCase()}`);
+  if (expectedPk && JSON.stringify(targetPk) !== JSON.stringify(expectedPk)) fail(`D1_EXPORT_TARGET_PRIMARY_KEY_MISMATCH_${table.toUpperCase()}`);
   return targetPk;
 }
 
@@ -248,7 +287,7 @@ export async function importD1ExportPage(source, targets, options = {}) {
   const rowLimit = options.rowLimit ?? 100;
   const byteLimit = options.byteLimit ?? 10 * 1024 * 1024;
   if (!Number.isSafeInteger(rowLimit) || rowLimit < 1 || rowLimit > 10_000 || !Number.isSafeInteger(byteLimit) || byteLimit < 1 || byteLimit > 100 * 1024 * 1024) fail("D1_EXPORT_LIMIT_INVALID");
-  const { plan, derivedTablesOmitted } = await prepareD1ExportMigration(source, targets);
+  const { plan, derivedTablesOmitted } = options.preparedPlan || await prepareD1ExportMigration(source, targets);
   let { index, lastKey } = cursorDecode(options.cursor || "");
   if (index > plan.length) fail("D1_EXPORT_CURSOR_INVALID");
   const cumulativeRows = options.cumulativeRows ?? 0;
@@ -265,14 +304,14 @@ export async function importD1ExportPage(source, targets, options = {}) {
     const sourceTable = item.table === "fdci_import_checkpoint_public" ? "fdci_import_checkpoint" : item.table;
     const pks = primaryKey(source, sourceTable);
     const targetTable = item.table;
-    const targetPks = await assertTargetColumns(target, targetTable, projection.columns);
+    const targetPks = await assertTargetColumns(target, targetTable, projection.columns, pks);
     if (item.owner === "private" && projection.columns.length !== sourceColumns(source, sourceTable).length) fail(`D1_EXPORT_PRIVATE_COLUMN_LOSS_${targetTable.toUpperCase()}`);
     const rows = projection.rows.map(row => item.owner === "public" ? normalizePublicRow(targetTable, row) : row);
     const sortKey = row => pks.map(key => row[key]);
     const ordered = rows.sort((a, b) => JSON.stringify(sortKey(a)).localeCompare(JSON.stringify(sortKey(b))));
     let offset = lastKey ? ordered.findIndex(row => JSON.stringify(sortKey(row)) === JSON.stringify(lastKey)) + 1 : 0;
     if (lastKey && offset === 0) fail("D1_EXPORT_CURSOR_KEY_MISSING");
-    const inserts = [];
+    const inserts = [], manifest = [];
     for (; offset < ordered.length && scanned < rowLimit; offset++) {
       const row = ordered[offset], rowBytes = Buffer.byteLength(JSON.stringify(row));
       if (rowBytes > byteLimit) fail("D1_EXPORT_ROW_BYTES_LIMIT");
@@ -281,16 +320,22 @@ export async function importD1ExportPage(source, targets, options = {}) {
       const existing = await queryRows(target, `SELECT ${projection.columns.map(quote).join(",")} FROM ${quote(targetTable)} WHERE ${targetPks.map(key => `${quote(key)}=?`).join(" AND ")}`, targetPks.map(key => row[key]));
       if (existing.length) {
         if (!compareRows([row], existing, projection.columns)) { conflicts++; fail(`D1_EXPORT_IDENTITY_CONFLICT_${targetTable.toUpperCase()}`); }
-      } else inserts.push({ row, rowBytes, key: sortKey(row) });
+        manifest.push({ owner: item.owner, table: targetTable, key: sortKey(row), inserted: false,
+          sha256: hashRows([Object.fromEntries(projection.columns.map(column => [column, row[column] ?? null]))]) });
+      } else {
+        inserts.push({ row, rowBytes, key: sortKey(row) });
+        manifest.push({ owner: item.owner, table: targetTable, key: sortKey(row), inserted: true,
+          sha256: hashRows([Object.fromEntries(projection.columns.map(column => [column, row[column] ?? null]))]) });
+      }
       bytes += rowBytes;
       scanned++;
       lastKey = sortKey(row);
     }
-    if (inserts.length) {
-      const intents = inserts.map(({ row }) => ({ owner: item.owner, table: targetTable,
-        key: targetPks.map(key => row[key]), sha256: hashRows([Object.fromEntries(projection.columns.map(column => [column, row[column] ?? null]))]) }));
+    if (manifest.length) {
       if (typeof options.beforeWrite !== "function") fail("D1_EXPORT_RECEIPT_WRITER_REQUIRED");
-      await options.beforeWrite(intents);
+      await options.beforeWrite(manifest);
+    }
+    if (inserts.length) {
       const statements = inserts.map(({ row }) => ({
         sql: `INSERT OR IGNORE INTO ${quote(targetTable)} (${projection.columns.map(quote).join(",")}) VALUES (${projection.columns.map(() => "?").join(",")})`,
         args: projection.columns.map(column => row[column] ?? null),
@@ -302,7 +347,7 @@ export async function importD1ExportPage(source, targets, options = {}) {
         if (!compareRows([row], found, projection.columns)) fail(`D1_EXPORT_CONCURRENT_CONFLICT_${targetTable.toUpperCase()}`);
       }
       imported += inserts.length;
-      receipt.push(...intents);
+      receipt.push(...manifest.filter(row => row.inserted));
     }
     if (offset >= ordered.length) { index++; lastKey = null; }
     else break;
@@ -331,7 +376,7 @@ export async function rollbackD1ExportImport(source, targets, receiptRows) {
   for (const receipt of pending) {
     const table = receipt.table, target = targets[receipt.owner];
     const projection = projectionRows(source, target, table, receipt.owner);
-    const pk = await assertTargetColumns(target, table, projection.columns);
+    const pk = await assertTargetColumns(target, table, projection.columns, primaryKey(source, table === "fdci_import_checkpoint_public" ? "fdci_import_checkpoint" : table));
     if (receipt.key.length !== pk.length) fail("D1_EXPORT_RECEIPT_INVALID");
     const where = pk.map(key => `${quote(key)}=?`).join(" AND ");
     const found = await queryRows(target, `SELECT ${projection.columns.map(quote).join(",")} FROM ${quote(table)} WHERE ${where}`, receipt.key);
@@ -354,7 +399,7 @@ export async function rollbackD1ExportImport(source, targets, receiptRows) {
 }
 
 export async function reconcileD1Export(source, targets) {
-  const { plan, derivedTablesOmitted } = await prepareD1ExportMigration(source, targets);
+  const { plan, derivedTablesOmitted, migrationMetadataOmitted } = await prepareD1ExportMigration(source, targets);
   const results = [];
   for (const item of plan) {
     const projection = projectionRows(source, targets[item.owner], item.table, item.owner);
@@ -362,6 +407,92 @@ export async function reconcileD1Export(source, targets) {
     if (!compareRows(projection.rows, targetRows, projection.columns)) fail(`D1_EXPORT_RECONCILIATION_MISMATCH_${item.table.toUpperCase()}`);
     results.push({ owner: item.owner, table: item.table, rows: projection.rows.length, sha256: hashRows(projection.rows) });
   }
-  return { ok: true, tables: results.length, rows: results.reduce((sum, item) => sum + item.rows, 0), results, derivedTablesOmitted };
+  return { ok: true, tables: results.length, rows: results.reduce((sum, item) => sum + item.rows, 0), results, derivedTablesOmitted, migrationMetadataOmitted };
+}
+
+// Before moving readers back to D1 after cutover, merge Turso-owned changes
+// into D1. It accepts only D1 rows that still match the original snapshot (or
+// the already-applied target value), so concurrent D1 writes stop the rollback.
+export async function reconcileTursoWritesToD1(source, targets, d1, { authorizeBudget, maxStatements = 100, maxRowsScanned, baselineReceipts = [] } = {}) {
+  if (typeof authorizeBudget !== "function") fail("D1_ROLLBACK_BUDGET_GUARD_REQUIRED");
+  if (!Number.isSafeInteger(maxStatements) || maxStatements < 1 || maxStatements > 1000) fail("D1_ROLLBACK_LIMIT_INVALID");
+  const { plan } = await prepareD1ExportMigration(source, targets);
+  const manifest = new Map(baselineReceipts.map(row => [`${row.owner}:${row.table}:${JSON.stringify(row.key)}`, row.sha256]));
+  const canonical = new Map();
+  for (const item of plan) {
+    const owner = PRIVATE_TABLES.includes(item.table) ? "private" : item.owner;
+    const table = item.table === "fdci_import_checkpoint_public" ? "fdci_import_checkpoint" : item.table;
+    const prior = canonical.get(table);
+    if (!prior || owner === "private") canonical.set(table, { owner, item });
+  }
+  const changes = [];
+  const baselineRows = [...canonical.values()].reduce((sum, { owner, item }) =>
+    sum + projectionRows(source, targets[owner], item.table, owner).rows.length, 0);
+  if (!Number.isSafeInteger(maxRowsScanned) || maxRowsScanned < baselineRows) fail("D1_ROLLBACK_READ_CAP_REQUIRED");
+  await authorizeBudget({ phase: "turso-to-d1-scan", rowsReadMax: maxRowsScanned });
+  let rowsScanned = 0;
+  for (const [table, { owner, item }] of canonical) {
+    const projection = projectionRows(source, targets[owner], item.table, owner);
+    const columns = projection.columns;
+    const pk = primaryKey(source, table);
+    const baselineFull = source.prepare(`SELECT * FROM ${quote(table)}`).all();
+    const baselineByKey = new Map(baselineFull.map(row => [JSON.stringify(pk.map(key => row[key])), row]));
+    const baselineProjected = projection.rows;
+    const targetRows = await queryRows(targets[owner], `SELECT ${columns.map(quote).join(",")} FROM ${quote(item.table)}`);
+    rowsScanned += Math.max(baselineProjected.length, targetRows.length);
+    const projectedByKey = new Map(baselineProjected.map(row => [JSON.stringify(pk.map(key => row[key])), row]));
+    const currentByKey = new Map(targetRows.map(row => [JSON.stringify(pk.map(key => row[key])), row]));
+    const allKeys = new Set([...projectedByKey.keys(), ...currentByKey.keys()]);
+    const fullColumns = sourceColumns(source, table);
+    for (const key of allKeys) {
+      const before = projectedByKey.get(key), after = currentByKey.get(key), base = baselineByKey.get(key);
+      if (before && after && compareRows([before], [after], columns) || !before && !after) continue;
+      const receiptKey = `${owner}:${item.table}:${key}`;
+      const baselineSha256 = manifest.get(receiptKey);
+      if (before && (!baselineSha256 || baselineSha256 !== hashRows([Object.fromEntries(columns.map(column => [column, before[column] ?? null]))])))
+        fail(`D1_ROLLBACK_BASELINE_UNVERIFIED_${table.toUpperCase()}`);
+      if (!after) { changes.push({ table, pk, key: JSON.parse(key), before: base, baselineSha256, after: null, columns: fullColumns, projectionColumns: columns, kind: "delete" }); continue; }
+      if (!base && columns.length !== fullColumns.length) fail(`D1_ROLLBACK_NEW_ROW_INCOMPLETE_${table.toUpperCase()}`);
+      const desired = base ? { ...base, ...after } : after;
+      changes.push({ table, pk, key: JSON.parse(key), before: base, baselineSha256, after: desired, columns: fullColumns, projectionColumns: columns, kind: "upsert" });
+    }
+  }
+  if (rowsScanned > maxRowsScanned) fail("D1_ROLLBACK_READ_CAP_EXCEEDED");
+  await authorizeBudget({ phase: "turso-to-d1-reconciliation", rowsScanned, d1ReadsMax: changes.length, d1WritesMax: changes.length });
+
+  // Apply inserts/updates in dependency order and deletes in reverse order.
+  const tableOrder = new Map([...canonical.keys()].map((table, index) => [table, index]));
+  changes.sort((a, b) => a.kind === b.kind
+    ? (a.kind === "delete" ? tableOrder.get(b.table) - tableOrder.get(a.table) : tableOrder.get(a.table) - tableOrder.get(b.table))
+    : a.kind === "delete" ? 1 : -1);
+  let applied = 0, alreadyCurrent = 0;
+  for (let offset = 0; offset < changes.length; offset += maxStatements) {
+    const page = changes.slice(offset, offset + maxStatements);
+    const statements = [];
+    for (const change of page) {
+      const where = change.pk.map(key => `${quote(key)}=?`).join(" AND ");
+      const live = await queryRows(d1, `SELECT * FROM ${quote(change.table)} WHERE ${where}`, change.key);
+      if (change.kind === "delete") {
+        if (!live.length) { alreadyCurrent++; continue; }
+        if (!compareRows([change.before], live, change.columns)) fail(`D1_ROLLBACK_CONCURRENT_WRITE_${change.table.toUpperCase()}`);
+        if (hashRows([Object.fromEntries(change.projectionColumns.map(column => [column, live[0][column] ?? null]))]) !== change.baselineSha256)
+          fail(`D1_ROLLBACK_CONCURRENT_WRITE_${change.table.toUpperCase()}`);
+        statements.push({ sql: `DELETE FROM ${quote(change.table)} WHERE ${where}`, args: change.key });
+      } else {
+        if (live.length && compareRows([change.after], live, change.columns)) { alreadyCurrent++; continue; }
+        if (change.before ? !compareRows([change.before], live, change.columns) : live.length !== 0)
+          fail(`D1_ROLLBACK_CONCURRENT_WRITE_${change.table.toUpperCase()}`);
+        if (change.before && hashRows([Object.fromEntries(change.projectionColumns.map(column => [column, live[0][column] ?? null]))]) !== change.baselineSha256)
+          fail(`D1_ROLLBACK_CONCURRENT_WRITE_${change.table.toUpperCase()}`);
+        const updates = change.columns.filter(column => !change.pk.includes(column));
+        const sql = `INSERT INTO ${quote(change.table)} (${change.columns.map(quote).join(",")}) VALUES (${change.columns.map(() => "?").join(",")})` +
+          (updates.length ? ` ON CONFLICT(${change.pk.map(quote).join(",")}) DO UPDATE SET ${updates.map(column => `${quote(column)}=excluded.${quote(column)}`).join(",")}` : " ON CONFLICT DO NOTHING");
+        statements.push({ sql, args: change.columns.map(column => change.after[column] ?? null) });
+      }
+    }
+    if (statements.length) await d1.batch(statements);
+    applied += statements.length;
+  }
+  return { ok: true, rowsScanned, changes: changes.length, applied, alreadyCurrent, d1Metrics: d1.metrics?.() || null };
 }
 
