@@ -16,6 +16,7 @@ pnpm test:d1-independent-gateways-workerd
 pnpm test:news-ai-workerd
 pnpm test:d1-independent-workerd
 pnpm test:turso-canary
+pnpm test:fdci-automation-bridge-workerd
 pnpm test:d1-independence
 node scripts/d1-independence-audit.mjs --assert-independent
 pnpm test
@@ -24,7 +25,7 @@ pnpm lint
 pnpm build
 ```
 
-El smoke integral corre sin binding D1 y valida lecturas/escrituras sintéticas, autenticación y sesión, perfil, agenda, guardados, seguimiento, Comunidad, administración, IA sin proveedor, push, retención, catálogos públicos y respuesta cerrada cuando un almacén falla. Los smokes específicos cubren además los gateways, leases, checkpoints, cuotas, ciclo editorial de Noticias y proyecciones incrementales.
+El smoke integral corre sin binding D1 y valida lecturas/escrituras sintéticas, autenticación y sesión, perfil, agenda, guardados, seguimiento, Comunidad, administración, IA sin proveedor, push, retención, catálogos públicos y respuesta cerrada cuando un almacén falla. Los smokes específicos cubren además los gateways, leases, checkpoints, cuotas, ciclo editorial de Noticias y proyecciones incrementales. La prueba `test:fdci-automation-bridge-workerd` cubre por separado el puente legado con D1 sintética; se conserva como prueba de transición y no cuenta como evidencia de independencia.
 
 La ruta Workerd real `/api/ai/chat` se probó con éxito HTTP 200 y error de proveedor 503; el smoke intercepta solo la URL del proveedor y deja pasar las solicitudes a los almacenes sintéticos. También verifica 401 anónimo, 503 sin configuración y contabilización de las dos llamadas en el límite privado de IA. No se realizan llamadas a proveedores externos.
 

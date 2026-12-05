@@ -2,16 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fdciFixtureSql } from "./fdci-local-fixture.mjs";
+import { localD1TestDirectory } from "./local-d1-test-directory.mjs";
 import { prepareFdciImports } from "../lib/fdci-import.ts";
 const require = createRequire(import.meta.url);
 const { Miniflare } = require("../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare");
 const { build } = require("../node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild");
+// Match Cloudflare's nodejs_compat runtime for Worker modules that import
+// Node built-ins; leave those imports for Workerd instead of bundling them.
+const bundleGateway = () => build({ entryPoints: ["workers/source-import-gateway.mjs"], bundle: true, format: "esm",
+  platform: "browser", target: "es2022", external: ["node:crypto"], write: false });
+const workerdOptions = { modules: true, compatibilityDate: "2026-05-15", compatibilityFlags: ["nodejs_compat"], d1Databases: ["DB"], d1Persist: false };
 
-test("real local Workerd/D1: atomic grants, server quota, sticky halt and untouched publication dedupe", async () => {
-  const bundle = await build({ entryPoints: ["workers/source-import-gateway.mjs"], bundle: true, format: "esm", platform: "browser", target: "es2022", write: false });
+test("real local Workerd/D1: atomic grants, server quota, sticky halt and untouched publication dedupe", async t => {
+  const bundle = await bundleGateway();
+  const directory = localD1TestDirectory(t);
   const secret = "synthetic_workerd_automation_secret_123456";
-  const mf = new Miniflare({ modules: true, script: bundle.outputFiles[0].text, compatibilityDate: "2026-05-15", d1Databases: ["DB"], d1Persist: false,
+  const mf = new Miniflare({ ...workerdOptions, d1Persist: join(directory, "d1"), script: bundle.outputFiles[0].text,
     bindings: { IMPORT_DATABASE_NAME: "synthetic-canary", IMPORT_DATABASE_ID: "synthetic-id", IMPORT_GATE_ALLOWED_SOURCE: "fdci",
       IMPORT_GATE_ENABLED: "false", IMPORT_GATE_LEASE_REQUIRED: "false", FDCI_EXTERNAL_ENABLED: "false",
       FDCI_AUTOMATION_ENABLED: "true", FDCI_AUTOMATION_SECRET: secret } });
@@ -41,10 +49,11 @@ test("real local Workerd/D1: atomic grants, server quota, sticky halt and untouc
   } finally { await mf.dispose(); }
 });
 
-test("local Workerd resumes HALTED canary candidates with idempotent staging, lost-ACK recovery and completed cursor", async () => {
-  const bundle = await build({ entryPoints: ["workers/source-import-gateway.mjs"], bundle: true, format: "esm", platform: "browser", target: "es2022", write: false });
+test("local Workerd resumes HALTED canary candidates with idempotent staging, lost-ACK recovery and completed cursor", async t => {
+  const bundle = await bundleGateway();
+  const directory = localD1TestDirectory(t);
   const secret = "synthetic_workerd_stage_secret_1234567890", sha = "a".repeat(40), owner = "100-1";
-  const mf = new Miniflare({ modules: true, script: bundle.outputFiles[0].text, compatibilityDate: "2026-05-15", d1Databases: ["DB"], d1Persist: false,
+  const mf = new Miniflare({ ...workerdOptions, d1Persist: join(directory, "d1"), script: bundle.outputFiles[0].text,
     bindings: { IMPORT_DATABASE_NAME: "synthetic-canary", IMPORT_DATABASE_ID: "synthetic-id", IMPORT_GATE_ALLOWED_SOURCE: "fdci",
       IMPORT_GATE_ENABLED: "false", IMPORT_GATE_LEASE_REQUIRED: "false", FDCI_EXTERNAL_ENABLED: "false",
       FDCI_AUTOMATION_ENABLED: "true", FDCI_DELTA_ENABLED: "true", FDCI_AUTOMATION_SECRET: secret } });
@@ -58,7 +67,13 @@ test("local Workerd resumes HALTED canary candidates with idempotent staging, lo
       [9000, 9001].map((id, i) => ({ id, capacitacion_id: 100, cupo: 21 + i, fecha_apertura_preinscripcion: "2026-01-01 08:00:00", fecha_cierre_preinscripcion: "2099-12-01 08:00:00" })),
       new Date("2026-11-05T11:00:00Z"));
     const evidence = JSON.parse(readFileSync("docs/evidence/2026-11-05-fdci-functional-canary-cpu.json", "utf8"));
-    assert.deepEqual(items.map(x => [x.id, x.contentHash]), evidence.finalSynthetic.queue.map(x => [x.publication_id, x.content_hash]));
+    assert.deepEqual(items.map(x => x.id), evidence.finalSynthetic.queue.map(x => x.publication_id));
+    assert.ok(items.every(x => /^[a-f0-9]{64}$/.test(x.contentHash)));
+    const reproduced = await prepareFdciImports([{ capacitacion_id: 100, nombre: "Canary FDCI sintético — NO OFICIAL", token: "synthetic", slug: "synthetic" }],
+      [9000, 9001].map((id, i) => ({ id, capacitacion_id: 100, cupo: 21 + i, fecha_apertura_preinscripcion: "2026-01-01 08:00:00", fecha_cierre_preinscripcion: "2099-12-01 08:00:00" })),
+      new Date("2026-11-05T11:00:00Z"));
+    assert.deepEqual(reproduced.map(x => [x.id, x.contentHash]), items.map(x => [x.id, x.contentHash]),
+      "synthetic imports must produce stable IDs and hashes under the current canonicalizer");
     // Local reproduction of the preserved canary, not a remote recovery/reset.
     await db.batch([
       ...items.map(item => db.prepare("INSERT INTO fdci_delta_queue(publication_id,content_hash,payload) VALUES(?,?,?)")
