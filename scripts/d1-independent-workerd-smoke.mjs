@@ -12,6 +12,13 @@ process.env.MINIFLARE_REGISTRY_PATH = ".wrangler/registry";
 const { unstable_dev } = await import("wrangler");
 
 const root = new URL("../", import.meta.url);
+const workerConfig = JSON.parse(await readFile(new URL("../wrangler.turso-independent.candidate.jsonc", import.meta.url), "utf8"));
+assert.equal(workerConfig.d1_databases, undefined, "independent Worker config must not bind D1");
+assert.equal(workerConfig.vars.TURSO_PRODUCTION_ENABLED, "false", "production activation must remain closed");
+assert.equal(workerConfig.vars.TURSO_PUBLIC_OWNER_ENABLED, "false", "public ownership must remain closed");
+assert.equal(workerConfig.vars.TURSO_OUTBOX_SYNC_ENABLED, "false", "outbox sync must remain closed");
+assert.equal(workerConfig.vars.DOCENTETUC_MAINTENANCE_MODE, "false", "candidate is not in maintenance mode");
+assert.deepEqual(workerConfig.triggers?.crons, [], "candidate config must not activate cron");
 const databases = { private: new DatabaseSync(":memory:"), public: new DatabaseSync(":memory:") };
 const storedSql = { private: new Map(), public: new Map() };
 let queryRequests = 0;
@@ -188,6 +195,9 @@ await authStore.client.execute({ sql: "INSERT INTO community_moderators(user_id,
 await authStore.client.execute({ sql: "INSERT INTO community_rules_acceptances(user_id,rules_version,accepted_at) VALUES(?, '1', ?)", args: [accountA.userId, now] });
 const vars = {
   AUTH_DATABASE_BACKEND: "turso", PUBLIC_APP_BACKEND: "turso", PUBLIC_NEWS_BACKEND: "turso",
+  // The deployed candidate config remains closed. This synthetic-only override exercises
+  // the authenticated runtime paths; the gate's closed behavior is covered by unit tests.
+  TURSO_PRODUCTION_ENABLED: "true",
   BETTER_AUTH_SECRET: "synthetic-local-only-secret-at-least-32-characters", BETTER_AUTH_URL: "https://docentetuc.local",
   GOOGLE_CLIENT_ID: "synthetic.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "synthetic-only",
   TURSO_DATABASE_URL: publicUrl, TURSO_READ_AUTH_TOKEN: "synthetic-public", TURSO_PRIVATE_DATABASE_URL: privateUrl,
@@ -199,14 +209,21 @@ const vars = {
 };
 
 let worker;
+const fetchWithTimeout = async (worker, input, init) => {
+  let timer;
+  try {
+    return await Promise.race([worker.fetch(input, init),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`WORKER_FETCH_TIMEOUT: ${input}`)), 30_000); })]);
+  } finally { clearTimeout(timer); }
+};
 try {
   worker = await unstable_dev("dist/server/worker-entry.mjs", {
     config: "wrangler.d1-independent.local.jsonc", local: true, bundle: true,
     ip: "127.0.0.1", port: 0, inspectorPort: 0, vars, logLevel: "none",
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
   });
-  const get = (path) => worker.fetch(`https://docentetuc.local${path}`);
-  const withSession = (cookie, path, options = {}) => worker.fetch(`https://docentetuc.local${path}`, {
+  const get = (path) => fetchWithTimeout(worker, `https://docentetuc.local${path}`);
+  const withSession = (cookie, path, options = {}) => fetchWithTimeout(worker, `https://docentetuc.local${path}`, {
     ...options, headers: { ...(options.headers || {}), cookie },
   });
   const home = await get("/");
@@ -288,18 +305,18 @@ try {
   assert.equal(aiWithoutProvider.status, 503);
   const privateSqlBeforeBlockedCheck = privateSqlRequests;
   metricsAvailable = false;
-  const blockedRetention = await worker.fetch("https://docentetuc.local/api/community/retention", {
+  const blockedRetention = await fetchWithTimeout(worker, "https://docentetuc.local/api/community/retention", {
     method: "POST", headers: { "x-docentetuc-cron": vars.CRON_SECRET },
   });
   assert.equal(blockedRetention.status, 503);
   assert.equal(privateSqlRequests, privateSqlBeforeBlockedCheck);
   const privateSqlBeforeAllowedTasks = privateSqlRequests;
   metricsAvailable = true;
-  const retention = await worker.fetch("https://docentetuc.local/api/community/retention", {
+  const retention = await fetchWithTimeout(worker, "https://docentetuc.local/api/community/retention", {
     method: "POST", headers: { "x-docentetuc-cron": vars.CRON_SECRET },
   });
   assert.equal(retention.status, 200);
-  const push = await worker.fetch("https://docentetuc.local/api/push/dispatch", {
+  const push = await fetchWithTimeout(worker, "https://docentetuc.local/api/push/dispatch", {
     method: "POST", headers: { "x-docentetuc-cron": vars.CRON_SECRET },
   });
   assert.equal(push.status, 200);

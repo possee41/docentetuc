@@ -28,4 +28,6 @@ test("reuses read-environment secrets and applies only a same-run paired preflig
   assert.match(workflow,/options: \[designaciones, capacitaciones, padrones, comunicados\]/);
   assert.match(workflow,/inputs\.execute == true/);
   assert.match(transfer,/name: Transfer bounded catalog batch/);
+  assert.match(transfer,/TURSO_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_READ_AUTH_TOKEN \}\}/);
+  assert.match(transfer,/node scripts\/probe-turso-read-only\.mjs[\s\S]*?name: Transfer bounded catalog batch/);
 });

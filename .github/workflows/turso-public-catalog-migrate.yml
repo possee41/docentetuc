@@ -169,6 +169,11 @@ jobs:
         env:
           APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
         run: test "$APPROVED" = true
+      - name: Verify the configured Turso read credential with one constant row
+        env:
+          TURSO_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
+          TURSO_READ_AUTH_TOKEN: ${{ secrets.TURSO_READ_AUTH_TOKEN }}
+        run: node scripts/probe-turso-read-only.mjs
       - name: Transfer bounded catalog batch
         env:
           GH_TOKEN: ${{ github.token }}

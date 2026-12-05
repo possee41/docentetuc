@@ -12,6 +12,10 @@
   "assets": { "directory": "dist/client" },
   "vars": {
     "AUTH_DATABASE_BACKEND": "turso",
+    "TURSO_PRODUCTION_ENABLED": "false",
+    "TURSO_PUBLIC_OWNER_ENABLED": "false",
+    "TURSO_OUTBOX_SYNC_ENABLED": "false",
+    "DOCENTETUC_MAINTENANCE_MODE": "false",
     "PUBLIC_APP_BACKEND": "turso",
     "PUBLIC_NEWS_BACKEND": "turso",
     "PUBLIC_APP_CACHE_ENABLED": "false",
@@ -19,6 +23,7 @@
     "PUSH_DISPATCH_MODE": "disabled",
     "AI_WEB_SEARCH_ENABLED": "0"
   },
+  "triggers": { "crons": [] },
   "secrets": {
     "required": [
       "BETTER_AUTH_SECRET",

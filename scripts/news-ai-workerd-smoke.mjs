@@ -10,6 +10,13 @@ import { syncPublicCatalogOutbox } from "../workers/turso-public-catalog-outbox.
 process.env.WRANGLER_WRITE_LOGS = "false";
 process.env.WRANGLER_LOG_PATH = ".wrangler/logs";
 const { unstable_dev } = await import("wrangler");
+const fetchWithTimeout = async (worker, input, init) => {
+  let timer;
+  try {
+    return await Promise.race([worker.fetch(input, init),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`WORKER_FETCH_TIMEOUT: ${input}`)), 30_000); })]);
+  } finally { clearTimeout(timer); }
+};
 const root = new URL("../", import.meta.url), privateDb = new DatabaseSync(":memory:"), publicDb = new DatabaseSync(":memory:");
 const sqlMaps = { private: new Map(), public: new Map() };
 let lastSqlError = "";
@@ -81,6 +88,8 @@ const admin = await session("news-admin@example.invalid"), member = await sessio
 assert.ok(admin.user && member.user);
 await authStore.client.execute({ sql: "INSERT INTO community_moderators(user_id,role) VALUES(?, 'admin')", args: [admin.user.user.id] });
 const vars = { AUTH_DATABASE_BACKEND: "turso", PUBLIC_APP_BACKEND: "turso", PUBLIC_NEWS_BACKEND: "turso",
+  // Isolated synthetic runtime only; production and candidate config keep activation false.
+  TURSO_PRODUCTION_ENABLED: "true",
   BETTER_AUTH_SECRET: "synthetic-local-only-secret-at-least-32-characters", BETTER_AUTH_URL: "https://docentetuc.local",
   GOOGLE_CLIENT_ID: "synthetic.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET: "synthetic-only",
   TURSO_DATABASE_URL: publicUrl, TURSO_READ_AUTH_TOKEN: "synthetic-public", TURSO_PRIVATE_DATABASE_URL: privateUrl,
@@ -92,7 +101,7 @@ try {
   worker = await unstable_dev("dist/server/worker-entry.mjs", { config: "wrangler.d1-independent.local.jsonc", local: true, bundle: true,
     ip: "127.0.0.1", port: 0, inspectorPort: 0, vars, logLevel: "none",
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true } });
-  const req = (path, cookie = "", body, method = body ? "POST" : "GET") => worker.fetch(`https://docentetuc.local${path}`, { method,
+  const req = (path, cookie = "", body, method = body ? "POST" : "GET") => fetchWithTimeout(worker, `https://docentetuc.local${path}`, { method,
     headers: { ...(cookie ? { cookie } : {}), ...(body ? { origin: "https://docentetuc.local", "content-type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}) });
   assert.equal((await req("/api/admin/news", "", { action: "create_draft" })).status, 401, "unauthenticated mutation denied");
@@ -156,7 +165,7 @@ try {
     ip: "127.0.0.1", port: 0, inspectorPort: 0,
     vars: { ...vars, AI_PROVIDER: "openai", AI_API_KEY: "synthetic-provider-key", AI_MODEL: "synthetic-model" }, logLevel: "none",
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true } });
-  const aiRequest = mode => aiWorker.fetch("https://docentetuc.local/api/ai/chat", { method: "POST",
+  const aiRequest = mode => fetchWithTimeout(aiWorker, "https://docentetuc.local/api/ai/chat", { method: "POST",
     headers: { cookie: member.cookie, "content-type": "application/json", "x-synthetic-provider-mode": mode }, body: JSON.stringify({ message: "hola" }) });
   const aiSuccess = await aiRequest("success"); assert.equal(aiSuccess.status, 200, await aiSuccess.clone().text());
   assert.equal((await aiSuccess.json()).answer, "Respuesta del proveedor simulado en Workerd");
