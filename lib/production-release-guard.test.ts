@@ -24,10 +24,10 @@ test("el manifiesto concilia las migraciones históricas y fija solo adiciones s
       { cwd: fileURLToPath(root), encoding: "utf8" }).trim();
     assert.equal(candidateBlob, entry.blob, `historical migration changed: ${entry.path}`);
   }
-  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
-  const readMigration = (ref, name) => execFileSync("git", ["show", `${ref}:migrations/${name}`],
+  const digest = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+  const readMigration = (ref: string, name: string) => execFileSync("git", ["show", `${ref}:migrations/${name}`],
     { cwd: fileURLToPath(root) });
-  const inventoryDigest = (names, ref = "HEAD") => digest(names.map(name => `${name}:${digest(readMigration(ref, name))}`).join("\n"));
+  const inventoryDigest = (names: string[], ref = "HEAD") => digest(names.map(name => `${name}:${digest(readMigration(ref, name))}`).join("\n"));
   const baselineNamesFromTree = tree.map(item => item.path.slice("migrations/".length));
   assert.equal(inventoryDigest(baselineNamesFromTree, baseline.ref), baseline.digest);
   const baselineNames = new Set(tree.map(item => item.path));
