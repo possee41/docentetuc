@@ -37,8 +37,9 @@ test("diagnose is Apply-protected and cannot enter a write job",()=>{
   assert.match(workflow,/options: \[diagnose, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
   assert.match(workflow,/MODE" == "diagnose"[\s\S]*?EXECUTE" == "false"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
-  assert.match(diagnose,/if: !cancelled\(\) && needs\.identity\.result == 'success'/);
-  assert.equal((diagnose.match(/if: !cancelled\(\)/g) || []).length,3);
+  assert.match(diagnose,/if: \$\{\{ !cancelled\(\) && needs\.identity\.result == 'success'/);
+  assert.equal((diagnose.match(/if: \$\{\{ !cancelled\(\)/g) || []).length,3);
+  assert.doesNotMatch(diagnose,/if: !cancelled\(\)/);
   assert.doesNotMatch(diagnose,/if: always\(\)/);
   assert.match(diagnose,/inputs\.execute == false/);
   assert.match(diagnose,/environment: turso-news-canary-apply/);
