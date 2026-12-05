@@ -76,7 +76,7 @@ test("candidate runtime has no D1, route, Cron or implicit worker.dev exposure",
   assert.equal(candidateConfig.name, "docentetuc-turso-independent-candidate");
   assert.equal(candidateConfig.workers_dev, false);
   assert.equal(candidateConfig.d1_databases, undefined);
-  assert.equal(candidateConfig.triggers, undefined);
+  assert.deepEqual(candidateConfig.triggers?.crons, []);
   assert.equal(candidateConfig.routes, undefined);
   assert.equal(candidateConfig.vars.AUTH_DATABASE_BACKEND, "turso");
   assert.equal(candidateConfig.vars.PUBLIC_APP_BACKEND, "turso");
