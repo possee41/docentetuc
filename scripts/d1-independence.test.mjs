@@ -8,6 +8,7 @@ import { runScheduledTask } from "./scheduled-task.mjs";
 
 const report = auditD1Independence();
 const baseline = JSON.parse(readFileSync(new URL("../config/d1-independence-baseline.json", import.meta.url), "utf8"));
+const candidateConfig = JSON.parse(readFileSync(new URL("../wrangler.turso-independent.candidate.jsonc", import.meta.url), "utf8"));
 
 function fingerprint(value) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -69,6 +70,19 @@ test("strict mode accepts only the classified Turso runtime and keeps D1 transit
   assert.deepEqual(report.transitionAndHistoricalD1Bindings.find(item => item.config === "wrangler.cloudflare.jsonc")?.databaseBindings,
     [{ binding: "DB", database_name: baseline.productionDatabaseName }]);
   assert.deepEqual(report.independentBlockers, []);
+});
+
+test("candidate runtime has no D1, route, Cron or implicit worker.dev exposure", () => {
+  assert.equal(candidateConfig.name, "docentetuc-turso-independent-candidate");
+  assert.equal(candidateConfig.workers_dev, false);
+  assert.equal(candidateConfig.d1_databases, undefined);
+  assert.equal(candidateConfig.triggers, undefined);
+  assert.equal(candidateConfig.routes, undefined);
+  assert.equal(candidateConfig.vars.AUTH_DATABASE_BACKEND, "turso");
+  assert.equal(candidateConfig.vars.PUBLIC_APP_BACKEND, "turso");
+  assert.equal(candidateConfig.vars.PUBLIC_NEWS_BACKEND, "turso");
+  assert.equal(candidateConfig.vars.LEGACY_SYNC_PAUSED, "true");
+  assert.ok(candidateConfig.secrets.required.includes("TURSO_PRIVATE_AUTH_TOKEN"));
 });
 
 test("un selector no oculta un acceso directo y las rutas sin clase bloquean", () => {

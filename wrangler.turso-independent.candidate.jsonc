@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "docentetuc-turso-independent-candidate",
+  "main": "dist/server/worker-entry.mjs",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "keep_vars": true,
+  "workers_dev": false,
+  "preview_urls": false,
+  "no_bundle": true,
+  "rules": [{ "type": "ESModule", "globs": ["**/*.js", "**/*.mjs"] }],
+  "assets": { "directory": "dist/client" },
+  "vars": {
+    "AUTH_DATABASE_BACKEND": "turso",
+    "PUBLIC_APP_BACKEND": "turso",
+    "PUBLIC_NEWS_BACKEND": "turso",
+    "PUBLIC_APP_CACHE_ENABLED": "false",
+    "LEGACY_SYNC_PAUSED": "true",
+    "PUSH_DISPATCH_MODE": "disabled",
+    "AI_WEB_SEARCH_ENABLED": "0"
+  },
+  "secrets": {
+    "required": [
+      "BETTER_AUTH_SECRET",
+      "GOOGLE_CLIENT_SECRET",
+      "TURSO_DATABASE_URL",
+      "TURSO_READ_AUTH_TOKEN",
+      "TURSO_PRIVATE_DATABASE_URL",
+      "TURSO_PRIVATE_AUTH_TOKEN",
+      "TURSO_PLATFORM_READ_TOKEN"
+    ]
+  }
+}
