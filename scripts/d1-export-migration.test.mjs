@@ -35,6 +35,14 @@ async function completeVersionedSchemaDump(targets) {
   return sql.join("\n");
 }
 
+async function addPrivateSourceTables(source, privateDb, names) {
+  for (const name of names) {
+    const result = await privateDb.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", [name]);
+    assert.equal(result.rows.length, 1, `synthetic D1 source schema is missing ${name}`);
+    source.exec(`${result.rows[0].sql};`);
+  }
+}
+
 const dump = `
 PRAGMA foreign_keys=ON;
 CREATE TABLE "user" (id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,emailVerified INTEGER NOT NULL DEFAULT 0,image TEXT,createdAt DATE NOT NULL,updatedAt DATE NOT NULL);
@@ -192,6 +200,8 @@ test("durable migration resumes after interruption, enforces budgets, reconciles
   const publicDb = await target(publicMigrations, "migrations");
   await privateDb.execute("DELETE FROM fdci_import_checkpoint");
   const ledger = privateDb, targets = { private: privateDb, public: publicDb }, source = openD1SqlExport(dump);
+  await addPrivateSourceTables(source, privateDb, ["profiles", "saved_publications", "manual_events", "manual_event_push_queue",
+    "community_posts", "community_comments", "community_saved_posts", "push_subscriptions", "push_preferences"]);
   const budgetCalls = [];
   const options = { source, targets, ledger, operationId: "full-migration-synthetic-v1", owner: "test-runner",
     authorized: true, rowLimit: 1, byteLimit: 1024 * 1024, maxCumulativeRows: 100, maxCumulativeBytes: 1024 * 1024,
@@ -219,19 +229,68 @@ test("durable migration resumes after interruption, enforces budgets, reconciles
   await assert.rejects(rollbackBeforeCutover({ source, targets, ledger, operationId: options.operationId, approved: true }), /D1_POST_CUTOVER_RECONCILIATION_REQUIRED/);
 
   await privateDb.execute("UPDATE \"user\" SET name='edited-in-turso' WHERE id='u1'");
-  await privateDb.execute("INSERT INTO \"user\"(id,name,email,emailVerified,createdAt,updatedAt) VALUES('u2','New user','new@example.invalid',0,'2026-01-01','2026-01-01')");
-  await privateDb.execute("INSERT INTO session(id,expiresAt,token,createdAt,updatedAt,userId) VALUES('s2','2030-01-01','new-session-token','2026-01-01','2026-01-01','u2')");
   source.prepare("UPDATE \"user\" SET name='concurrent-d1-write' WHERE id='u1'").run();
   await assert.rejects(rollbackAfterCutover({ source, targets, d1Writer: d1WriterFor(source), ledger, operationId: options.operationId,
     approved: true, maxRowsScanned: 100_000, authorizeBudget: async () => {} }), /D1_ROLLBACK_BASELINE_UNVERIFIED_USER/);
   assert.equal((await privateDb.execute("SELECT name FROM \"user\" WHERE id='u1'")).rows[0].name, "edited-in-turso", "failed rollback leaves Turso-owned writes intact");
   source.prepare("UPDATE \"user\" SET name='Synthetic' WHERE id='u1'").run();
-  const rollback = await rollbackAfterCutover({ source, targets, d1Writer: d1WriterFor(source), ledger, operationId: options.operationId,
-    approved: true, maxRowsScanned: 100_000, authorizeBudget: async () => {} });
+  await privateDb.execute("INSERT INTO \"user\"(id,name,email,emailVerified,createdAt,updatedAt) VALUES('u2','New user','new@example.invalid',0,'2026-01-01','2026-01-01')");
+  await privateDb.execute("INSERT INTO account(id,accountId,providerId,userId,createdAt,updatedAt) VALUES('a2','google-u2','google','u2','2026-01-02','2026-01-02')");
+  await privateDb.execute("INSERT INTO session(id,expiresAt,token,createdAt,updatedAt,userId) VALUES('s2','2030-01-01','new-session-token','2026-01-02','2026-01-02','u2')");
+  await privateDb.execute("INSERT INTO profiles(user_id,name,level,subjects,updated_at) VALUES('u2','New profile','Primary','Mathematics','2026-01-02')");
+  await privateDb.execute("INSERT INTO saved_publications(user_id,publication_id,in_agenda,followed,agenda_notes) VALUES('u2','public-ref-42',1,1,'private agenda note')");
+  await privateDb.execute("INSERT INTO manual_events(id,user_id,title,starts_at,notes) VALUES('event-u2','u2','Private meeting','2030-04-05T10:00:00Z','private event note')");
+  await privateDb.execute("INSERT INTO manual_event_push_queue(user_id,event_id,title,occurrence_at) VALUES('u2','event-u2','Private reminder','2030-04-05T09:45:00Z')");
+  await privateDb.execute("INSERT INTO community_posts(id,author_user_id,body) VALUES('post-u2','u2','Synthetic private community post')");
+  await privateDb.execute("INSERT INTO community_comments(id,post_id,author_user_id,body) VALUES('comment-u2','post-u2','u2','Synthetic private comment')");
+  await privateDb.execute("INSERT INTO community_saved_posts(user_id,post_id) VALUES('u2','post-u2')");
+  await privateDb.execute("INSERT INTO push_preferences(user_id,enabled,quiet_start,quiet_end) VALUES('u2',1,'22:00','07:00')");
+  await privateDb.execute("INSERT INTO push_subscriptions(endpoint,user_id,device_id,p256dh,auth) VALUES('https://push.example.invalid/u2','u2','device-u2','synthetic-p256dh','synthetic-auth')");
+
+  const rollbackOptions = { source, targets, ledger, operationId: options.operationId, approved: true,
+    maxRowsScanned: 100_000, authorizeBudget: async () => {}, maxStatements: 2 };
+  const normalWriter = d1WriterFor(source);
+  let committedBatches = 0;
+  const interruptedWriter = {
+    prepare: (...args) => normalWriter.prepare(...args),
+    metrics: () => normalWriter.metrics(),
+    async batch(statements) {
+      await normalWriter.batch(statements);
+      if (++committedBatches === 1) throw Error("SIMULATED_REVERSE_ACK_LOSS");
+    },
+  };
+  await assert.rejects(rollbackAfterCutover({ ...rollbackOptions, d1Writer: interruptedWriter, owner: "reverse-first-attempt",
+    leaseMs: 1_200, leaseHeartbeatMs: 20, beforeReconcile: async () => {
+      const beforeHeartbeat = (await privateDb.execute("SELECT lease_until FROM d1_migration_runs WHERE operation_id=?", [options.operationId])).rows[0].lease_until;
+      await new Promise(resolve => setTimeout(resolve, 75));
+      const afterHeartbeat = (await privateDb.execute("SELECT lease_until FROM d1_migration_runs WHERE operation_id=?", [options.operationId])).rows[0].lease_until;
+      assert.ok(Date.parse(afterHeartbeat) > Date.parse(beforeHeartbeat), "long rollback renews its lease before expiry");
+      await assert.rejects(rollbackAfterCutover({ ...rollbackOptions, d1Writer: normalWriter,
+        owner: "reverse-concurrent-attempt" }), /D1_MIGRATION_LEASE_BUSY/);
+    } }), /SIMULATED_REVERSE_ACK_LOSS/);
+  const interruptedState = await readD1MigrationState(ledger, options.operationId);
+  assert.equal(interruptedState.run.status, "cutover", "an interrupted reverse keeps the source authority marker for a safe retry");
+  assert.equal(interruptedState.run.lease_owner, null, "the short reverse lease is released after an acknowledged interruption");
+  assert.equal((await privateDb.execute("SELECT token FROM session WHERE id='s2'")).rows[0].token, "new-session-token");
+  assert.equal((await privateDb.execute("SELECT body FROM community_posts WHERE id='post-u2'")).rows[0].body, "Synthetic private community post");
+  await privateDb.execute("UPDATE d1_migration_runs SET lease_owner='crashed-runner',lease_until='2026-12-05T11:59:00.000Z' WHERE operation_id=?", [options.operationId]);
+
+  const rollback = await rollbackAfterCutover({ ...rollbackOptions, d1Writer: normalWriter, owner: "reverse-retry",
+    now: () => Date.parse("2026-12-05T12:00:00.000Z") });
   assert.equal(rollback.status, "ready-to-switch-reader-to-d1");
   assert.equal(source.prepare("SELECT name FROM \"user\" WHERE id='u1'").get().name, "edited-in-turso");
   assert.equal(source.prepare("SELECT email FROM \"user\" WHERE id='u2'").get().email, "new@example.invalid");
   assert.equal(source.prepare("SELECT userId FROM session WHERE id='s2'").get().userId, "u2");
+  assert.equal(source.prepare("SELECT accountId FROM account WHERE id='a2'").get().accountId, "google-u2");
+  assert.equal(source.prepare("SELECT subjects FROM profiles WHERE user_id='u2'").get().subjects, "Mathematics");
+  assert.equal(source.prepare("SELECT agenda_notes FROM saved_publications WHERE user_id='u2' AND publication_id='public-ref-42'").get().agenda_notes, "private agenda note");
+  assert.equal(source.prepare("SELECT event_id FROM manual_event_push_queue WHERE user_id='u2'").get().event_id, "event-u2");
+  assert.equal(source.prepare("SELECT post_id FROM community_comments WHERE id='comment-u2'").get().post_id, "post-u2");
+  assert.equal(source.prepare("SELECT post_id FROM community_saved_posts WHERE user_id='u2'").get().post_id, "post-u2");
+  assert.equal(source.prepare("SELECT enabled FROM push_preferences WHERE user_id='u2'").get().enabled, 1);
+  assert.equal(source.prepare("SELECT device_id FROM push_subscriptions WHERE user_id='u2'").get().device_id, "device-u2");
+  assert.equal(source.prepare("SELECT count(*) AS n FROM pragma_foreign_key_check").get().n, 0, "reverse writes preserve private relationships");
+  await assert.rejects(publicDb.execute("SELECT * FROM profiles"), /no such table/i, "private rows never enter the public store");
   assert.equal((await readD1MigrationState(ledger, options.operationId)).run.status, "rolled_back");
   source.close(); await privateDb.close(); await publicDb.close();
 });

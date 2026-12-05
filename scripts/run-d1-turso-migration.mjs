@@ -185,7 +185,8 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
         result = await rollbackAfterCutover({ source, targets, d1Writer, ledger: privateClient, operationId, approved: true,
           maxRowsScanned: maxRows, authorizeBudget: async budget => {
             if (!verifyProviderPreflightPair({ cloudflare, turso, ...identity, now: now() }).ok) fail("MIGRATION_PAIRED_PREFLIGHT_EXPIRED");
-            if (budget.rowsReadMax > maxRows || budget.d1ReadsMax > maxRows || budget.d1WritesMax > maxRows) fail("D1_ROLLBACK_CUMULATIVE_BUDGET_EXHAUSTED");
+            if (budget.rowsReadMax > maxRows || budget.rowsScanned > maxRows || budget.d1ReadsMax > maxRows || budget.d1WritesMax > maxRows)
+              fail("D1_ROLLBACK_CUMULATIVE_BUDGET_EXHAUSTED");
           }, beforeReconcile: () => assertWritersFrozen("before-reverse-reconciliation") });
       } finally { d1Writer.close?.(); }
       return { operationId, status: result.status, changes: result.changes, applied: result.applied,

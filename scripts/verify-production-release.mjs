@@ -59,9 +59,50 @@ if (config.migrations) failures.push("DURABLE_OBJECT_MIGRATION_PRESENT");
 if (JSON.stringify(config.triggers?.crons) !== JSON.stringify(manifest.expectedCrons)) failures.push("WEB_CRONS_CHANGED");
 
 const migrationFiles = readdirSync(resolve(root, "migrations")).filter((name) => name.endsWith(".sql")).sort();
-const migrationDigest = digest(migrationFiles.map((name) => `${name}:${digest(readFileSync(resolve(root, "migrations", name)))}`).join("\n"));
+const inventoryDigest = (names, readMigration = name => readFileSync(resolve(root, "migrations", name))) =>
+  digest(names.map(name => `${name}:${digest(readMigration(name))}`).join("\n"));
+const migrationDigest = inventoryDigest(migrationFiles);
 if (migrationFiles.length !== manifest.migrationCount || migrationDigest !== manifest.migrationDigest)
   failures.push("UNAUTHORIZED_MIGRATION_CHANGE");
+
+// Reconcile the release baseline separately from the candidate's additive
+// migrations. This lets the guard accept an explicitly reviewed extension
+// while continuing to detect edits/deletions of every migration in the base.
+const migrationBaseline = manifest.migrationBaseline;
+if (!migrationBaseline || migrationBaseline.ref !== integrationRef || !Number.isSafeInteger(migrationBaseline.count) ||
+    !/^[a-f0-9]{64}$/.test(migrationBaseline.digest || "") || !Array.isArray(manifest.migrationAdditions)) {
+  failures.push("MIGRATION_RECONCILIATION_MANIFEST_INVALID");
+} else {
+  try {
+    const baselinePaths = git("ls-tree", "-r", "--name-only", integrationRef, "--", "migrations")
+      .split("\n").filter(path => /^migrations\/.+\.sql$/.test(path)).sort();
+    const baselineNames = baselinePaths.map(path => path.slice("migrations/".length));
+    const readBaselineMigration = name => execFileSync("git", ["show", `${integrationRef}:migrations/${name}`],
+      { cwd: root, maxBuffer: 32 * 1024 * 1024 });
+    if (baselineNames.length !== migrationBaseline.count || baselineNames.some(name => !migrationFiles.includes(name)) ||
+        inventoryDigest(baselineNames, readBaselineMigration) !== migrationBaseline.digest) failures.push("MIGRATION_BASELINE_CHANGED");
+
+    for (const name of baselineNames) {
+      const baselineBlob = git("rev-parse", `${integrationRef}:migrations/${name}`);
+      const candidateBlob = git("hash-object", "--", `migrations/${name}`);
+      if (candidateBlob !== baselineBlob) failures.push(`MIGRATION_BASELINE_FILE_CHANGED:${name}`);
+    }
+
+    const baselineSet = new Set(baselineNames);
+    const additions = migrationFiles.filter(name => !baselineSet.has(name)).map(name => ({
+      path: `migrations/${name}`, sha256: digest(readFileSync(resolve(root, "migrations", name))),
+    }));
+    const expectedAdditions = manifest.migrationAdditions.slice().sort((a, b) => String(a.path).localeCompare(String(b.path)));
+    if (JSON.stringify(additions) !== JSON.stringify(expectedAdditions)) failures.push("MIGRATION_ADDITIONS_UNRECONCILED");
+
+    const prefixes = new Set();
+    for (const name of migrationFiles) {
+      const prefix = /^(\d+)_/.exec(name)?.[1];
+      if (prefix && prefixes.has(prefix)) failures.push("MIGRATION_SEQUENCE_COLLISION");
+      if (prefix) prefixes.add(prefix);
+    }
+  } catch { failures.push("MIGRATION_BASELINE_UNAVAILABLE"); }
+}
 
 const artifact = { files: 0, bytes: 0, paths: {} };
 for (const entry of manifest.requiredArtifact) {

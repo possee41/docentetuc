@@ -37,6 +37,29 @@
   "expectedCrons": ["*/5 * * * *"],
   "requiredArtifact": ["dist/server/worker-entry.mjs", "dist/server/index.js", "dist/client/_next/static"],
   "functionalTests": ["lib/news-admin.test.ts", "lib/news-discovery.test.ts", "lib/public-news.test.ts", "lib/board-page.test.ts", "lib/legacy-recovery-ui.test.ts"],
-  "migrationDigest": "b044d1c95333eae89aa9ab3f199ea735a5f025692529f1b3457589ce7d785e42",
-  "migrationCount": 38
+  "migrationDigest": "ef3a7c5740e33e1d4de1afa5eff84bb85ee357d86c88d8bed69abd6112a62c09",
+  "migrationCount": 38,
+  "migrationBaseline": {
+    "ref": "origin/release/production-consolidated-20261202",
+    "count": 34,
+    "digest": "b1e2be350076c8b41eaeb4d82942fdac4b8fa697bbe04e3f3fa61f32a3d52b7d"
+  },
+  "migrationAdditions": [
+    {
+      "path": "migrations/0036_news_sync_status.sql",
+      "sha256": "4e2847ebe716690397c61aa87324f3bd33eb6fedc6a0bae6fd24d66d7be15c3e"
+    },
+    {
+      "path": "migrations/0037_turso_public_catalog_outbox.sql",
+      "sha256": "c31ad9677216776611a9ea0df97cacc3a76cfc7af6e3967fa2bd9e495fc1e41c"
+    },
+    {
+      "path": "migrations/0038_turso_catalog_transfer_state.sql",
+      "sha256": "6c41d8fbe4ea3e5983ae6383bbc0275d11e1e1008bac7874da712109e09ddcd6"
+    },
+    {
+      "path": "migrations/0039_turso_news_outbox_only.sql",
+      "sha256": "91e7860b8a88339aa766d0775b4c8f674181b44668c2e5a26bc977b523561a2c"
+    }
+  ]
 }

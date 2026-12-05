@@ -188,8 +188,8 @@ export function isSafePublicSnapshot(serialized) {
   } catch { return false; }
 }
 
-function projectionRows(source, target, table, owner) {
-  if (owner === "private") return { rows: privateRows(source, table), columns: sourceColumns(source, table), table };
+function projectionRows(source, target, table, owner, privateSourceRows = null) {
+  if (owner === "private") return { rows: privateSourceRows || privateRows(source, table), columns: sourceColumns(source, table), table };
   const rows = publicRows(source, table);
   const sourceTable = table === "fdci_import_checkpoint_public" ? "fdci_import_checkpoint" : table;
   const sourceNames = tableNamesSqlite(source).has(sourceTable) ? new Set(sourceColumns(source, sourceTable)) : new Set();
@@ -413,7 +413,7 @@ export async function reconcileD1Export(source, targets) {
 // Before moving readers back to D1 after cutover, merge Turso-owned changes
 // into D1. It accepts only D1 rows that still match the original snapshot (or
 // the already-applied target value), so concurrent D1 writes stop the rollback.
-export async function reconcileTursoWritesToD1(source, targets, d1, { authorizeBudget, maxStatements = 100, maxRowsScanned, baselineReceipts = [] } = {}) {
+export async function reconcileTursoWritesToD1(source, targets, d1, { authorizeBudget, beforeWrite, maxStatements = 100, maxRowsScanned, baselineReceipts = [] } = {}) {
   if (typeof authorizeBudget !== "function") fail("D1_ROLLBACK_BUDGET_GUARD_REQUIRED");
   if (!Number.isSafeInteger(maxStatements) || maxStatements < 1 || maxStatements > 1000) fail("D1_ROLLBACK_LIMIT_INVALID");
   const { plan } = await prepareD1ExportMigration(source, targets);
@@ -426,20 +426,21 @@ export async function reconcileTursoWritesToD1(source, targets, d1, { authorizeB
     if (!prior || owner === "private") canonical.set(table, { owner, item });
   }
   const changes = [];
-  const baselineRows = [...canonical.values()].reduce((sum, { owner, item }) =>
-    sum + projectionRows(source, targets[owner], item.table, owner).rows.length, 0);
-  if (!Number.isSafeInteger(maxRowsScanned) || maxRowsScanned < baselineRows) fail("D1_ROLLBACK_READ_CAP_REQUIRED");
+  if (!Number.isSafeInteger(maxRowsScanned) || maxRowsScanned < 1) fail("D1_ROLLBACK_READ_CAP_REQUIRED");
   await authorizeBudget({ phase: "turso-to-d1-scan", rowsReadMax: maxRowsScanned });
   let rowsScanned = 0;
   for (const [table, { owner, item }] of canonical) {
-    const projection = projectionRows(source, targets[owner], item.table, owner);
+    const baselineFull = source.prepare(`SELECT * FROM ${quote(table)}`).all();
+    const projection = projectionRows(source, targets[owner], item.table, owner, baselineFull);
     const columns = projection.columns;
     const pk = primaryKey(source, table);
-    const baselineFull = source.prepare(`SELECT * FROM ${quote(table)}`).all();
     const baselineByKey = new Map(baselineFull.map(row => [JSON.stringify(pk.map(key => row[key])), row]));
     const baselineProjected = projection.rows;
     const targetRows = await queryRows(targets[owner], `SELECT ${columns.map(quote).join(",")} FROM ${quote(item.table)}`);
-    rowsScanned += Math.max(baselineProjected.length, targetRows.length);
+    // Count rows returned from both stores and the source projection. Using a
+    // maximum undercounted the actual reconciliation work when stores differed.
+    rowsScanned += baselineFull.length + (owner === "private" ? 0 : baselineProjected.length) + targetRows.length;
+    if (rowsScanned > maxRowsScanned) fail("D1_ROLLBACK_READ_CAP_EXCEEDED");
     const projectedByKey = new Map(baselineProjected.map(row => [JSON.stringify(pk.map(key => row[key])), row]));
     const currentByKey = new Map(targetRows.map(row => [JSON.stringify(pk.map(key => row[key])), row]));
     const allKeys = new Set([...projectedByKey.keys(), ...currentByKey.keys()]);
@@ -490,7 +491,10 @@ export async function reconcileTursoWritesToD1(source, targets, d1, { authorizeB
         statements.push({ sql, args: change.columns.map(column => change.after[column] ?? null) });
       }
     }
-    if (statements.length) await d1.batch(statements);
+    if (statements.length) {
+      await beforeWrite?.();
+      await d1.batch(statements);
+    }
     applied += statements.length;
   }
   return { ok: true, rowsScanned, changes: changes.length, applied, alreadyCurrent, d1Metrics: d1.metrics?.() || null };

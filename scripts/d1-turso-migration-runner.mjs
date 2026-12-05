@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { fingerprintD1Export, importD1ExportPage, measureD1ExportPlan, prepareD1ExportMigration, reconcileD1Export, reconcileTursoWritesToD1, rollbackD1ExportImport } from "./d1-export-migration.mjs";
 
 const fail = code => { throw new Error(code); };
@@ -162,19 +163,62 @@ export async function rollbackBeforeCutover({ source, targets, ledger, operation
 }
 
 export async function rollbackAfterCutover({ source, targets, d1Writer, ledger, operationId,
-  approved = false, authorizeBudget, maxRowsScanned, maxStatements = 100, beforeReconcile }) {
+  approved = false, authorizeBudget, maxRowsScanned, maxStatements = 100, beforeReconcile,
+  owner = `rollback-${randomUUID()}`, leaseMs = 60_000, leaseHeartbeatMs = Math.max(100, Math.floor(leaseMs / 3)),
+  now = () => Date.now() }) {
   if (approved !== true) fail("D1_POST_CUTOVER_ROLLBACK_APPROVAL_REQUIRED");
-  const state = (await query(ledger, "SELECT status,lease_owner FROM d1_migration_runs WHERE operation_id=?", [operationId]))[0];
-  if (state?.status !== "cutover") fail("D1_POST_CUTOVER_STATE_REQUIRED");
-  if (state.lease_owner) fail("D1_MIGRATION_LEASE_BUSY");
-  if (typeof authorizeBudget !== "function" || !Number.isSafeInteger(maxRowsScanned) || maxRowsScanned < 1) fail("D1_ROLLBACK_BUDGET_GUARD_REQUIRED");
-  await authorizeBudget({ phase: "private-manifest-read", rowsReadMax: maxRowsScanned });
-  const manifest = await readD1MigrationState(ledger, operationId, { maxReceipts: maxRowsScanned });
-  await beforeReconcile?.({ operationId, direction: "turso-to-d1" });
-  const result = await reconcileTursoWritesToD1(source, targets, d1Writer, { authorizeBudget, maxRowsScanned, maxStatements, baselineReceipts: manifest.receipts });
-  const timestamp = new Date().toISOString();
-  await execute(ledger, "UPDATE d1_migration_runs SET status='rolled_back',updated_at=? WHERE operation_id=? AND status='cutover' AND lease_owner IS NULL", [timestamp, operationId]);
-  const finalized = (await query(ledger, "SELECT status FROM d1_migration_runs WHERE operation_id=?", [operationId]))[0];
-  if (finalized?.status !== "rolled_back") fail("D1_POST_CUTOVER_ROLLBACK_FINALIZE_FAILED");
-  return { ...result, status: "ready-to-switch-reader-to-d1" };
+  if (!/^[A-Za-z0-9._:-]{1,100}$/.test(owner) || !Number.isSafeInteger(leaseMs) || leaseMs < 1_000 || leaseMs > 60 * 60_000 ||
+      !Number.isSafeInteger(leaseHeartbeatMs) || leaseHeartbeatMs < 1 || leaseHeartbeatMs >= leaseMs / 2)
+    fail("D1_MIGRATION_IDENTITY_INVALID");
+  const beforeLease = (await query(ledger, "SELECT status FROM d1_migration_runs WHERE operation_id=?", [operationId]))[0];
+  if (beforeLease?.status !== "cutover") fail("D1_POST_CUTOVER_STATE_REQUIRED");
+  const claimTime = now();
+  const timestamp = new Date(claimTime).toISOString();
+  await execute(ledger, `UPDATE d1_migration_runs SET lease_owner=?,lease_until=?,updated_at=?
+    WHERE operation_id=? AND status='cutover' AND ((lease_owner IS NULL AND lease_until IS NULL) OR lease_until<=?)`,
+  [owner, new Date(claimTime + leaseMs).toISOString(), timestamp, operationId, timestamp]);
+  const claimed = (await query(ledger, "SELECT status,lease_owner FROM d1_migration_runs WHERE operation_id=?", [operationId]))[0];
+  if (claimed?.status !== "cutover") fail("D1_POST_CUTOVER_STATE_REQUIRED");
+  if (claimed.lease_owner !== owner) fail("D1_MIGRATION_LEASE_BUSY");
+  let lastRenewed = claimTime, leaseError = null, renewalInFlight = null;
+  const renewLease = async (force = false) => {
+    if (leaseError) throw leaseError;
+    const time = now();
+    if (!force && time - lastRenewed < leaseHeartbeatMs) return;
+    if (renewalInFlight) return renewalInFlight;
+    renewalInFlight = (async () => {
+      const at = new Date(time).toISOString();
+      const renewed = await execute(ledger, `UPDATE d1_migration_runs SET lease_until=?,updated_at=?
+        WHERE operation_id=? AND status='cutover' AND lease_owner=? AND lease_until>?`,
+      [new Date(time + leaseMs).toISOString(), at, operationId, owner, at]);
+      if (Number(renewed?.rowsAffected ?? renewed?.rows_affected ?? 0) !== 1) fail("D1_MIGRATION_LEASE_LOST");
+      lastRenewed = time;
+    })().catch(error => { leaseError = error; throw error; }).finally(() => { renewalInFlight = null; });
+    return renewalInFlight;
+  };
+  const heartbeat = setInterval(() => { void renewLease().catch(() => {}); }, leaseHeartbeatMs);
+  heartbeat.unref?.();
+  try {
+    if (typeof authorizeBudget !== "function" || !Number.isSafeInteger(maxRowsScanned) || maxRowsScanned < 1) fail("D1_ROLLBACK_BUDGET_GUARD_REQUIRED");
+    await renewLease(true);
+    await authorizeBudget({ phase: "private-manifest-read", rowsReadMax: maxRowsScanned });
+    const manifest = await readD1MigrationState(ledger, operationId, { maxReceipts: maxRowsScanned });
+    await renewLease();
+    await beforeReconcile?.({ operationId, direction: "turso-to-d1" });
+    await renewLease();
+    const result = await reconcileTursoWritesToD1(source, targets, d1Writer, { authorizeBudget, maxRowsScanned, maxStatements,
+      baselineReceipts: manifest.receipts, beforeWrite: () => renewLease() });
+    await renewLease(true);
+    const finalized = await execute(ledger, `UPDATE d1_migration_runs SET status='rolled_back',updated_at=?,lease_owner=NULL,lease_until=NULL
+      WHERE operation_id=? AND status='cutover' AND lease_owner=?`, [new Date(now()).toISOString(), operationId, owner]);
+    if (Number(finalized?.rowsAffected ?? finalized?.rows_affected ?? 0) !== 1) fail("D1_POST_CUTOVER_ROLLBACK_FINALIZE_FAILED");
+    const state = (await query(ledger, "SELECT status FROM d1_migration_runs WHERE operation_id=?", [operationId]))[0];
+    if (state?.status !== "rolled_back") fail("D1_POST_CUTOVER_ROLLBACK_FINALIZE_FAILED");
+    return { ...result, status: "ready-to-switch-reader-to-d1" };
+  } finally {
+    clearInterval(heartbeat);
+    if (renewalInFlight) await renewalInFlight.catch(() => {});
+    await execute(ledger, `UPDATE d1_migration_runs SET lease_owner=NULL,lease_until=NULL
+      WHERE operation_id=? AND status='cutover' AND lease_owner=?`, [operationId, owner]);
+  }
 }
