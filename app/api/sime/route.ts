@@ -15,7 +15,8 @@ export async function GET(request: Request) {
     if (cursor && !/^sime:\d+$/.test(cursor)) throw new Error("Cursor inválido.");
   } catch { return Response.json({ error: "Consulta inválida." }, { status: 400 }); }
   try {
-    const cache = (globalThis.caches as unknown as { default?: Cache } | undefined)?.default;
+    const cacheDisabled = (env as PublicAppSettings).PUBLIC_APP_CACHE_ENABLED === "false";
+    const cache = cacheDisabled ? undefined : (globalThis.caches as unknown as { default?: Cache } | undefined)?.default;
     const cacheKey = new Request(request.url, { method: "GET" });
     const cached = cache ? await cache.match(cacheKey) : undefined;
     if (cached) return cached;
