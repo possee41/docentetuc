@@ -13,7 +13,30 @@ export async function suspendAutomation(db, owner, reason) {
   ]);
 }
 
-export async function automationRequest(request, env, authorized, delegate) {
+export async function automationRequest(request, env, authorized, delegate, dependencies = {}) {
+  if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso") {
+    if (!env.TURSO_PRIVATE_DATABASE_URL || !env.TURSO_PRIVATE_AUTH_TOKEN)
+      return reply(503, "AUTOMATION_STORAGE_UNAVAILABLE");
+    try {
+      const [clientModule, factoryModule, budgetModule] = await Promise.all([
+        import("@libsql/client/web"), import("../lib/private-database-factory.ts"), import("./turso-resource-budget.mjs"),
+      ]);
+      const budget = await (dependencies.checkResourceBudget || budgetModule.checkTursoFreeResourceBudget)(env);
+      if (!budget.ok) return reply(503, `TURSO_RESOURCE_BUDGET_BLOCKED:${budget.reason}`);
+      let client;
+      const database = (dependencies.privateDatabaseFor || factoryModule.privateDatabaseFor)(env,
+        config => (client = (dependencies.createClient || clientModule.createClient)(config)));
+      try {
+        // The adapter is backed by private Turso; changing the selector here
+        // only prevents recursion. Every state operation below uses database.
+        return await automationRequest(request, { ...env, AUTH_DATABASE_BACKEND: "private-adapter", DB: database }, authorized, delegate, dependencies);
+      } finally {
+        await client?.close();
+      }
+    } catch {
+      return reply(503, "AUTOMATION_STORAGE_UNAVAILABLE");
+    }
+  }
   // These guards close before D1 access. Existing pilot flags/secrets are untouched.
   if (env.FDCI_AUTOMATION_ENABLED !== "true" || !env.DB || !env.FDCI_AUTOMATION_SECRET ||
       env.FDCI_AUTOMATION_SECRET === env.FDCI_IMPORT_SECRET ||

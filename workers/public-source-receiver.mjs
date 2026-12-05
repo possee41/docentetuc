@@ -150,7 +150,8 @@ export async function receiveAuthenticatedPublicSources(request, env) {
 const worker = { async fetch(request, env) {
   const key = new URL(request.url).pathname.match(/^\/api\/internal\/public-source-import\/(juntas|cenet|infd)$/)?.[1], source = sources[key];
   if (!source) return reply({ error: "No encontrado." }, 404);
-  if (!env.DB || !env[source.secret]) return reply({ error: "No configurado." }, 503);
+  const ownerName = source.health.length === 1 ? source.name : "Padrones y Comunicados";
+  if ((!env.DB && !isTursoPublicOwner(env, ownerName)) || !env[source.secret]) return reply({ error: "No configurado." }, 503);
   if (!await authorized(request.headers.get("authorization"), env[source.secret])) return reply({ error: "No autorizado." }, 401);
   return receiveAuthenticatedPublicSources(request, env);
 } };
