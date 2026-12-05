@@ -159,7 +159,7 @@ jobs:
           retention-days: 1
 
   diagnose:
-    if: always() && needs.identity.result == 'success' && inputs.mode == 'diagnose' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    if: !cancelled() && needs.identity.result == 'success' && inputs.mode == 'diagnose' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
     needs: [identity, cloudflare-preflight, turso-preflight]
     runs-on: ubuntu-latest
     environment: turso-news-canary-apply
@@ -205,13 +205,13 @@ jobs:
           D1_TURSO_DIAGNOSTIC_REPORT_FILE: d1-turso-diagnostic.json
         run: node scripts/diagnose-d1-turso-migration.mjs
       - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('d1-turso-diagnostic.json') != ''
+        if: !cancelled() && hashFiles('d1-turso-diagnostic.json') != ''
         with:
           name: d1-turso-diagnostic-${{ github.run_id }}
           path: d1-turso-diagnostic.json
           retention-days: 30
       - name: Return the diagnostic decision after preserving its report
-        if: always()
+        if: !cancelled()
         env:
           DIAGNOSTIC_OUTCOME: ${{ steps.diagnostic.outcome }}
         run: test "$DIAGNOSTIC_OUTCOME" = success
