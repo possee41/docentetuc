@@ -56,3 +56,7 @@ El código conserva adaptadores D1 para transición y rollback; la evidencia de 
 - **Rama por defecto:** aún debe incorporar las compuertas del workflow por PR revisado antes de que el ejecutor pueda acreditar que los escritores existentes obedecen el freeze.
 - **Credenciales runtime:** el token público de lectura debe estar configurado en el runtime destino; no se genera ni se solicita su valor por chat.
 - **Datos:** exportación D1, inicialización remota adicional, importación, cambio de autoridad, activación de lectores y Cron continúan sin ejecutar.
+
+## CI del candidato
+
+El primer chequeo del PR detectó un cambio esperado en la huella estricta del inventario: se añadieron tres workflows de escritura con el gate de freeze y el smoke sintético de importadores. La ruta/inventario de permisos no cambió. Se actualizó únicamente el SHA-256 revisado; los recuentos de rutas y rutas que conservan adaptadores D1 siguen en 43/43. Se debe volver a ejecutar la auditoría en CI.
