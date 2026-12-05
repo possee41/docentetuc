@@ -1,6 +1,6 @@
 import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
 
-const PUBLIC_TABLES = new Set(["publications", "sync_state", "news_items", "news_sources",
+const PUBLIC_TABLES = new Set(["publications", "sync_state", "news_items", "news_sources", "news_sync_status",
   "juntas_document_revisions", "juntas_import_checkpoint", "fdci_import_checkpoint_public", "turso_catalog_transfer_state", "turso_catalog_sync_lock"]);
 const SOURCE_NAMES = new Set(["SIME", "Capacitación Docente", "CeNET / INET", "INFoD / AulaS-TIC", "Padrones y Comunicados"]);
 const PRIVATE_KEY = /(user|account|profile|email|phone|dni|password|token|cookie|session|saved|agenda|notification|reminder|teacher|person)/i;
@@ -64,6 +64,8 @@ export function isTursoPublicOwner(env, source) {
 
 export async function withTursoPublicOwner(env, source, run, dependencies = {}) {
   if (!isTursoPublicOwner(env, source)) {
+    if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso")
+      throw new Error("TURSO_PUBLIC_OWNER_REQUIRED");
     if (!env.DB) throw new Error("D1_PUBLIC_CATALOG_NOT_CONFIGURED");
     return run(env.DB, { owner: "d1" });
   }

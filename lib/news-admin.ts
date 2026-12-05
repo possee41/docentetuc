@@ -9,8 +9,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 type Row = Record<string, unknown>;
 type NewsRow = Row & { id: string; status: string; updated_at: string; editorial_title: string; editorial_summary: string;
   relevance: string; valid_from: string | null; valid_until: string | null; origin_publication_id: string | null;
+  editorial_body?: string | null; published_at?: string | null; approved_at?: string | null;
   hero_image_url: string | null; hero_image_alt: string | null; hero_image_credit: string | null;
   hero_image_source_url: string | null; hero_image_rights_note: string | null; hero_image_rights_url: string | null };
+type NewsAdminSource = Row & { id: string; publication_id: string | null; url: string; is_primary: number;
+  source_published_at: string | null; source_removed_at?: string | null };
 type Action = "create_candidate" | "create_draft" | "edit" | "approve" | "publish" | "reject" | "archive" | "reopen" | "feature" | "unfeature" | "source_add" | "source_remove";
 
 function fail(code = "INVALID_NEWS", status: CommunityError["status"] = 400): never { throw new CommunityError(code, status); }
@@ -26,57 +29,90 @@ function nextTimestamp(previous: string): string {
 }
 function isConflict(error: unknown) { return error instanceof Error && /UNIQUE|FOREIGN KEY|CHECK constraint/iu.test(error.message); }
 
-export async function listNewsAdmin(database: CommunityDatabase, params: URLSearchParams) {
+export async function listNewsAdmin(database: CommunityDatabase, params: URLSearchParams, publicDatabase: CommunityDatabase = database) {
   const status = params.get("status") || "candidate";
   if (status !== "all" && !isNewsStatus(status)) fail();
   const q = (params.get("q") || "").trim().slice(0, 100);
   const page = Math.min(100, Math.max(0, Number.parseInt(params.get("page") || "0", 10) || 0));
+  const originMatches = q ? await publicDatabase.prepare("SELECT id FROM publications WHERE title LIKE ? ORDER BY updated_at DESC LIMIT 500")
+    .bind("%" + q + "%").all<{ id: string }>() : { results: [] as { id: string }[] };
+  const originIds = (originMatches.results || []).map(row => row.id);
+  const originFilter = originIds.length ? " OR origin_publication_id IN (" + originIds.map(() => "?").join(",") + ")" : "";
   const [counts, rows] = await Promise.all([
     database.prepare("SELECT status, COUNT(*) AS count FROM news_items GROUP BY status").bind().all<{ status: string; count: number }>(),
-    database.prepare(`SELECT n.id, n.status, n.editorial_title, n.editorial_summary, n.topic, n.relevance, n.featured,
-      n.valid_from, n.valid_until, n.updated_at, p.title AS origin_title, p.removed_at AS origin_removed_at
-      FROM news_items n LEFT JOIN publications p ON p.id=n.origin_publication_id
-      WHERE (?='all' OR n.status=?) AND (?='' OR n.editorial_title LIKE ? OR n.editorial_summary LIKE ? OR p.title LIKE ?)
-      ORDER BY n.updated_at DESC, n.id DESC LIMIT 30 OFFSET ?`)
-      .bind(status, status, q, `%${q}%`, `%${q}%`, `%${q}%`, page * 30).all<Row>(),
+    database.prepare("SELECT id,status,editorial_title,editorial_summary,topic,relevance,featured,valid_from,valid_until," +
+      "updated_at,origin_publication_id FROM news_items WHERE (?='all' OR status=?) AND " +
+      "(?='' OR editorial_title LIKE ? OR editorial_summary LIKE ?" + originFilter + ") " +
+      "ORDER BY updated_at DESC,id DESC LIMIT 30 OFFSET ?")
+      .bind(status, status, q, "%" + q + "%", "%" + q + "%", ...originIds, page * 30).all<Row>(),
   ]);
-  return { counts: Object.fromEntries((counts.results || []).map((row) => [row.status, Number(row.count)])), items: rows.results || [], page };
+  const ids = [...new Set((rows.results || []).map(row => String(row.origin_publication_id || "")).filter(Boolean))];
+  const catalog = new Map<string, Row>();
+  for (let offset = 0; offset < ids.length; offset += 400) {
+    const batch = ids.slice(offset, offset + 400);
+    const result = await publicDatabase.prepare("SELECT id,title,removed_at FROM publications WHERE id IN (" + batch.map(() => "?").join(",") + ")")
+      .bind(...batch).all<Row>();
+    for (const row of result.results || []) catalog.set(String(row.id), row);
+  }
+  const items = (rows.results || []).map(row => ({
+    ...row,
+    origin_title: catalog.get(String(row.origin_publication_id))?.title ?? null,
+    origin_removed_at: catalog.get(String(row.origin_publication_id))?.removed_at ?? null,
+  }));
+  return { counts: Object.fromEntries((counts.results || []).map((row) => [row.status, Number(row.count)])), items, page };
 }
-
-export async function searchNewsOrigins(database: CommunityDatabase, query: string) {
+export async function searchNewsOrigins(database: CommunityDatabase, query: string, publicDatabase: CommunityDatabase = database) {
   const q = query.trim().slice(0, 100);
   if (q.length < 2) return [];
-  const rows = await database.prepare(`SELECT p.id, p.title, p.summary, p.source, p.official_url, p.removed_at,
-    n.id AS existing_news_id FROM publications p LEFT JOIN news_items n ON n.origin_publication_id=p.id
-    WHERE p.title LIKE ? OR p.summary LIKE ? OR p.source LIKE ? ORDER BY p.updated_at DESC LIMIT 25`)
-    .bind(`%${q}%`, `%${q}%`, `%${q}%`).all<Row>();
-  return rows.results || [];
+  const rows = await publicDatabase.prepare("SELECT id,title,summary,source,official_url,removed_at FROM publications " +
+    "WHERE title LIKE ? OR summary LIKE ? OR source LIKE ? ORDER BY updated_at DESC LIMIT 25")
+    .bind("%" + q + "%", "%" + q + "%", "%" + q + "%").all<Row>();
+  const ids = (rows.results || []).map(row => String(row.id));
+  const existing = new Map<string, string>();
+  if (ids.length) {
+    const registered = await database.prepare("SELECT id,origin_publication_id FROM news_items WHERE origin_publication_id IN (" +
+      ids.map(() => "?").join(",") + ")").bind(...ids).all<Row>();
+    for (const row of registered.results || []) existing.set(String(row.origin_publication_id), String(row.id));
+  }
+  return (rows.results || []).map(row => ({ ...row, existing_news_id: existing.get(String(row.id)) || null }));
 }
 
-export async function newsAdminDetail(database: CommunityDatabase, newsId: string) {
+export async function newsAdminDetail(database: CommunityDatabase, newsId: string, publicDatabase: CommunityDatabase = database) {
   const item = await database.prepare(`SELECT n.id,n.origin_publication_id,n.status,n.editorial_title,n.editorial_summary,
     n.editorial_body,n.hero_image_url,n.hero_image_alt,n.hero_image_credit,n.hero_image_source_url,
     n.hero_image_rights_note,n.hero_image_rights_url,n.topic,n.relevance,n.featured,n.valid_from,n.valid_until,
-    n.approved_at,n.published_at,n.created_at,n.updated_at,
-    p.title AS origin_title, p.official_url AS origin_url,
-    p.removed_at AS origin_removed_at FROM news_items n LEFT JOIN publications p ON p.id=n.origin_publication_id WHERE n.id=?`)
+    n.approved_at,n.published_at,n.created_at,n.updated_at FROM news_items n WHERE n.id=?`)
     .bind(id(newsId)).first<NewsRow>();
   if (!item) fail("NOT_FOUND", 404);
-  const [sources, events] = await Promise.all([
-    database.prepare(`SELECT s.id, s.publication_id, s.source_name, s.source_title, s.url, s.source_type, s.is_primary, s.position,
-      s.source_published_at, s.created_at, p.removed_at AS source_removed_at FROM news_sources s
-      LEFT JOIN publications p ON p.id=s.publication_id WHERE s.news_item_id=? ORDER BY s.position, s.created_at`).bind(newsId).all<Row>(),
-    database.prepare(`SELECT e.actor_kind, e.action, e.previous_status, e.next_status, e.details, e.created_at,
+  const [sources, events, duplicateRows] = await Promise.all([
+    database.prepare(`SELECT id,publication_id,source_name,source_title,url,source_type,is_primary,position,
+      source_published_at,created_at FROM news_sources WHERE news_item_id=? ORDER BY position,created_at`)
+      .bind(newsId).all<NewsAdminSource>(),
+    database.prepare(`SELECT e.actor_kind,e.action,e.previous_status,e.next_status,e.details,e.created_at,
       COALESCE(u.name,'Administrador ya no disponible') AS actor_name FROM news_events e
-      LEFT JOIN "user" u ON u.id=e.actor_user_id WHERE e.news_item_id=? ORDER BY e.created_at DESC LIMIT 100`).bind(newsId).all<Row>(),
+      LEFT JOIN "user" u ON u.id=e.actor_user_id WHERE e.news_item_id=? ORDER BY e.created_at DESC LIMIT 100`)
+      .bind(newsId).all<Row>(),
+    database.prepare(`SELECT s.id FROM news_sources s JOIN news_sources other
+      ON other.news_item_id<>s.news_item_id AND (other.normalized_url=s.normalized_url
+        OR (s.publication_id IS NOT NULL AND other.publication_id=s.publication_id)) WHERE s.news_item_id=? LIMIT 10`)
+      .bind(newsId).all<{ id: string }>(),
   ]);
-  const duplicateRows = await database.prepare(`SELECT s.id FROM news_sources s JOIN news_sources other
-    ON other.news_item_id<>s.news_item_id AND (other.normalized_url=s.normalized_url
-      OR (s.publication_id IS NOT NULL AND other.publication_id=s.publication_id)) WHERE s.news_item_id=? LIMIT 10`)
-    .bind(newsId).all<{ id: string }>();
-  return { item, sources: sources.results || [], events: events.results || [], sharedSourceIds: [...new Set((duplicateRows.results || []).map((row) => row.id))] };
+  const publicIds = [...new Set([item.origin_publication_id, ...(sources.results || []).map(row => String(row.publication_id || ""))]
+    .filter((value): value is string => typeof value === "string" && Boolean(value)))];
+  const catalog = new Map<string, Row>();
+  if (publicIds.length) {
+    const rows = await publicDatabase.prepare("SELECT id,title,official_url,removed_at FROM publications WHERE id IN (" +
+      publicIds.map(() => "?").join(",") + ")").bind(...publicIds).all<Row>();
+    for (const row of rows.results || []) catalog.set(String(row.id), row);
+  }
+  const origin = item.origin_publication_id ? catalog.get(item.origin_publication_id) : undefined;
+  const hydratedItem = { ...item, origin_title: origin?.title ?? null, origin_url: origin?.official_url ?? null,
+    origin_removed_at: origin?.removed_at ?? null };
+  const hydratedSources = (sources.results || []).map(row => ({ ...row,
+    source_removed_at: row.publication_id ? catalog.get(String(row.publication_id))?.removed_at ?? null : null }));
+  return { item: hydratedItem, sources: hydratedSources, events: events.results || [],
+    sharedSourceIds: [...new Set((duplicateRows.results || []).map((row) => row.id))] };
 }
-
 async function loadCurrent(database: CommunityDatabase, input: Record<string, unknown>) {
   const newsId = id(input.id), expected = bounded(input.updatedAt, 100, true);
   const current = await database.prepare(`SELECT id,status,updated_at,editorial_title,editorial_summary,relevance,
@@ -95,17 +131,12 @@ async function applyBatch(database: CommunityDatabase, statements: unknown[], ev
 }
 
 function event(database: CommunityDatabase, eventId: string, item: NewsRow, actorId: string, action: Action,
-  nextStatus: string | null, details: Record<string, unknown>, now: string, reviewedWithdrawn: boolean) {
-  const originGuard = action === "publish" && !reviewedWithdrawn ? ` AND NOT EXISTS
-    (SELECT 1 FROM publications p WHERE p.id=news_items.origin_publication_id AND p.removed_at IS NOT NULL)
-    AND NOT EXISTS (SELECT 1 FROM news_sources s JOIN publications p ON p.id=s.publication_id
-      WHERE s.news_item_id=news_items.id AND s.is_primary=1 AND p.removed_at IS NOT NULL)` : "";
+  nextStatus: string | null, details: Record<string, unknown>, now: string) {
   return database.prepare(`INSERT INTO news_events(id,news_item_id,actor_user_id,actor_kind,action,previous_status,next_status,details,created_at)
-    SELECT ?,id,?,'admin',?,?,?,?,? FROM news_items WHERE id=? AND updated_at=?${originGuard}`)
+    SELECT ?,id,?,'admin',?,?,?,?,? FROM news_items WHERE id=? AND updated_at=?`)
     .bind(eventId, actorId, action, item.status, nextStatus, JSON.stringify(details), now, item.id, item.updated_at);
 }
-
-export async function mutateNewsAdmin(database: CommunityDatabase, actorId: string, input: Record<string, unknown>) {
+export async function mutateNewsAdmin(database: CommunityDatabase, actorId: string, input: Record<string, unknown>, publicDatabase: CommunityDatabase = database) {
   await requireCommunityAdmin(database, actorId);
   const action = input.action;
   if (action === "create_draft") {
@@ -130,7 +161,7 @@ export async function mutateNewsAdmin(database: CommunityDatabase, actorId: stri
   }
   if (action === "create_candidate") {
     const publicationId = bounded(input.publicationId, 240, true);
-    const publication = await database.prepare(`SELECT id,title,summary,source,official_url,source_published_at,removed_at
+    const publication = await publicDatabase.prepare(`SELECT id,title,summary,source,official_url,source_published_at,removed_at
       FROM publications WHERE id=?`).bind(publicationId).first<Row>();
     if (!publication) fail("NOT_FOUND", 404);
     const now = new Date().toISOString(), newsId = crypto.randomUUID(), eventId = crypto.randomUUID();
@@ -177,7 +208,7 @@ export async function mutateNewsAdmin(database: CommunityDatabase, actorId: stri
     const sourceTitle = bounded(input.sourceTitle, 160, true), publicationId = input.publicationId == null ? null : bounded(input.publicationId, 240, true);
     if (!url || !isNewsSourceType(input.sourceType) || typeof input.isPrimary !== "boolean") fail();
     if (publicationId) {
-      const linked = await database.prepare("SELECT official_url FROM publications WHERE id=?").bind(publicationId).first<{ official_url: string }>();
+      const linked = await publicDatabase.prepare("SELECT official_url FROM publications WHERE id=?").bind(publicationId).first<{ official_url: string }>();
       if (!linked || normalizeNewsSourceUrl(linked.official_url) !== url) fail();
     }
     const sourceId = crypto.randomUUID();
@@ -230,19 +261,21 @@ export async function mutateNewsAdmin(database: CommunityDatabase, actorId: stri
     if (kind === "publish") {
       if (!isNewsWindow(item.valid_from, item.valid_until) || item.relevance === "urgente" && !item.valid_until) fail("NEWS_INCOMPLETE", 409);
       if (item.valid_until && item.valid_until <= now) fail("NEWS_INCOMPLETE", 409);
-      const main = await database.prepare(`SELECT s.url,p.removed_at FROM news_sources s
-        LEFT JOIN publications p ON p.id=s.publication_id WHERE s.news_item_id=? AND s.is_primary=1`)
-        .bind(item.id).first<{ url: string; removed_at: string | null }>();
+      const main = await database.prepare("SELECT url,publication_id FROM news_sources WHERE news_item_id=? AND is_primary=1")
+        .bind(item.id).first<{ url: string; publication_id: string | null }>();
       if (!main || !normalizeNewsSourceUrl(main.url)) fail("NEWS_PRIMARY_REQUIRED", 409);
-      if (main.removed_at && input.confirmWithdrawnOrigin !== true) fail("NEWS_ORIGIN_WITHDRAWN", 409);
-      if (main.removed_at) details = { withdrawnOriginReviewed: true };
+      const mainPublication = main.publication_id
+        ? await publicDatabase.prepare("SELECT removed_at FROM publications WHERE id=?").bind(main.publication_id).first<{ removed_at: string | null }>()
+        : null;
+      const mainWithdrawn = Boolean(main.publication_id && (!mainPublication || mainPublication.removed_at));
+      if (mainWithdrawn && input.confirmWithdrawnOrigin !== true) fail("NEWS_ORIGIN_WITHDRAWN", 409);
+      if (mainWithdrawn) details = { withdrawnOriginReviewed: true };
       if (item.origin_publication_id) {
-        const origin = await database.prepare("SELECT removed_at FROM publications WHERE id=?")
+        const origin = await publicDatabase.prepare("SELECT removed_at FROM publications WHERE id=?")
           .bind(item.origin_publication_id).first<{ removed_at: string | null }>();
         if ((!origin || origin.removed_at) && input.confirmWithdrawnOrigin !== true) fail("NEWS_ORIGIN_WITHDRAWN", 409);
         if (!origin || origin.removed_at) details = { withdrawnOriginReviewed: true };
-      }
-    }
+      }    }
     if (kind === "reject") details = { reason: bounded(input.reason ?? "", 300, true) };
     const assignment = kind === "feature" || kind === "unfeature" ? "featured=?" : "status=?";
     const assigned = kind === "feature" ? 1 : kind === "unfeature" ? 0 : nextStatus;
@@ -254,7 +287,7 @@ export async function mutateNewsAdmin(database: CommunityDatabase, actorId: stri
       .bind(assigned, ...extraValues, now, item.id, item.updated_at, eventId)];
   }
 
-  const statements = [event(database, eventId, item, actorId, kind, nextStatus, details, now, input.confirmWithdrawnOrigin === true), ...mutation];
+  const statements = [event(database, eventId, item, actorId, kind, nextStatus, details, now), ...mutation];
   await applyBatch(database, statements);
   return { id: item.id, updatedAt: now, warning };
 }

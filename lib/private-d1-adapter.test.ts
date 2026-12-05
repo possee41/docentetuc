@@ -7,10 +7,11 @@ import { createPrivateD1Adapter } from "./private-d1-adapter.ts";
 import { privateNotifications, queueConfirmedTrainingReminders, readPrivateNotification } from "./private-notifications.ts";
 import { acceptCommunityRules, blockAuthorFromPost, createCommunityComment, createCommunityPost, listCommunityPosts } from "./community.ts";
 import { materializeExternalReminderBatch } from "../scripts/external-reminders.mjs";
+import { mutateNewsAdmin, newsAdminDetail } from "./news-admin.ts";
 
 async function privateDb() {
   const client = createClient({ url: "file::memory:" });
-  for (const migration of ["0001_auth_identity.sql", "0002_private_account_data.sql"]) {
+  for (const migration of ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql"]) {
     await client.executeMultiple(await readFile(new URL(`../turso/private-migrations/${migration}`, import.meta.url), "utf8"));
   }
   return { client, db: createPrivateD1Adapter(client) };
@@ -109,6 +110,67 @@ test("esquema privado incluye colas personales, permisos y datos de push sin cat
   assert.deepEqual(queued, { internal_notice: 1, internal_read: 0 });
   assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='publications'").bind().first<{ count: number }>())?.count, 0);
   await client.close();
+});
+
+test("Noticias editoriales quedan privadas y el outbox expone solo publicaciones aprobadas", async () => {
+  const { client, db } = await privateDb();
+  const adminId = "550e8400-e29b-41d4-a716-446655440000";
+  await db.prepare(`INSERT INTO "user" (id,name,email,createdAt,updatedAt) VALUES (?,?,?,?,?)`)
+    .bind(adminId, "Admin", "admin@example.invalid", "now", "now").run();
+  await db.prepare("INSERT INTO community_moderators(user_id,role) VALUES (?,?)").bind(adminId, "admin").run();
+  const draft = await mutateNewsAdmin(db as never, adminId, { action: "create_draft", title: "Noticia privada sintética",
+    summary: "Resumen sintético", sourceName: "Fuente", sourceType: "official", url: "https://example.test/news/1" });
+  assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM turso_public_catalog_outbox").bind().first<{ count: number }>())?.count, 0);
+  let item = (await newsAdminDetail(db as never, draft.id)).item;
+  await mutateNewsAdmin(db as never, adminId, { action: "approve", id: draft.id, updatedAt: item.updated_at });
+  item = (await newsAdminDetail(db as never, draft.id)).item;
+  await mutateNewsAdmin(db as never, adminId, { action: "publish", id: draft.id, updatedAt: item.updated_at });
+  const upserts = await db.prepare("SELECT entity_type,operation FROM turso_public_catalog_outbox ORDER BY id").bind()
+    .all<{ entity_type: string; operation: string }>();
+  assert.deepEqual(upserts.results, [{ entity_type: "news_item", operation: "upsert" }, { entity_type: "news_source", operation: "upsert" }]);
+  item = (await newsAdminDetail(db as never, draft.id)).item;
+  await mutateNewsAdmin(db as never, adminId, { action: "archive", id: draft.id, updatedAt: item.updated_at });
+  const deletes = await db.prepare("SELECT operation FROM turso_public_catalog_outbox WHERE id>2 ORDER BY id").bind()
+    .all<{ operation: string }>();
+  assert.deepEqual(deletes.results.map(row => row.operation), ["delete", "delete"]);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='publications'")
+    .bind().first<{ count: number }>())?.count, 0);
+  await client.close();
+});
+
+test("el estado de Noticias se proyecta sin candidatos, URLs internas ni mensajes libres", async () => {
+  const { client, db } = await privateDb();
+  const sources = [{ key: "ministry", status: "OK", articles: 3, latestPublishedAt: "2026-12-04T10:00:00Z", errorType: null }];
+  await db.prepare(`INSERT INTO news_sync_status(id,last_attempt_at,last_successful_at,status,sources_json,pending_candidates,updated_at)
+    VALUES(1,?,?,'success',?,17,?)`).bind("2026-12-04T10:01:00Z", "2026-12-04T10:01:00Z", JSON.stringify(sources), "2026-12-04T10:01:00Z").run();
+  const result = await db.prepare("SELECT entity_type,payload_json FROM turso_public_catalog_outbox").bind()
+    .first<{ entity_type: string; payload_json: string }>();
+  assert.equal(result?.entity_type, "news_sync_status");
+  assert.deepEqual(JSON.parse(result!.payload_json), { id: 1, last_attempt_at: "2026-12-04T10:01:00Z",
+    last_successful_at: "2026-12-04T10:01:00Z", status: "success", sources_json: JSON.stringify(sources),
+    pending_candidates: 17, updated_at: "2026-12-04T10:01:00Z" });
+  await client.close();
+});
+
+test("el editor de Noticias combina metadatos públicos separados sin unir ni copiar el catálogo", async () => {
+  const { client, db } = await privateDb();
+  const publicClient = createClient({ url: "file::memory:" }), publicDb = createPrivateD1Adapter(publicClient);
+  const adminId = "550e8400-e29b-41d4-a716-446655440010";
+  await db.prepare(`INSERT INTO "user" (id,name,email,createdAt,updatedAt) VALUES (?,?,?,?,?)`)
+    .bind(adminId, "Admin", "admin2@example.invalid", "now", "now").run();
+  await db.prepare("INSERT INTO community_moderators(user_id,role) VALUES (?,?)").bind(adminId, "admin").run();
+  await publicClient.execute(`CREATE TABLE publications(id TEXT PRIMARY KEY,title TEXT,summary TEXT,source TEXT,official_url TEXT,
+    source_published_at TEXT,removed_at TEXT,updated_at TEXT)`);
+  await publicClient.execute({ sql: "INSERT INTO publications VALUES (?,?,?,?,?,?,?,?)", args: ["pub:synthetic", "Título público",
+    "Resumen público", "SIME", "https://sime.educaciontuc.gov.ar/convocatoria/1", null, null, "2026-12-04"] });
+  const draft = await mutateNewsAdmin(db as never, adminId, { action: "create_candidate", publicationId: "pub:synthetic" }, publicDb as never);
+  const hydrated = await newsAdminDetail(db as never, draft.id, publicDb as never);
+  assert.equal(hydrated.item.origin_title, "Título público");
+  assert.equal(hydrated.sources[0].publication_id, "pub:synthetic");
+  assert.equal((await db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='publications'")
+    .bind().first<{ count: number }>())?.count, 0);
+  await client.close();
+  await publicClient.close();
 });
 
 test("comunidad privada conserva roles, aislamiento entre usuarios, interacciones y bloqueos", async () => {

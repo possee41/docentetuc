@@ -1,4 +1,4 @@
-import { getD1 } from "@/db";
+import { getPrivateD1 } from "@/db";
 import { importNewsCandidates, NEWS_SOURCES, type DiscoveredArticle } from "@/lib/news-discovery";
 import type { CommunityDatabase } from "@/lib/community";
 import { env } from "cloudflare:workers";
@@ -55,7 +55,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "No autorizado." }, { status: 401, headers: { "Cache-Control": "no-store" } });
   }
 
-  const database = getD1() as unknown as CommunityDatabase;
+  const database = getPrivateD1() as unknown as CommunityDatabase;
   try { await database.prepare("SELECT 1 FROM news_items LIMIT 1").bind().first(); }
   catch { return Response.json({ error: "Esquema de noticias no disponible." }, { status: 503, headers: { "Cache-Control": "no-store" } }); }
 

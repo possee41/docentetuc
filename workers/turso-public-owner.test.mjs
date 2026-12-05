@@ -9,6 +9,14 @@ test("el owner D1 es la opción por defecto y no abre clientes remotos", async (
   assert.equal(isTursoPublicOwner({ DB }, "SIME"), false);
 });
 
+test("el modo independiente nunca cae silenciosamente al escritor D1", async () => {
+  let d1Used = false;
+  const DB = { prepare() { d1Used = true; throw new Error("D1 must not be touched"); } };
+  await assert.rejects(withTursoPublicOwner({ AUTH_DATABASE_BACKEND: "turso", DB }, "SIME", () => {}),
+    /TURSO_PUBLIC_OWNER_REQUIRED/);
+  assert.equal(d1Used, false);
+});
+
 test("la selección de propietario valida fuente y falla cerrado si falta su presupuesto", async () => {
   const env = { TURSO_PUBLIC_OWNER_ENABLED: "true", TURSO_PUBLIC_OWNER_SOURCES: "SIME", TURSO_DATABASE_URL: "libsql://db.invalid",
     TURSO_SYNC_AUTH_TOKEN: "secret", TURSO_PLATFORM_READ_TOKEN: "platform" };
