@@ -5,18 +5,33 @@ import { join } from "node:path";
 import { priorD1Usage } from "./news-d1-usage-ledger.mjs";
 
 const day="2026-12-04",nowRun={id:100,created_at:`${day}T12:00:00Z`,updated_at:`${day}T12:01:00Z`,run_attempt:1,status:"in_progress"};
-function ghFor(receipt){
+function ghFor(receipt,{jobs={total_count:1,jobs:[{name:"transfer-page",conclusion:"failure",
+  steps:[{name:"Copy one resumable public News page",conclusion:"failure"}]}]}}={}){
   return args=>{
     if(args[0]==="api"&&args[1].includes("actions/workflows"))return JSON.stringify({total_count:2,workflow_runs:[nowRun,
       {id:99,created_at:`${day}T10:00:00Z`,updated_at:`${day}T10:03:00Z`,run_attempt:1,status:"completed"}]});
-    if(args[0]==="api"&&args[1].includes("/jobs?"))return JSON.stringify({total_count:1,jobs:[{name:"transfer-page",conclusion:"failure",
-      steps:[{name:"Copy one resumable public News page",conclusion:"failure"}]}]});
+    if(args[0]==="api"&&args[1].includes("/jobs?"))return JSON.stringify(jobs);
     if(args[0]==="run"&&args[1]==="download"){
       const dir=args[args.indexOf("--dir")+1];writeFileSync(join(dir,"d1-receipt.json"),JSON.stringify(receipt));return "";
     }
     throw Error("unexpected gh call");
   };
 }
+
+test("ignora un run confirmado con cero jobs sin descontar uso D1",()=>{
+  assert.deepEqual(priorD1Usage({runId:"100",day,gh:ghFor(null,{jobs:{total_count:0,jobs:[]}})}),
+    {rowsRead:0,rowsWritten:0,tursoRowsReserved:0,tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
+});
+
+test("sigue bloqueando un historial positivo que omite el job Apply esperado",()=>{
+  assert.throws(()=>priorD1Usage({runId:"100",day,gh:ghFor(null,{jobs:{total_count:1,jobs:[{name:"identity",conclusion:"success",steps:[]}]}})}),
+    /D1_OPERATION_HISTORY_INCOMPLETE/);
+});
+
+test("bloquea una respuesta de jobs inconsistente aunque su lista esté vacía",()=>{
+  assert.throws(()=>priorD1Usage({runId:"100",day,gh:ghFor(null,{jobs:{total_count:1,jobs:[]}})}),
+    /D1_OPERATION_HISTORY_INCOMPLETE/);
+});
 
 test("suma consumo verificado aunque la reconciliación posterior falle",()=>{
   assert.deepEqual(priorD1Usage({runId:"100",day,gh:ghFor({runId:"99",day,complete:true,rowsRead:321,rowsWritten:0,tursoReadReservation:500})}),
