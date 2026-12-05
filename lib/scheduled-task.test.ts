@@ -6,7 +6,8 @@ import { createScheduledHandler, runScheduledTask } from "../scripts/scheduled-t
 test("el cron reenvía tareas programadas con Turso seleccionado aunque no exista binding D1", async () => {
   const context = { waitUntil() {} } as never;
   let dispatched = 0;
-  const scheduled = createScheduledHandler(async (request, environment, receivedContext) => {
+  const scheduled = createScheduledHandler(async (request: Request,
+    environment: { AUTH_DATABASE_BACKEND?: string; DB?: unknown }, receivedContext: unknown) => {
     dispatched++;
     assert.equal(environment.AUTH_DATABASE_BACKEND, "turso");
     assert.equal(Object.hasOwn(environment, "DB"), false);
