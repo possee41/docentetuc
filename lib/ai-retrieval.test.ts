@@ -75,18 +75,20 @@ test("recupera candidatos de distintas fuentes con acentos, áreas y sin alias d
 
 test("agenda propia consulta guardados vinculados sólo al user_id autorizado", async () => {
   const { sqlite, database, add } = fixture();
+  const { sqlite: privateSqlite, database: privateDatabase } = fixture();
   add("a", "Reunión A", "junta", { updated_at: "2025-01-01" });
   add("b", "Reunión B", "junta", { updated_at: "2025-01-01" });
   for (let index = 0; index < 81; index++) add(`new:${index}`, `Nuevo ${index}`, "junta", { updated_at: "2026-10-14" });
-  sqlite.prepare("INSERT INTO saved_publications VALUES (?,?,1,'2026-10-14')").run("user-a", "a");
-  sqlite.prepare("INSERT INTO saved_publications VALUES (?,?,1,'2026-10-14')").run("user-b", "b");
-  const userA = await retrieveAIRecords(database, "¿Qué tengo en mi agenda?", { agendaUserId: "user-a" });
-  const userB = await retrieveAIRecords(database, "¿Qué tengo en mi agenda?", { agendaUserId: "user-b" });
+  privateSqlite.prepare("INSERT INTO saved_publications VALUES (?,?,1,'2026-10-14')").run("user-a", "a");
+  privateSqlite.prepare("INSERT INTO saved_publications VALUES (?,?,1,'2026-10-14')").run("user-b", "b");
+  const userA = await retrieveAIRecords(database, "¿Qué tengo en mi agenda?", { agendaUserId: "user-a" }, privateDatabase);
+  const userB = await retrieveAIRecords(database, "¿Qué tengo en mi agenda?", { agendaUserId: "user-b" }, privateDatabase);
   assert.ok(userA.some((row) => row.id === "a"));
   assert.ok(!userA.some((row) => row.id === "b"));
   assert.ok(userB.some((row) => row.id === "b"));
   assert.ok(!userB.some((row) => row.id === "a"));
   sqlite.close();
+  privateSqlite.close();
 });
 
 test("sin evidencia pública no inventa fuente y evita una consulta para conversación general", async () => {
