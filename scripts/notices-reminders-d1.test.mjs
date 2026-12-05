@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,11 @@ import { privateNotifications, readPrivateNotification } from "../lib/private-no
 const require = createRequire(import.meta.url);
 const { Miniflare } = require("../node_modules/.pnpm/miniflare@4.20260515.0/node_modules/miniflare");
 const { build } = require("../node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild");
+function isolatedMiniflare(options) {
+  const directory = mkdtempSync(join(process.cwd(), ".miniflare-private-test-"));
+  const instance = new Miniflare({ ...options, d1Persist: join(directory, "d1") });
+  return { instance, async dispose() { await instance.dispose(); rmSync(directory, { recursive: true, force: true }); } };
+}
 const migrations = [
   "drizzle/0000_docentetuc.sql", "drizzle/0001_training_metadata.sql",
   "drizzle/0002_reminders_ai.sql", "drizzle/0003_web_push.sql",
@@ -37,11 +42,12 @@ test("avisos manuales privados: elegibilidad, dueño, ACK, dedupe y rollback D1 
     }};`;
   const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "ts" }, bundle: true,
     write: false, format: "esm", platform: "browser", target: "es2022" });
-  const mf = new Miniflare({ modules: true, script: bundle.outputFiles[0].text, d1Databases: ["DB"],
+  const isolated = isolatedMiniflare({ modules: true, script: bundle.outputFiles[0].text, d1Databases: ["DB"],
     bindings: { NOTICES_ENABLED: "true", NOTICES_IMPORT_SECRET: "synthetic_local_manual_notice_1234567890",
       NOTICES_DATABASE_NAME: "local-manual-notices", NOTICES_DATABASE_ID: "11111111-1111-4111-8111-111111111111" },
     outboundService: () => { throw Error("REMOTE_REQUEST_FORBIDDEN"); },
   });
+  const mf = isolated.instance;
   try {
     const db = await mf.getD1Database("DB");
     for (const file of migrations) {
@@ -111,7 +117,7 @@ test("avisos manuales privados: elegibilidad, dueño, ACK, dedupe y rollback D1 
     assert.equal((await db.prepare("SELECT read FROM notifications WHERE id=?").bind(-manual.id).first()).read, 1);
     assert.ok((await privateNotifications(db, "owner-a")).results.some(n => n.publication_id === "public-test"));
     console.log(JSON.stringify({ localD1: true, one: first, two, cpuTimeMs: null, note: "elapsedMs is wall time, not CPU; one row backs notice and push queue" }));
-  } finally { await mf.dispose(); }
+  } finally { await isolated.dispose(); }
 });
 
 async function checkManualNoticeUI(db, owner) {
@@ -192,12 +198,13 @@ test("ACK cuenta registros, no escrituras de índices, con D1 real efímera", as
     bundle: true, write: false, format: "esm", platform: "browser", target: "es2022" });
   const databaseId = "11111111-1111-4111-8111-111111111111";
   const secret = "synthetic_local_notices_secret_1234567890";
-  const mf = new Miniflare({ modules: true, script: bundle.outputFiles[0].text,
+  const isolated = isolatedMiniflare({ modules: true, script: bundle.outputFiles[0].text,
     d1Databases: ["DB"], bindings: { NOTICES_ENABLED: "true", NOTICES_IMPORT_SECRET: secret,
       NOTICES_DATABASE_NAME: "docentetuc-notices-canary-1-2", NOTICES_DATABASE_ID: databaseId },
     // This test must never call external services, including Cloudflare APIs.
     outboundService: () => { throw new Error("REMOTE_REQUEST_FORBIDDEN"); },
   });
+  const mf = isolated.instance;
   try {
     const db = await mf.getD1Database("DB");
     const seed = readFileSync(new URL("./notices-canary-seed.sql", import.meta.url), "utf8")
@@ -264,7 +271,7 @@ test("ACK cuenta registros, no escrituras de índices, con D1 real efímera", as
     assert.ok(resumed.trace[0].rowsWritten > 0, "INSERT OR IGNORE puede escribir sin insertar un aviso");
     assert.equal((await db.prepare("SELECT count(*) AS n FROM notifications").first()).n, 10);
     assert.equal((await db.prepare("SELECT count(*) AS n FROM manual_event_push_queue").first()).n, 1);
-  } finally { await mf.dispose(); }
+  } finally { await isolated.dispose(); }
 });
 
 test("automatización: lotes de dos y concurrencia en Workerd/D1 local, sin red", async () => {
@@ -272,11 +279,12 @@ test("automatización: lotes de dos y concurrencia en Workerd/D1 local, sin red"
     write: false, format: "esm", platform: "browser", target: "es2022" });
   const databaseId = "11111111-1111-4111-8111-111111111111";
   const secret = "synthetic_local_notices_secret_1234567890";
-  const mf = new Miniflare({ modules: true, script: bundle.outputFiles[0].text, d1Databases: ["DB"],
+  const isolated = isolatedMiniflare({ modules: true, script: bundle.outputFiles[0].text, d1Databases: ["DB"],
     bindings: { NOTICES_ENABLED: "true", NOTICES_IMPORT_SECRET: secret,
       NOTICES_DATABASE_NAME: "docentetuc-notices-canary-1-2", NOTICES_DATABASE_ID: databaseId },
     outboundService: () => { throw new Error("REMOTE_REQUEST_FORBIDDEN"); },
   });
+  const mf = isolated.instance;
   try {
     const db = await mf.getD1Database("DB");
     const seed = readFileSync(new URL("./notices-canary-seed.sql", import.meta.url), "utf8")
@@ -306,5 +314,5 @@ test("automatización: lotes de dos y concurrencia en Workerd/D1 local, sin red"
     await db.prepare("UPDATE designation_tracking SET reminder_notified=0").run();
     assert.deepEqual(await invoke(), { ok: true, considered: 1, inserted: 0, processed: 1 });
     assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM notifications").first()).n, 3);
-  } finally { await mf.dispose(); }
+  } finally { await isolated.dispose(); }
 });

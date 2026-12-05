@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { getD1 } from "@/db";
+import { getPrivateD1 } from "@/db";
 import { hasCommunitySchema } from "@/lib/auth-schema";
 import { purgeExpiredCommunityContent, type CommunityDatabase } from "@/lib/community";
 
@@ -9,7 +9,7 @@ export async function POST(request: Request) {
   if (!env.CRON_SECRET || request.headers.get("x-docentetuc-cron") !== env.CRON_SECRET) {
     return Response.json({ error: "No autorizado." }, { status: 401 });
   }
-  const database = getD1();
+  const database = getPrivateD1();
   if (!await hasCommunitySchema(database)) return Response.json({ ok: true, skipped: "schema_unavailable" });
   try {
     const result = await purgeExpiredCommunityContent(database as unknown as CommunityDatabase);

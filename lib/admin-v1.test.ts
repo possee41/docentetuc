@@ -62,6 +62,18 @@ test("dashboard distingue documentos indexados de oportunidades vigentes", async
   } finally { raw.close(); }
 });
 
+test("dashboard separa identidad privada de catálogo público en bases distintas", async () => {
+  const privateStore = fixture(), publicStore = fixture();
+  try {
+    publicStore.raw.exec('DELETE FROM "user"; DELETE FROM community_moderators;');
+    publicStore.raw.exec(`INSERT INTO publications(id,kind,category,metadata,starts_at) VALUES('call:public','junta','Llamados abiertos','{}','2026-10-15T12:00:00Z');`);
+    const result = await adminDashboard(privateStore.database, publicStore.database, new Date("2026-10-13T12:00:00Z"));
+    assert.equal(result.counts.users, 2);
+    assert.equal(result.boardCounts.calls.indexed, 1);
+    assert.equal(result.counts.calls, 1);
+  } finally { privateStore.raw.close(); publicStore.raw.close(); }
+});
+
 test("admin V1 conserva 401, 403 y acceso exclusivo al rol admin", async () => {
   const { raw, database } = fixture();
   try {

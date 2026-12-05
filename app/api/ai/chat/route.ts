@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { getD1 } from "@/db";
+import { getD1, getPrivateD1 } from "@/db";
 import { AIProviderError, aiAnswerDisclosure, aiResponseCacheKey, aiSourceIssuesFor, buildAIContext, createAIProvider, detectIntent, publicAISources } from "@/lib/ai";
 import type { AIAgendaEntry, AIContextInput } from "@/lib/ai";
 import { authError, authBackendUnavailable, currentUser } from "@/lib/current-user";
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       return Response.json({ error: "DocenteTuc IA se encuentra temporalmente en configuración." }, { status: 503 });
     }
 
-    const db = getD1(), publicDb = getPublicReadDatabase(getD1, env as PublicAppSettings), bucket = `${user.userId}:${Math.floor(Date.now() / 900000)}`, expiresAt = new Date(Date.now() + 900000).toISOString();
+    const db = getPrivateD1(), publicDb = getPublicReadDatabase(getD1, env as PublicAppSettings), bucket = `${user.userId}:${Math.floor(Date.now() / 900000)}`, expiresAt = new Date(Date.now() + 900000).toISOString();
     await db.prepare("INSERT INTO ai_rate_limits (user_bucket, request_count, expires_at) VALUES (?, 1, ?) ON CONFLICT(user_bucket) DO UPDATE SET request_count=request_count+1").bind(bucket, expiresAt).run();
     const usage = await db.prepare("SELECT request_count FROM ai_rate_limits WHERE user_bucket=?").bind(bucket).first<{ request_count: number }>();
     if ((usage?.request_count || 0) > 10) return Response.json({ error: "Alcanzaste el límite temporal de consultas. Probá nuevamente en unos minutos." }, { status: 429 });

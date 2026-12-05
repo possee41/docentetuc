@@ -1,13 +1,11 @@
 // Runs in Node against isolated D1. A failed insert never marks its reminder sent.
-import { CONFIRMED_TRAINING_REMINDER_SQL } from "../lib/training.ts";
-
 const sources = [
   {
     table: "training_reminders", flag: "notified", touch: true, type: "CAPACITACION_ABRE",
-    select: `SELECT id,user_id,publication_id,opens_at,advance_minutes,remind_at FROM training_reminders WHERE notified=0 AND datetime(remind_at)<=datetime(?) AND ${CONFIRMED_TRAINING_REMINDER_SQL} ORDER BY remind_at,id LIMIT ?`,
+    select: "SELECT id,user_id,publication_id,opens_at,advance_minutes,remind_at FROM training_reminders WHERE notified=0 AND datetime(remind_at)<=datetime(?) ORDER BY remind_at,id LIMIT ?",
     key: (row) => `training-reminder:${row.id}:${row.opens_at}:${row.advance_minutes ?? 0}`,
-    where: `id=? AND remind_at=? AND notified=0 AND ${CONFIRMED_TRAINING_REMINDER_SQL}`,
-    args: (row, now) => [row.id, row.remind_at, now, now],
+    where: "id=? AND remind_at=? AND notified=0",
+    args: (row) => [row.id, row.remind_at],
     confirmedTraining: true,
   },
   {
@@ -46,15 +44,35 @@ function changedRows(result) {
   return changes;
 }
 
-export async function materializeExternalReminderBatch(db, { limit = 10, now = new Date() } = {}) {
+export async function materializeExternalReminderBatch(db, { limit = 10, now = new Date(), catalogDb = db } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !(now instanceof Date) || !Number.isFinite(now.getTime()))
     throw new Error("EXTERNAL_REMINDERS_INVALID");
   let remaining = limit, inserted = 0, processed = 0;
   const writes = [];
   for (const source of sources) {
     if (!remaining) break;
-    const due = await db.prepare(source.select).bind(now.toISOString(), ...(source.confirmedTraining ? [now.toISOString(), now.toISOString()] : []), remaining).all();
-    for (const row of due.results || []) {
+    const due = await db.prepare(source.select).bind(now.toISOString(), source.confirmedTraining ? Math.min(100, remaining * 10) : remaining).all();
+    let rows = due.results || [];
+    if (source.confirmedTraining && rows.length) {
+      const ids = [...new Set(rows.map(row => row.publication_id))];
+      const publications = await catalogDb.prepare(`SELECT id,normalized_status,metadata FROM publications WHERE id IN (${ids.map(() => "?").join(",")})`)
+        .bind(...ids).all();
+      const current = new Map((publications.results || []).map(row => [row.id, row]));
+      rows = rows.filter(row => {
+        const publication = current.get(row.publication_id);
+        if (!publication || ["CLOSED", "EXPIRED", "REMOVED_FROM_SOURCE"].includes(publication.normalized_status)) return false;
+        let metadata;
+        try { metadata = JSON.parse(publication.metadata || "{}"); } catch { return false; }
+        const dateValue = value => value == null ? null : Date.parse(value);
+        const ends = dateValue(metadata.courseEndsAt), closes = dateValue(metadata.registrationClosesAt), at = now.getTime();
+        return metadata.dateStatus === "confirmed" && metadata.registrationHasTime === true
+          && metadata.registrationOpensAt === row.opens_at
+          && Number(metadata.availablePreCapacity ?? 1) > 0
+          && (ends == null || Number.isFinite(ends) && ends >= at)
+          && (closes == null || Number.isFinite(closes) && closes >= at);
+      }).slice(0, remaining);
+    }
+    for (const row of rows) {
       const key = source.key(row);
       const args = source.args(row, now.toISOString());
       const notice = db.prepare(`INSERT OR IGNORE INTO notifications (user_id,publication_id,type,dedupe_key,scheduled_at)
@@ -66,7 +84,7 @@ export async function materializeExternalReminderBatch(db, { limit = 10, now = n
         .bind(...args, row.user_id, key);
       writes.push(notice, done);
     }
-    remaining -= (due.results || []).length;
+    remaining -= rows.length;
   }
   if (remaining) {
     const due = await db.prepare("SELECT id,user_id,title,starts_at,reminder_at,recurrence,reminder_minutes FROM manual_events WHERE reminder_notified=0 AND reminder_at IS NOT NULL AND datetime(reminder_at)<=datetime(?) ORDER BY reminder_at,id LIMIT ?")

@@ -24,7 +24,8 @@ async function authorized(header, secret) {
 const worker = { async fetch(request, env) {
   const url = new URL(request.url);
   if (url.pathname !== "/api/internal/notices/reminders") return reply({ error: "No encontrado." }, 404);
-  if (!env.DB || !env.NOTICES_IMPORT_SECRET || env.NOTICES_ENABLED !== "true") return reply({ error: "No configurado." }, 503);
+  const privateBackend = env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso";
+  if ((!env.DB && !privateBackend) || !env.NOTICES_IMPORT_SECRET || env.NOTICES_ENABLED !== "true") return reply({ error: "No configurado." }, 503);
   if (!await authorized(request.headers.get("authorization"), env.NOTICES_IMPORT_SECRET)) return reply({ error: "No autorizado." }, 401);
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
   if (Number(request.headers.get("content-length") || 0) > 1_000) return reply({ error: "Solicitud demasiado grande." }, 413);
@@ -35,16 +36,43 @@ const worker = { async fetch(request, env) {
     return reply({ error: "Operación inválida." }, 400);
   const limit = payload.limit ?? 10;
   if (!Number.isInteger(limit) || limit < 1 || limit > 10) return reply({ error: "Límite inválido." }, 400);
-  let identity;
+  let database;
   try {
-    identity = await env.DB.prepare("SELECT database_name,database_id FROM import_gateway_identity WHERE id=1").first();
-  } catch { return reply({ error: "D1 no disponible." }, 503); }
-  if (identity?.database_name !== env.NOTICES_DATABASE_NAME || identity?.database_id !== env.NOTICES_DATABASE_ID)
-    return reply({ error: "D1 incorrecta." }, 503);
+    if (privateBackend) {
+      const [{ createClient }, { privateDatabaseFor }] = await Promise.all([
+        import("@libsql/client/web"), import("../lib/private-database-factory.ts"),
+      ]);
+      database = privateDatabaseFor(env, createClient);
+      const url = env.TURSO_DATABASE_URL?.trim(), authToken = env.TURSO_READ_AUTH_TOKEN?.trim();
+      if (!url || !authToken) throw new Error("PUBLIC_CATALOG_NOT_CONFIGURED");
+      let parsed;
+      try { parsed = new URL(url.replace(/^libsql:/, "https:")); } catch { throw new Error("PUBLIC_CATALOG_URL_INVALID"); }
+      if (!parsed.hostname || !["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash
+        || parsed.protocol === "http:" && !["localhost", "127.0.0.1"].includes(parsed.hostname)) throw new Error("PUBLIC_CATALOG_URL_INVALID");
+      const client = createClient({ url, authToken });
+      database.catalogClient = client;
+      database.catalogDb = {
+        prepare(sql) {
+          let args = [];
+          return { bind(...values) { args = values; return { all: async () => {
+            const result = await client.execute({ sql, args });
+            return { results: result.rows };
+          } }; } };
+        },
+      };
+      await database.prepare("SELECT 1 FROM manual_event_push_queue LIMIT 1").first();
+    } else {
+      database = env.DB;
+      const identity = await database.prepare("SELECT database_name,database_id FROM import_gateway_identity WHERE id=1").first();
+      if (identity?.database_name !== env.NOTICES_DATABASE_NAME || identity?.database_id !== env.NOTICES_DATABASE_ID)
+        return reply({ error: "D1 incorrecta." }, 503);
+    }
+  } catch { return reply({ error: privateBackend ? "Base privada no disponible." : "D1 no disponible." }, 503); }
   try {
     // Deduplication, per-row confirmation and resumption stay in the shared routine.
-    const result = await materializeExternalReminderBatch(env.DB, { limit, now: new Date() });
+    const result = await materializeExternalReminderBatch(database, { limit, now: new Date(), catalogDb: database.catalogDb || database });
     return reply({ ok: true, ...result });
   } catch { return reply({ error: "Materialización fallida." }, 503); }
+  finally { database.catalogClient?.close(); }
 } };
 export default worker;

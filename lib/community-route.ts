@@ -1,10 +1,10 @@
-import { getD1 } from "@/db";
+import { getPrivateD1 } from "@/db";
 import { hasCommunityPreModerationSchema, hasCommunitySavedPostsSchema, hasCommunitySchema } from "@/lib/auth-schema";
 import { CommunityError, type CommunityDatabase } from "@/lib/community";
 
 export async function communityDatabase() {
   try {
-    const database = getD1();
+    const database = getPrivateD1();
     if (!await hasCommunitySchema(database)) throw new CommunityError("SCHEMA_UNAVAILABLE", 503);
     return database as unknown as CommunityDatabase;
   } catch (error) {

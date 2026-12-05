@@ -25,10 +25,12 @@ test("Turso hidrata publicaciones solo por IDs privados y no envía relaciones p
   assert.deepEqual(result.results.map(row => row.id), ["sime:1", "fdci:2"]);
 });
 
-test("modo D1 conserva la consulta relacional existente", async () => {
-  let query = "";
-  const privateDb = db(sql => { query = sql; return [{ id: "sime:1" }]; });
-  const result = await readPersonalPublications(privateDb, db(() => []), { PUBLIC_APP_BACKEND: "d1" }, "user-1");
-  assert.match(query, /UNION SELECT publication_id FROM training_reminders/);
+test("modo D1 también separa relaciones privadas de la consulta de publicaciones", async () => {
+  let privateQuery = "", publicQuery = "";
+  const privateDb = db(sql => { privateQuery = sql; return [{ publication_id: "sime:1" }]; });
+  const publicDb = db(sql => { publicQuery = sql; return [{ id: "sime:1" }]; });
+  const result = await readPersonalPublications(privateDb, publicDb, { PUBLIC_APP_BACKEND: "d1" }, "user-1");
+  assert.match(privateQuery, /UNION SELECT publication_id FROM training_reminders/);
+  assert.match(publicQuery, /FROM publications WHERE id IN/);
   assert.deepEqual(result.results, [{ id: "sime:1" }]);
 });

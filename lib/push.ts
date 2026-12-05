@@ -163,7 +163,7 @@ export function scheduledNotificationTypes(publication: PublicationRow, profile:
   return events;
 }
 
-export async function materializeScheduledNotifications(db: D1Database, now = new Date()) {
+export async function materializeScheduledNotifications(db: D1Database, now = new Date(), publicDb: D1Database = db) {
   let rowsWritten = 0;
   const count = (result: { meta?: { rows_written?: number } }) => { rowsWritten += Number(result.meta?.rows_written || 0); };
   count(await db.prepare("INSERT OR IGNORE INTO notifications (user_id, publication_id, type, dedupe_key, scheduled_at) SELECT user_id, publication_id, 'CAPACITACION_ABRE', 'training-reminder:' || id || ':' || opens_at || ':' || COALESCE(advance_minutes,0), ? FROM training_reminders WHERE notified=0 AND datetime(remind_at)<=datetime(?)").bind(now.toISOString(), now.toISOString()).run());
@@ -181,7 +181,7 @@ export async function materializeScheduledNotifications(db: D1Database, now = ne
     } else await db.prepare("UPDATE manual_events SET reminder_notified=1, updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?").bind(event.id, event.user_id).run();
   }
 
-  const publications = await db.prepare("SELECT id, kind, title, summary, level, area, junta, location, shift, character, circuit, source_circuit_raw, starts_at, ends_at, status, metadata, normalized_status FROM publications WHERE kind='capacitacion' AND normalized_status IN ('ACTIVE','UPCOMING') LIMIT 800").all<PublicationRow>();
+  const publications = await publicDb.prepare("SELECT id, kind, title, summary, level, area, junta, location, shift, character, circuit, source_circuit_raw, starts_at, ends_at, status, metadata, normalized_status FROM publications WHERE kind='capacitacion' AND normalized_status IN ('ACTIVE','UPCOMING') LIMIT 800").all<PublicationRow>();
   const upcomingTrainings = publications.results.filter((publication) => {
     const metadata = parseTrainingMetadata(publication.metadata);
     if (!metadata?.registrationOpensAt) return false;
@@ -209,20 +209,32 @@ export async function materializeScheduledNotifications(db: D1Database, now = ne
 
 type DeliveryRow = { notification_id: number; endpoint: string; user_id: string; p256dh: string; auth: string; expiration_time: number | null; type: string; title: string; publication_id: string; queued_at: string; scheduled_at: string | null; quiet_start: string; quiet_end: string; timezone: string; enabled: number; vacancies: number; trainings: number; commissions: number; reminders: number; date_changes: number; closing_soon: number; boards: number; designation_exact: number; designation_partial: number; designation_roles: number; attempts: number | null };
 
-export async function dispatchPushNotifications(db: D1Database, environment: PushEnvironment, now = new Date(), simulatedProvider?: NotificationProvider) {
+export async function dispatchPushNotifications(db: D1Database, environment: PushEnvironment, now = new Date(), simulatedProvider?: NotificationProvider, publicDb: D1Database = db) {
   if (!environment.VAPID_PUBLIC_KEY || !environment.VAPID_PRIVATE_KEY || !environment.VAPID_SUBJECT) throw new Error("VAPID_NOT_CONFIGURED");
   const provider = simulatedProvider ?? new WebPushProvider({ publicKey: environment.VAPID_PUBLIC_KEY!, privateKey: environment.VAPID_PRIVATE_KEY!, subject: environment.VAPID_SUBJECT! });
-  const rows = await db.prepare(`SELECT n.id notification_id, n.user_id, n.publication_id, n.type, n.scheduled_at, COALESCE(n.scheduled_at,n.created_at) queued_at, p.title, s.endpoint, s.p256dh, s.auth, s.expiration_time,
+  const noticeRows = await db.prepare(`SELECT n.id notification_id, n.user_id, n.publication_id, n.type, n.scheduled_at, COALESCE(n.scheduled_at,n.created_at) queued_at, s.endpoint, s.p256dh, s.auth, s.expiration_time,
     COALESCE(pref.enabled,1) enabled, COALESCE(pref.vacancies,1) vacancies, COALESCE(pref.trainings,1) trainings, COALESCE(pref.commissions,1) commissions,
     COALESCE(pref.reminders,1) reminders, COALESCE(pref.date_changes,1) date_changes, COALESCE(pref.closing_soon,1) closing_soon, COALESCE(pref.boards,0) boards,
     COALESCE(pref.designation_exact,1) designation_exact, COALESCE(pref.designation_partial,1) designation_partial, COALESCE(pref.designation_roles,1) designation_roles,
     COALESCE(pref.quiet_start,'22:00') quiet_start, COALESCE(pref.quiet_end,'07:00') quiet_end, COALESCE(pref.timezone,'America/Argentina/Buenos_Aires') timezone, d.attempts
-    FROM notifications n JOIN publications p ON p.id=n.publication_id JOIN push_subscriptions s ON s.user_id=n.user_id AND s.active=1
+    FROM notifications n JOIN push_subscriptions s ON s.user_id=n.user_id AND s.active=1
     LEFT JOIN push_preferences pref ON pref.user_id=n.user_id LEFT JOIN push_deliveries d ON d.endpoint=s.endpoint AND d.event_key='notice:' || n.id
     WHERE n.scheduled_at IS NOT NULL AND datetime(n.scheduled_at)<=datetime(?) AND datetime(n.created_at)>=datetime(s.created_at)
       AND (d.id IS NULL OR (d.status='failed' AND d.attempts<3 AND (d.next_attempt_at IS NULL OR datetime(d.next_attempt_at)<=datetime(?)))
         OR (d.status='pending' AND d.attempts<3 AND datetime(d.attempted_at)<=datetime(?,'-10 minutes')))
-    ORDER BY n.scheduled_at LIMIT ${PUSH_DELIVERY_BATCH_SIZE}`).bind(now.toISOString(), now.toISOString(), now.toISOString()).all<DeliveryRow>();
+    ORDER BY n.scheduled_at LIMIT ${PUSH_DELIVERY_BATCH_SIZE}`).bind(now.toISOString(), now.toISOString(), now.toISOString()).all<Omit<DeliveryRow, "title">>();
+  const publicationIds = [...new Set(noticeRows.results.map(row => row.publication_id))];
+  const titles = new Map<string, string>();
+  for (let offset = 0; offset < publicationIds.length; offset += 400) {
+    const batch = publicationIds.slice(offset, offset + 400);
+    const catalog = await publicDb.prepare(`SELECT id,title FROM publications WHERE id IN (${batch.map(() => "?").join(",")})`)
+      .bind(...batch).all<{ id: string; title: string }>();
+    for (const row of catalog.results) titles.set(row.id, row.title);
+  }
+  const rows: { results: DeliveryRow[] } = { results: noticeRows.results.flatMap(row => {
+    const title = titles.get(row.publication_id);
+    return title ? [{ ...row, title }] : [];
+  }) };
   const eventRows = await db.prepare(`SELECT q.id notification_id, q.user_id, 'manual:' || q.event_id publication_id, 'AGENDA_RECORDATORIO' type, q.created_at queued_at, q.title,
     s.endpoint, s.p256dh, s.auth, s.expiration_time, COALESCE(pref.enabled,1) enabled, COALESCE(pref.vacancies,1) vacancies, COALESCE(pref.trainings,1) trainings,
     COALESCE(pref.commissions,1) commissions, COALESCE(pref.reminders,1) reminders, COALESCE(pref.date_changes,1) date_changes, COALESCE(pref.closing_soon,1) closing_soon,

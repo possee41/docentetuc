@@ -1,4 +1,4 @@
-import { getD1 } from "@/db";
+import { getPrivateD1 } from "@/db";
 import { hasAccountIdentitySchema, hasInstallationCredentialsSchema } from "@/lib/auth-schema";
 import { changedRows, installationDataDeletionStatements, installationProofCookies, installationProofFor } from "@/lib/installation-ownership";
 import { validInstallationId } from "@/lib/identity-link";
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function DELETE(request: Request) {
   if (!isSameOriginMutation(request)) return Response.json({ error: "Solicitud no válida." }, { status: 403 });
   try {
-    const db = getD1(), deviceId = request.headers.get("x-docentetuc-device") || "";
+    const db = getPrivateD1(), deviceId = request.headers.get("x-docentetuc-device") || "";
     if (!validInstallationId(deviceId)) return Response.json({ error: "No se pudo identificar esta instalación." }, { status: 400 });
     if (!await hasInstallationCredentialsSchema(db) || !await hasAccountIdentitySchema(db)) return Response.json({ error: "La eliminación segura de esta instalación todavía no está habilitada." }, { status: 503 });
     if (await installationProofFor(db, request, deviceId) !== "valid") return Response.json({ error: "No se pudo verificar la propiedad de esta instalación. No se borró ningún dato." }, { status: 403 });
