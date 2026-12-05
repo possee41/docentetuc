@@ -41,8 +41,8 @@ El código conserva adaptadores D1 para transición y rollback; la evidencia de 
 ## Secuencia operativa pendiente
 
 1. Revisar y aprobar el PR de este candidato. Antes de una migración, los gates de workflows deben estar presentes en la rama por defecto; el verificador de Apply lee y exige esa referencia. No usar bypass.
-2. Autorizar el despliegue del release que incorpora las compuertas en los cinco Workers. El despliegue por sí solo conserva los procesos cerrados; habilita el gate de mantenimiento del código.
-3. Configurar `D1_TURSO_MIGRATION_FREEZE=true` y `DOCENTETUC_MAINTENANCE_MODE=true` en los cinco Workers. Una comprobación de Apply debe confirmar flag, ejecuciones vacías, contenido activo con gate y budgets frescos antes de exportar. Cualquier Worker sin gate detiene la operación.
+2. Autorizar el despliegue del release que incorpora las compuertas en los siete Workers escritores. El despliegue por sí solo conserva los procesos cerrados; habilita el gate de mantenimiento del código.
+3. Configurar `D1_TURSO_MIGRATION_FREEZE=true` y `DOCENTETUC_MAINTENANCE_MODE=true` en los siete Workers. Una comprobación de Apply debe confirmar flag, ejecuciones vacías, contenido activo con gate y budgets frescos antes de exportar. Cualquier Worker sin gate detiene la operación.
 4. Esperar Analytics D1 suficientemente fresca y con margen conservador sobre el límite de cuota; no sustituir intervalos faltantes por cero. Mantener límites `D1_TURSO_MAX_ROWS=750000` y `D1_TURSO_MAX_BYTES=200000000`; el recuento y los bytes del dump se vuelven a controlar localmente antes de importar.
 5. Confirmar que el runtime Cloudflare dispone del secreto de lectura pública `TURSO_READ_AUTH_TOKEN` ya autorizado. El token de sincronización del workflow se mantiene separado para las escrituras del importador.
 6. Ejecutar el workflow `turso-public-catalog-migrate.yml` desde la rama revisada con `mode=diagnose`, `execute=false`. Solo cuando ambos preflights y el diagnóstico estén frescos y `READY_FOR_REVIEW`, autorizar una corrida `mode=migrate`, `execute=true` en Apply. No iniciar mientras Cloudflare siga bloqueado.
@@ -59,4 +59,4 @@ El código conserva adaptadores D1 para transición y rollback; la evidencia de 
 
 ## CI del candidato
 
-El primer chequeo del PR detectó un cambio esperado en la huella estricta del inventario: se añadieron tres workflows de escritura con el gate de freeze y el smoke sintético de importadores. La ruta/inventario de permisos no cambió. Se actualizó únicamente el SHA-256 revisado; los recuentos de rutas y rutas que conservan adaptadores D1 siguen en 43/43. Se debe volver a ejecutar la auditoría en CI.
+El primer chequeo del PR detectó un cambio esperado en la huella estricta del inventario: se añadieron tres workflows de escritura con el gate de freeze y el smoke sintético de importadores. La ruta/inventario de permisos no cambió. Se actualizó únicamente el SHA-256 revisado; los recuentos de rutas y rutas que conservan adaptadores D1 siguen en 43/43. La prueba local estricta pasó 6/6 y el chequeo del PR pasó en [run 47512483948](https://github.com/possee41/docentetuc/actions/runs/47512483948); el push asociado también pasó en [run 47512480813](https://github.com/possee41/docentetuc/actions/runs/47512480813).
