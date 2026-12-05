@@ -21,6 +21,7 @@
     }
   },
   "vars": {
+    "DOCENTETUC_MAINTENANCE_MODE": "false",
     "DAILY_SOURCES_ENABLED": "false",
     "NEWS_PRODUCTION_ENABLED": "false",
     "DAILY_RECEIVER_NAME": "docentetuc-news-production-1-2",

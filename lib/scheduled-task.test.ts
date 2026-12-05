@@ -74,6 +74,18 @@ test("retención y push tienen invocaciones distintas; el disparador de sync ret
   await assert.rejects(runScheduledTask(config.triggers.crons[0], "", async () => Response.json({ ok: true })), /CRON_SECRET_NOT_CONFIGURED/);
 });
 
+test("el freeze de mantenimiento detiene Cron antes de validar secretos o acceder a APIs", async () => {
+  let dispatched = 0;
+  const scheduled = createScheduledHandler(async () => { dispatched++; return Response.json({ ok: true }); });
+  assert.equal(await scheduled({ cron: "1 * * * *" }, { DOCENTETUC_MAINTENANCE_MODE: "true" }, {} as never), "maintenance-paused");
+  assert.equal(dispatched, 0);
+  assert.equal(await runScheduledTask("2-57/5 * * * *", "", async () => {
+    dispatched++;
+    return Response.json({ ok: true });
+  }, false, "worker", true), "maintenance-paused");
+  assert.equal(dispatched, 0);
+});
+
 test("un fallo de retención no impide la invocación posterior de push", async () => {
   await assert.rejects(runScheduledTask("1 * * * *", "synthetic-secret", async () => new Response(null, { status: 503 })),
     /SCHEDULED_RETENTION_503/);

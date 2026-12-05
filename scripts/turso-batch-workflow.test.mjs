@@ -46,7 +46,7 @@ test("diagnose is Apply-protected and cannot enter a write job",()=>{
   assert.match(diagnose,/D1_TURSO_EXECUTE: 'false'/);
   assert.match(diagnose,/D1_EXPORT_TOKEN: \$\{\{ secrets\.D1_EXPORT_TOKEN \}\}/);
   assert.match(diagnose,/TURSO_PRIVATE_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PRIVATE_AUTH_TOKEN \}\}/);
-  assert.match(diagnose,/TURSO_PUBLIC_AUTH_TOKEN: \$\{\{ secrets\.TURSO_READ_AUTH_TOKEN \}\}/);
+  assert.match(diagnose,/TURSO_PUBLIC_AUTH_TOKEN: \$\{\{ secrets\.TURSO_SYNC_AUTH_TOKEN \}\}/);
   assert.match(diagnose,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.D1_EXPORT_TOKEN \}\}/);
   assert.match(diagnose,/diagnose-d1-turso-migration\.mjs/);
   assert.doesNotMatch(diagnose,/wrangler d1 export|d1:migrate-to-turso|run-public-catalog-turso-transfer|executeMultiple|\.batch\(/);

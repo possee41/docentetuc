@@ -208,7 +208,7 @@ const vars = {
   VAPID_PUBLIC_KEY: "synthetic", VAPID_PRIVATE_KEY: "synthetic", VAPID_SUBJECT: "mailto:test@example.invalid",
 };
 
-let worker;
+let worker, frozenWorker;
 const fetchWithTimeout = async (worker, input, init) => {
   let timer;
   try {
@@ -331,6 +331,28 @@ try {
   assert.equal(Number(privateRows.rows[0].events), 1);
   assert.equal(Number(privateRows.rows[0].tracking), 1);
   assert.equal(Number(privateRows.rows[0].posts), 1);
+  const publicRequestsBeforeFreeze = queryRequests, privateRequestsBeforeFreeze = privateSqlRequests;
+  frozenWorker = await unstable_dev("dist/server/worker-entry.mjs", {
+    config: "wrangler.d1-independent.local.jsonc", local: true, bundle: true,
+    ip: "127.0.0.1", port: 0, inspectorPort: 0, vars: { ...vars, DOCENTETUC_MAINTENANCE_MODE: "true" }, logLevel: "none",
+    experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
+  });
+  const frozenHome = await fetchWithTimeout(frozenWorker, "https://docentetuc.local/");
+  assert.equal(frozenHome.status, 200, "the maintenance gate leaves the static public shell available");
+  const frozenNews = await fetchWithTimeout(frozenWorker, "https://docentetuc.local/api/news");
+  assert.equal(frozenNews.status, 503, "maintenance rejects API reads before accessing either database");
+  const frozenWrite = await fetchWithTimeout(frozenWorker, "https://docentetuc.local/api/app", {
+    method: "POST", headers: { cookie: accountA.cookie, origin: "https://docentetuc.local", "content-type": "application/json" },
+    body: JSON.stringify({ action: "save_event", id: "must-not-write", title: "Freeze test" }),
+  });
+  assert.equal(frozenWrite.status, 503, "maintenance rejects private writes before authentication or database access");
+  const frozenLogin = await fetchWithTimeout(frozenWorker, "https://docentetuc.local/api/auth/sign-up/email", {
+    method: "POST", headers: { origin: "https://docentetuc.local", "content-type": "application/json" },
+    body: JSON.stringify({ email: "freeze@example.invalid", password: "synthetic-password-123", name: "Frozen" }),
+  });
+  assert.equal(frozenLogin.status, 503, "maintenance rejects session and account mutations");
+  assert.equal(queryRequests, publicRequestsBeforeFreeze, "freeze must not access Turso public");
+  assert.equal(privateSqlRequests, privateRequestsBeforeFreeze, "freeze must not access Turso private");
   console.log(JSON.stringify({ ok: true, d1Binding: "absent", worker: "workerd", syntheticSql: "SQLite via local Hrana HTTP", routes: {
     home: home.status, search: search.status, publicApp: publicApp.status, trainings: trainings.status, sime: sime.status,
     padrones: padrones.status, comunicados: comunicados.status, llamados: llamados.status, revisions: revisions.status,
@@ -338,9 +360,11 @@ try {
     communityFeed: communityFeed.status, adminDenied: adminDenied.status, adminAllowed: adminAllowed.status, adminModeration: review.status,
     aiWithoutProvider: aiWithoutProvider.status, retention: retention.status, push: push.status, publicDbUnavailable: unavailableNews.status,
   }, budgetApiChecks: { usage: usageCalls, subscription: subscriptionCalls, missingMetricsBlockedBeforeSql: blockedRetention.status === 503 },
+  maintenanceFreeze: { shell: frozenHome.status, api: frozenNews.status, privateWrite: frozenWrite.status, authMutation: frozenLogin.status, databaseAccessesDuringFreeze: 0 },
   privateDataEffects: { users: Number(privateRows.rows[0].users), events: Number(privateRows.rows[0].events), tracking: Number(privateRows.rows[0].tracking), communityPosts: Number(privateRows.rows[0].posts), crossUserIsolation: "passed", adminAuthorization: "passed" },
   syntheticSqlRequests: queryRequests, publicPrivateSchemaIsolation: "passed" }));
 } finally {
+  await frozenWorker?.stop();
   await worker?.stop();
   await new Promise((resolve) => server.close(resolve));
   databases.private.close();

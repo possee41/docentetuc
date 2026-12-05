@@ -1,11 +1,14 @@
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
+import ts from "typescript";
+import { listD1ActiveWorkflowRuns, verifyD1WriterWorkflowGates } from "./d1-writer-workflow-gates.mjs";
 
 export const EXPECTED_MIGRATION_CAPS = Object.freeze({ rows: 750_000, bytes: 200_000_000 });
 export const FREEZE_WORKERS = Object.freeze([
   "docentetuc", "docentetuc-import-1-2", "docentetuc-juntas-1-2",
   "docentetuc-news-production-1-2", "docentetuc-notices-1-2",
+  "docentetuc-sources-1-2", "docentetuc-fdci-receiver-1-1",
 ]);
 const API = "https://api.cloudflare.com/client/v4";
 const fail = (code) => { throw new Error(code); };
@@ -47,16 +50,28 @@ async function readLimitedText(response, limit = 25 * 1024 * 1024) {
 }
 
 export function detectMaintenanceGate(source, workerName) {
-  const code = String(source || "");
-  const guards = [...code.matchAll(/if\s*\(([^{};]*)\)\s*return\s*([^;]*);/g)];
-  const matchingGuard = guards.find(([, condition, response]) =>
-    /DOCENTETUC_MAINTENANCE_MODE\s*===?\s*["']true["']/.test(condition) &&
-    (/\b503\b|MAINTENANCE_MODE/.test(response)));
-  const maintenanceRead = /DOCENTETUC_MAINTENANCE_MODE/.test(code);
-  const enabledCheck = Boolean(matchingGuard);
-  const maintenanceResponse = Boolean(matchingGuard);
-  const requestScope = workerName !== "docentetuc" || Boolean(matchingGuard && /startsWith\s*\(["']\/api\/["']\)/.test(matchingGuard[1]));
-  return { implemented: maintenanceRead && enabledCheck && maintenanceResponse && requestScope,
+  const code = String(source || ""), syntax = ts.createSourceFile("worker.js", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let maintenanceRead = false, enabledCheck = false, maintenanceResponse = false, requestScope = workerName !== "docentetuc";
+  const visit = node => {
+    if (ts.isIfStatement(node)) {
+      const condition = node.expression.getText(syntax);
+      const checksFlag = /\.DOCENTETUC_MAINTENANCE_MODE\s*===?\s*["']true["']/.test(condition);
+      if (checksFlag) {
+        maintenanceRead = true;
+        enabledCheck = true;
+        if (workerName !== "docentetuc" || /pathname\.startsWith\s*\(["']\/api\/["']\)/.test(condition)) requestScope = true;
+        const statements = ts.isBlock(node.thenStatement) ? node.thenStatement.statements : [node.thenStatement];
+        for (const statement of statements) {
+          if (!ts.isReturnStatement(statement) || !statement.expression) continue;
+          const response = statement.expression.getText(syntax);
+          if (/MAINTENANCE_MODE|Mantenimiento\./.test(response) && (/\b503\b/.test(response) || /status\s*:\s*503/.test(response))) maintenanceResponse = true;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(syntax);
+  return { implemented: maintenanceRead && enabledCheck && maintenanceResponse && requestScope && syntax.parseDiagnostics.length === 0,
     maintenanceRead, enabledCheck, maintenanceResponse, requestScope };
 }
 
@@ -147,7 +162,7 @@ function summarizeTursoBudget(report, reservationSetup) {
     reservationSetup: reservationSetup || "unknown", metrics };
 }
 
-async function checkWorker({ name, account, token, fetcher }) {
+export async function checkWorker({ name, account, token, fetcher }) {
   const root = `${API}/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(name)}`;
   const settings = await get(fetcher, `${root}/settings`, token);
   const bindings = settings.payload?.result?.bindings;
@@ -205,7 +220,12 @@ export async function diagnoseD1Turso({ env = process.env, fetcher = fetch, clie
   const metadataUrl = account && databaseId ? `${API}/accounts/${encodeURIComponent(account)}/d1/database/${encodeURIComponent(databaseId)}?fields=uuid,name,file_size` : null;
   const metadataReply = metadataUrl && d1Token ? await get(fetcher, metadataUrl, d1Token) : { status: null, payload: null };
   const metadata = metadataReply.payload?.result;
-  const metadataIdentityMatches = metadataReply.payload?.success === true && metadata?.uuid === databaseId && metadata?.name === databaseName;
+  // UUID is the immutable database identity. A configured name is an optional
+  // secondary assertion; an unset display-name variable does not negate a
+  // successful UUID match, while a configured mismatch still blocks.
+  const metadataUuidMatches = metadataReply.payload?.success === true && Boolean(databaseId) && metadata?.uuid === databaseId;
+  const metadataNameMatches = databaseName ? metadata?.name === databaseName : null;
+  const metadataIdentityMatches = metadataUuidMatches && metadataNameMatches !== false;
   const metadataSize = Number.isSafeInteger(metadata?.file_size) && metadata.file_size >= 0 ? metadata.file_size : null;
   const metadataWithinByteCap = metadataSize !== null && bytesCap !== null ? metadataSize <= bytesCap : null;
   const targetsSeparated = normalizeTarget(env.TURSO_PUBLIC_DATABASE_URL) !== null && normalizeTarget(env.TURSO_PRIVATE_DATABASE_URL) !== null &&
@@ -222,41 +242,40 @@ export async function diagnoseD1Turso({ env = process.env, fetcher = fetch, clie
   const cfToken = env.CLOUDFLARE_API_TOKEN || d1Token;
   const ghToken = env.GH_TOKEN || env.GITHUB_TOKEN;
   const repo = env.GITHUB_REPOSITORY || "";
-  const githubBase = `https://api.github.com/repos/${repo}`;
-  const ghHeaders = { Authorization: `Bearer ${ghToken || ""}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
-  const readGitHub = async (url) => {
-    try {
-      const response = await fetcher(url, { method: "GET", headers: ghHeaders, signal: AbortSignal.timeout(15_000) });
-      let payload = null;
-      if (response.ok) { try { payload = await response.json(); } catch {} }
-      return { status: statusOf(response), payload };
-    } catch { return { status: null, payload: null }; }
-  };
-  const [freezeVariable, variables, activeRuns] = ghToken && repo === "possee41/docentetuc" ? await Promise.all([
-    readGitHub(`${githubBase}/actions/variables/D1_TURSO_MIGRATION_FREEZE`),
-    readGitHub(`${githubBase}/actions/variables?per_page=100`),
-    readGitHub(`${githubBase}/actions/runs?status=in_progress&per_page=100`),
-  ]) : [{ status: null }, { status: null }, { status: null }];
-  const otherRuns = Array.isArray(activeRuns.payload?.workflow_runs) && Number(activeRuns.payload?.total_count) <= 100
-    ? activeRuns.payload.workflow_runs.filter(run => String(run.id) !== String(env.GITHUB_RUN_ID)).length : null;
-  const variablesComplete = Array.isArray(variables.payload?.variables) && Number(variables.payload?.total_count) <= 100;
-  const enabledFlags = variablesComplete
-    ? variables.payload.variables.filter(item => /_ENABLED$/.test(item.name) && String(item.value).toLowerCase() === "true").length : null;
+  const activeRuns = ghToken && repo === "possee41/docentetuc"
+    ? await listD1ActiveWorkflowRuns({ repo, token: ghToken, currentRunId: env.GITHUB_RUN_ID, fetcher })
+    : { available: false, reason: "CONFIGURATION_UNAVAILABLE", checkedStatuses: [], activeCount: null, httpStatus: null };
+  const writerWorkflowGates = ghToken && repo === "possee41/docentetuc"
+    ? await verifyD1WriterWorkflowGates({ repo, defaultBranch: env.GITHUB_DEFAULT_BRANCH, token: ghToken, fetcher })
+    : { verified: false, reason: "CONFIGURATION_UNAVAILABLE", checked: 0, missing: [] };
+  const otherRuns = activeRuns.available ? activeRuns.activeCount : null;
+  const freezeContextValue = env.D1_TURSO_MIGRATION_FREEZE;
+  const freezeContextAvailable = freezeContextValue === "true" || freezeContextValue === "false";
+  const enabledFlags = null; // The runtime diagnostic no longer reads repository variables via REST.
   const workers = cfToken && account ? await Promise.all(FREEZE_WORKERS.map(name => checkWorker({ name, account, token: cfToken, fetcher }))) : [];
   const workersSettingsReadable = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.settingsReadable);
   const workersCodeReadable = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.contentReadable && worker.deploymentVersionVerified);
-  const freezeVerifierPermissions = { githubVariablesRead: variables.status === 200 && variablesComplete,
-    githubWorkflowRunsRead: activeRuns.status === 200 && otherRuns !== null,
+  const freezeVerifierPermissions = { githubTokenAvailable: Boolean(ghToken), githubVariablesRead: null,
+    githubVariableRestReadRequired: false,
+    githubWorkflowRunsRead: activeRuns.available && otherRuns !== null,
+    githubWorkflowRunsReason: activeRuns.reason,
+    githubWorkflowRunStatusesChecked: activeRuns.checkedStatuses,
+    writerWorkflowFreezeGatesVerified: writerWorkflowGates.verified,
+    writerWorkflowFreezeGateFilesChecked: writerWorkflowGates.checked,
+    writerWorkflowFreezeGateReason: writerWorkflowGates.reason,
+    githubWorkflowRunsHttp: activeRuns.httpStatus ?? (activeRuns.available ? 200 : null),
     cloudflareSettingsReadEffective: workersSettingsReadable,
     cloudflareCodeReadEffective: workersCodeReadable,
     cloudflareSettingsAndCodeRead: workersSettingsReadable && workersCodeReadable,
-    freezeFlagConfigured: freezeVariable.status === 200,
-    freezeFlagEnabled: freezeVariable.payload?.value === "true",
+    freezeFlagContextAvailable: freezeContextAvailable,
+    freezeFlagContextStatus: freezeContextAvailable ? "available" : "unavailable_or_invalid",
+    freezeFlagConfigured: freezeContextAvailable,
+    freezeFlagEnabled: freezeContextValue === "true",
     enabledAutomationFlags: enabledFlags, otherActiveRuns: otherRuns };
   const d1ChecksOk = tokenActive && metadataIdentityMatches && metadataSize !== null && metadataWithinByteCap === true;
   const readBudgetOk = cloudflareBudget.available && cloudflareBudget.allowed && cloudflareBudget.capCovered;
   const workersCodeOk = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.effectiveGateVerified);
-  const githubPermissionOk = freezeVerifierPermissions.githubVariablesRead && freezeVerifierPermissions.githubWorkflowRunsRead;
+  const githubPermissionOk = freezeVerifierPermissions.githubTokenAvailable && freezeVerifierPermissions.githubWorkflowRunsRead;
   const cloudflarePermissionOk = workersSettingsReadable;
   const ready = limits.rows.matches && limits.bytes.matches && d1ChecksOk && targetsSeparated && publicTurso.connected && privateTurso.connected &&
     readBudgetOk && tursoBudget.allowed && githubPermissionOk && cloudflarePermissionOk && workersCodeOk;
@@ -265,18 +284,21 @@ export async function diagnoseD1Turso({ env = process.env, fetcher = fetch, clie
     execution: { mode: "diagnose", execute: false, databaseMutationAttempted: false, sqlIssuedToD1: false, d1ExportStarted: false },
     limits: { ...limits, d1MetadataFileSizeBytes: metadataSize, d1MetadataWithinByteCap: metadataWithinByteCap,
       currentD1RowCountMeasured: false, exportByteCountMeasured: false, enforcedByMigrationExecutor: true },
-    d1: { exportTokenActive: tokenActive, exportTokenVerifyHttp: tokenValidation.status,
-      metadataHttp: metadataReply.status, metadataIdentityMatches, fileSizeBytes: metadataSize },
+    d1: { accountConfigured: Boolean(account), databaseIdConfigured: Boolean(databaseId), databaseNameConfigured: Boolean(databaseName),
+      exportTokenConfigured: Boolean(d1Token), exportTokenActive: tokenActive, exportTokenVerifyHttp: tokenValidation.status,
+      metadataHttp: metadataReply.status, metadataUuidMatches, metadataNameMatches, metadataIdentityMatches, fileSizeBytes: metadataSize },
     destinations: { separated: targetsSeparated,
-      public: { connected: publicTurso.connected, query: publicTurso.query || null, rowsReturned: publicTurso.rowsReturned || null,
+      public: { endpointConfigured: Boolean(env.TURSO_PUBLIC_DATABASE_URL), tokenConfigured: Boolean(env.TURSO_PUBLIC_AUTH_TOKEN),
+        connected: publicTurso.connected, query: publicTurso.query || null, rowsReturned: publicTurso.rowsReturned || null,
         latencyMs: publicTurso.latencyMs, reason: publicTurso.reason || null },
-      private: { connected: privateTurso.connected, query: privateTurso.query || null, rowsReturned: privateTurso.rowsReturned || null,
+      private: { endpointConfigured: Boolean(env.TURSO_PRIVATE_DATABASE_URL), tokenConfigured: Boolean(env.TURSO_PRIVATE_AUTH_TOKEN),
+        connected: privateTurso.connected, query: privateTurso.query || null, rowsReturned: privateTurso.rowsReturned || null,
         latencyMs: privateTurso.latencyMs, reason: privateTurso.reason || null } },
     budgets: { cloudflare: cloudflareBudget, turso: tursoBudget,
       cloudflareWorkflowResult: env.CLOUDFLARE_PREFLIGHT_RESULT || "unknown", tursoWorkflowResult: env.TURSO_PREFLIGHT_RESULT || "unknown" },
     freezeVerifierPermissions: { ...freezeVerifierPermissions, githubReadEffective: githubPermissionOk,
       cloudflareReadEffective: cloudflarePermissionOk, readyToFreeze: githubPermissionOk && cloudflarePermissionOk &&
-        freezeVerifierPermissions.freezeFlagEnabled && enabledFlags === 0 && otherRuns === 0 &&
+        freezeVerifierPermissions.freezeFlagEnabled && writerWorkflowGates.verified && activeRuns.available && otherRuns === 0 &&
         workers.every(worker => worker.maintenanceBinding.enabled && worker.maintenanceBinding.activeVersionEnabled && worker.effectiveGateVerified) },
     workers, decision: ready ? "READY_FOR_REVIEW" : "BLOCKED" };
   return report;

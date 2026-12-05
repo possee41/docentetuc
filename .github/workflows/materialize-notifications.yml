@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   materialize:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/1.2-sync-integration'
+    if: github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && github.ref == 'refs/heads/feat/1.2-sync-integration'
     runs-on: ubuntu-latest
     environment: fdci-pilot
     timeout-minutes: 10

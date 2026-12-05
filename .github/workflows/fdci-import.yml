@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   import:
-    if: github.repository == 'possee41/docentetuc'
+    if: github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE != 'true'
     runs-on: ubuntu-latest
     environment: fdci-import
     timeout-minutes: 10

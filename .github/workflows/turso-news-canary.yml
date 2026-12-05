@@ -127,7 +127,7 @@ jobs:
         with: { name: paired-news-canary-preflight, path: provider-reports/*.json, if-no-files-found: error }
 
   transfer-page:
-    if: inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    if: inputs.execute == true && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
     needs: [identity, cloudflare, turso, paired-preflight]
     runs-on: ubuntu-latest
     environment: turso-news-canary-apply

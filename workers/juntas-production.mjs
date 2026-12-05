@@ -7,6 +7,7 @@ const reply=(status,error)=>Response.json({error},{status,headers:{'Cache-Contro
 const juntasProduction = {async fetch(request,env){
   const url=new URL(request.url);
   if(url.origin!==origin||!paths.has(url.pathname))return reply(404,'NOT_FOUND');
+  if(env.DOCENTETUC_MAINTENANCE_MODE==='true')return reply(503,'MAINTENANCE_MODE');
   if(env.IMPORT_DATABASE_ID!=='baaf5886-0123-4948-96da-aa7106424549'||env.IMPORT_DATABASE_NAME!=='docentetuc-db'||
      env.IMPORT_GATE_ALLOWED_SOURCE!=='juntas'||env.IMPORT_GATE_ENABLED!=='false'||env.IMPORT_GATE_LEASE_REQUIRED!=='true')return reply(503,'JUNTAS_CLOSED');
   let close=false;

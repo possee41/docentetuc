@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   preflight:
-    if: github.repository == 'possee41/docentetuc' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.JUNTAS_PRODUCTION_ENABLED == 'true' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.JUNTAS_DAILY_ENABLED == 'true'))
+    if: github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.JUNTAS_PRODUCTION_ENABLED == 'true' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.JUNTAS_DAILY_ENABLED == 'true'))
     runs-on: ubuntu-latest
     outputs:
       runtime_sha: ${{ steps.validate.outputs.runtime_sha }}

@@ -113,8 +113,8 @@ export async function storeFdciBatch(db, items, owner, delta, { canonicalTurso =
     item.circuitConfidence, item.startsAt, item.endsAt, item.status, item.officialUrl,
     item.metadata, item.contentHash, item.sourceUpdatedAt, item.registrationOpenAt,
     item.registrationCloseAt, item.expiresAt, item.status, item.normalizedStatus, now, now,
-    ...(owner ? [owner] : []),
-    ...(delta ? [item.id, item.contentHash, delta.version, delta.revision] : []),
+    ...(sql === FENCED_UPSERT || sql === DELTA_UPSERT ? [owner] : []),
+    ...(sql === DELTA_UPSERT ? [item.id, item.contentHash, delta.version, delta.revision] : []),
   ));
   const written = statements.length ? await db.batch(statements) : [];
   const applied = written.map((result) => Number(result.meta?.rows_written || 0) > 0);
@@ -133,6 +133,7 @@ export async function storeFdciBatch(db, items, owner, delta, { canonicalTurso =
 // Internal module entry only: the gateway has already authenticated this exact
 // request. It is not selected by any header, URL or payload supplied by HTTP.
 export async function receiveAuthenticatedFdci(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return reply({ error: "MAINTENANCE_MODE" }, 503);
   if (new URL(request.url).pathname !== "/api/internal/fdci-import") return reply({ error: "No encontrado." }, 404);
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
   const canonicalTurso = isTursoPublicOwner(env, SOURCE);
@@ -178,6 +179,7 @@ export async function receiveAuthenticatedFdci(request, env) {
 }
 
 const worker = { async fetch(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return reply({ error: "MAINTENANCE_MODE" }, 503);
   if (new URL(request.url).pathname !== "/api/internal/fdci-import") return reply({ error: "No encontrado." }, 404);
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
   if (!env.FDCI_IMPORT_SECRET || (!env.DB && !isTursoPublicOwner(env, SOURCE))) return reply({ error: "Receptor no configurado." }, 503);

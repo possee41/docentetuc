@@ -167,3 +167,67 @@ test("el modo privado lee el outbox Turso sin D1 y mantiene el límite aunque Tu
   assert.equal(calls.source[1].sql.startsWith("DELETE FROM turso_public_catalog_outbox"), true);
   assert.equal(calls.closed, 2);
 });
+
+test("un fallo del segundo batch conserva el outbox y reintenta hasta converger sin duplicados", async () => {
+  const body = "sintético ".repeat(60_000);
+  const event = (id, newsId) => ({ id, entity_type: "news_item", entity_id: newsId, operation: "upsert",
+    payload_json: JSON.stringify({ id: newsId, origin_publication_id: null, status: "published", editorial_title: newsId,
+      editorial_summary: "Resumen sintético", editorial_body: body, topic: null, relevance: "informativa", featured: 0,
+      valid_from: null, valid_until: null, published_at: "2026-12-05T12:00:00Z", replaced_by_news_id: null,
+      hero_image_url: null, hero_image_alt: null, hero_image_credit: null, hero_image_source_url: null,
+      hero_image_rights_note: null, hero_image_rights_url: null, created_at: "2026-12-05T12:00:00Z", updated_at: "2026-12-05T12:00:00Z" }) });
+  const events = [event(1, "news:replay-1"), event(2, "news:replay-2")], acknowledged = new Set(), projected = new Map();
+  const calls = { targetBatches: [], sourceAcks: 0, appliedIds: [] };
+  let failSecondBatch = true;
+  const createClient = ({ url }) => {
+    if (url === "private") return {
+      async execute(statement) {
+        if (statement.sql.startsWith("SELECT")) return { rows: events.filter(item => !acknowledged.has(item.id)), rowsRead: events.length };
+        if (statement.sql.startsWith("DELETE FROM turso_public_catalog_outbox")) {
+          calls.sourceAcks++;
+          for (const item of events) if (statement.sql.includes(" IN (")
+            ? statement.args.includes(item.id) : item.id <= statement.args[0]) acknowledged.add(item.id);
+          return { rowsWritten: acknowledged.size };
+        }
+        throw new Error("synthetic source statement unexpected");
+      }, close() {},
+    };
+    let batchNumber = 0;
+    return {
+      async execute(statement) { return { rows: statement.sql.includes("RETURNING") ? [{ owner: "synthetic" }] : [] }; },
+      async batch(statements) {
+        batchNumber++;
+        calls.targetBatches.push(statements.map(statement => statement.args[0]));
+        if (failSecondBatch && batchNumber === 2) { failSecondBatch = false; throw new Error("synthetic second batch interruption"); }
+        for (const statement of statements) {
+          const columns = statement.sql.match(/INSERT INTO news_items \(([^)]+)\)/)?.[1].split(",");
+          assert.ok(columns, "news projection uses its expected idempotent UPSERT");
+          const row = Object.fromEntries(columns.map((column, index) => [column, statement.args[index]]));
+          projected.set(row.id, row);
+          calls.appliedIds.push(row.id);
+        }
+      }, close() {},
+    };
+  };
+  const privateEnv = { TURSO_OUTBOX_SYNC_ENABLED: "true", TURSO_OUTBOX_SCOPE: "news", AUTH_DATABASE_BACKEND: "turso",
+    TURSO_PRIVATE_DATABASE_URL: "private", TURSO_PRIVATE_AUTH_TOKEN: "private-token", TURSO_DATABASE_URL: "public",
+    TURSO_SYNC_AUTH_TOKEN: "write-token", TURSO_PLATFORM_READ_TOKEN: "read-token" };
+  const run = () => syncPublicCatalogOutbox(privateEnv, { checkResourceBudget: budget, createClient,
+    now: () => 1_000, randomUUID: () => "synthetic-owner" });
+
+  await assert.rejects(run(), /synthetic second batch interruption/);
+  assert.equal(calls.targetBatches.length, 2, "large projections split into two remote batches");
+  assert.equal(projected.size, 1, "first batch may commit while the second fails");
+  assert.equal(acknowledged.size, 0, "no source event is acknowledged before all target batches succeed");
+  assert.equal(calls.sourceAcks, 0);
+
+  const result = await run();
+  assert.equal(result.status, "ok");
+  assert.equal(result.events, 2);
+  assert.equal(projected.size, 2, "replay converges to exactly one projected row per stable news ID");
+  assert.deepEqual([...projected.keys()].sort(), ["news:replay-1", "news:replay-2"]);
+  assert.deepEqual([...acknowledged].sort(), [1, 2]);
+  assert.equal(calls.sourceAcks, 1);
+  assert.equal(calls.appliedIds.filter(id => id === "news:replay-1").length, 2,
+    "the committed first row is replayed idempotently before final acknowledgement");
+});

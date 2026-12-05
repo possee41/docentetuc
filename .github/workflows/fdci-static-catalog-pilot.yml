@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   synthetic:
-    if: github.repository == 'possee41/docentetuc' && vars.FDCI_STATIC_PILOT_ENABLED == 'true' && github.run_attempt == 1
+    if: github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && vars.FDCI_STATIC_PILOT_ENABLED == 'true' && github.run_attempt == 1
     runs-on: ubuntu-latest
     environment: fdci-static-pilot
     timeout-minutes: 8
