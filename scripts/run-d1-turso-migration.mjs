@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, chmod } from "node:fs/promises";
+import { mkdtemp, readFile, rm, chmod, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +9,7 @@ import { fingerprintD1Export, openD1SqlExport } from "./d1-export-migration.mjs"
 import { verifyProviderPreflightPair } from "./verify-provider-preflight-pair.mjs";
 import { markD1TursoCutover, readD1MigrationState, rollbackAfterCutover, rollbackBeforeCutover, runD1TursoMigration } from "./d1-turso-migration-runner.mjs";
 import { createD1Rest } from "./d1-rest.mjs";
+import { verifyD1WriterFreeze } from "./verify-d1-writer-freeze.mjs";
 
 const fail = code => { throw new Error(code); };
 const required = (name, env = process.env) => { const value = env[name]; if (!value) fail(`MIGRATION_CONFIG_MISSING_${name}`); return value; };
@@ -19,6 +20,11 @@ export function migrationReservation({ maxRows, maxBytes }) {
     storage_bytes: maxBytes * 4 + 1_000_000, bytes_synced: maxBytes * 4 + 1_000_000 };
   if (Object.values(reservation).some(value => !Number.isSafeInteger(value))) fail("MIGRATION_CAP_INVALID");
   return reservation;
+}
+
+export function assertMigrationExecutionAuthorized({ mode, execute }) {
+  if (!new Set(["migrate", "rollback-before-cutover", "rollback-after-cutover"]).has(mode)) fail("D1_TURSO_MODE_INVALID");
+  if (execute !== true) fail("D1_TURSO_EXECUTE_REQUIRED");
 }
 
 export function assertPairedBudget(cloudflare, turso, { maxRows, maxBytes }) {
@@ -74,7 +80,7 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
       !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA || "") || env.GITHUB_SHA !== env.CANDIDATE_SHA) fail("D1_MIGRATION_REF_NOT_AUTHORIZED");
   const operationId = required("OPERATION_ID", env);
   const mode = env.D1_TURSO_MODE || "migrate";
-  if (!["migrate", "rollback-before-cutover", "rollback-after-cutover"].includes(mode)) fail("D1_TURSO_MODE_INVALID");
+  assertMigrationExecutionAuthorized({ mode, execute: env.D1_TURSO_EXECUTE === "true" });
   const identity = { operationId, candidateSha: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, repository: env.GITHUB_REPOSITORY, ref: env.GITHUB_REF };
   const [cloudflare, turso] = await Promise.all([env.CLOUDFLARE_PREFLIGHT_REPORT, env.TURSO_PREFLIGHT_REPORT].map(async path => {
     if (!path) fail("MIGRATION_PAIRED_PREFLIGHT_REQUIRED");
@@ -93,6 +99,15 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
   const privateClient = createClient({ url: privateUrl, authToken: privateToken });
   let source;
   let tempDir;
+  const writerFreezeEvidence = [];
+  const assertWritersFrozen = async stage => {
+    if (!verifyProviderPreflightPair({ cloudflare, turso, ...identity, now: now() }).ok) fail("MIGRATION_PAIRED_PREFLIGHT_EXPIRED");
+    const evidence = await verifyD1WriterFreeze();
+    const report = { stage, ...evidence };
+    writerFreezeEvidence.push(report);
+    if (env.D1_WRITER_FREEZE_REPORT_FILE) await writeFile(env.D1_WRITER_FREEZE_REPORT_FILE,
+      `${JSON.stringify(writerFreezeEvidence, null, 2)}\n`, { mode: 0o600 });
+  };
   try {
     await verifyCloudflareExportToken(exportToken);
     // Credential and schema checks are read-only and happen before D1 export.
@@ -102,13 +117,12 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
     await initializePrivateMigrationLedger(privateClient);
     const publicSchema = await publicClient.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('news_items','news_sources')");
     if (publicSchema.rows.length !== 2) fail("D1_MIGRATION_PUBLIC_SCHEMA_NOT_INITIALIZED");
-    if (!verifyProviderPreflightPair({ cloudflare, turso, ...identity, now: now() }).ok) fail("MIGRATION_PAIRED_PREFLIGHT_EXPIRED");
-
     tempDir = await mkdtemp(join(tmpdir(), "docentetuc-d1-export-"));
     await chmod(tempDir, 0o700);
     const dumpPath = join(tempDir, "d1-export.sql");
     const args = ["exec", "wrangler", "d1", "export", env.D1_DATABASE_NAME || "docentetuc-db", "--remote", "--output", dumpPath,
       "--skip-confirmation", "--config", "wrangler.cloudflare.jsonc"];
+    await assertWritersFrozen("before-export");
     await new Promise((resolvePromise, reject) => {
       const child = spawnExport("pnpm", args, { cwd: env.GITHUB_WORKSPACE || process.cwd(), env: { ...env, CLOUDFLARE_API_TOKEN: exportToken, CI: "1" }, stdio: "ignore", shell: process.platform === "win32" });
       child.once("error", () => reject(new Error("D1_EXPORT_PROCESS_FAILED")));
@@ -122,11 +136,12 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
     source = openD1SqlExport(sql);
     const targets = { public: publicClient, private: privateClient };
     if (mode === "rollback-before-cutover") {
+      await assertWritersFrozen("before-rollback");
       const state = await readD1MigrationState(privateClient, operationId, { maxReceipts: maxRows });
       if (state.run?.source_sha256 !== fingerprintD1Export(source)) fail("D1_MIGRATION_SOURCE_CHANGED");
       const result = await rollbackBeforeCutover({ source, targets, ledger: privateClient, operationId, approved: true });
       return { operationId, status: "rolled_back", deletedRows: result.deletedRows, alreadyAbsent: result.alreadyAbsent,
-        audit: { tableCount: audit.tableCount, rowCount: audit.rowCount, localSqliteBytes: audit.localSqliteBytes,
+        writerFreezeEvidence, audit: { tableCount: audit.tableCount, rowCount: audit.rowCount, localSqliteBytes: audit.localSqliteBytes,
           schemaSha256: audit.schemaSha256 }, reserved, credentialValuesIncluded: false };
     }
     let result;
@@ -144,22 +159,24 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
           maxRowsScanned: maxRows, authorizeBudget: async budget => {
             if (!verifyProviderPreflightPair({ cloudflare, turso, ...identity, now: now() }).ok) fail("MIGRATION_PAIRED_PREFLIGHT_EXPIRED");
             if (budget.rowsReadMax > maxRows || budget.d1ReadsMax > maxRows || budget.d1WritesMax > maxRows) fail("D1_ROLLBACK_CUMULATIVE_BUDGET_EXHAUSTED");
-          } });
+          }, beforeReconcile: () => assertWritersFrozen("before-reverse-reconciliation") });
       } finally { d1Writer.close?.(); }
       return { operationId, status: result.status, changes: result.changes, applied: result.applied,
         alreadyCurrent: result.alreadyCurrent, d1Metrics: result.d1Metrics,
-        audit: { tableCount: audit.tableCount, rowCount: audit.rowCount, localSqliteBytes: audit.localSqliteBytes,
+        writerFreezeEvidence, audit: { tableCount: audit.tableCount, rowCount: audit.rowCount, localSqliteBytes: audit.localSqliteBytes,
           schemaSha256: audit.schemaSha256 }, reserved, credentialValuesIncluded: false };
     }
     result = await runD1TursoMigration({ source, targets, ledger: privateClient, operationId,
       owner: `github-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT || 1}`, authorized: env.D1_TURSO_APPLY_APPROVED === "true",
       rowLimit: 100, byteLimit: 10 * 1024 * 1024, maxCumulativeRows: maxRows, maxCumulativeBytes: maxBytes,
+      beforeReconcile: () => assertWritersFrozen("before-reconciliation"),
       authorizeBatch: async current => {
+        if (!verifyProviderPreflightPair({ cloudflare, turso, ...identity, now: now() }).ok) fail("MIGRATION_PAIRED_PREFLIGHT_EXPIRED");
         if (current.cumulativeRows + current.nextRowsMax > maxRows || current.cumulativeBytes + current.nextBytesMax > maxBytes) fail("MIGRATION_CUMULATIVE_CAP_EXHAUSTED");
       } });
     return { operationId, status: result.status, rows: result.rows, bytes: result.bytes, pages: result.pages,
       sourceSha256: result.sourceSha256, audit: { tableCount: audit.tableCount, rowCount: audit.rowCount,
-        localSqliteBytes: audit.localSqliteBytes, schemaSha256: audit.schemaSha256 }, reserved, credentialValuesIncluded: false };
+        localSqliteBytes: audit.localSqliteBytes, schemaSha256: audit.schemaSha256 }, writerFreezeEvidence, reserved, credentialValuesIncluded: false };
   } finally {
     source?.close();
     publicClient.close(); privateClient.close();

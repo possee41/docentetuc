@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertPairedBudget, initializePrivateMigrationLedger, migrationReservation, verifyCloudflareExportToken } from "./run-d1-turso-migration.mjs";
+import { assertMigrationExecutionAuthorized, assertPairedBudget, initializePrivateMigrationLedger, migrationReservation, verifyCloudflareExportToken } from "./run-d1-turso-migration.mjs";
 import { addTursoMigrationReservation } from "./write-d1-turso-migration-reservation.mjs";
+
+test("toda migración y rollback exige execute=true explícito", () => {
+  for (const mode of ["migrate", "rollback-before-cutover", "rollback-after-cutover"]) {
+    assert.throws(() => assertMigrationExecutionAuthorized({ mode, execute: false }), /D1_TURSO_EXECUTE_REQUIRED/);
+    assert.doesNotThrow(() => assertMigrationExecutionAuthorized({ mode, execute: true }));
+  }
+  assert.throws(() => assertMigrationExecutionAuthorized({ mode: "cutover", execute: true }), /D1_TURSO_MODE_INVALID/);
+});
 import { createClient } from "@libsql/client";
 
 const cloudflare = { decision: "allow", safeToStart: true, d1BudgetOk: true, workersBudgetOk: true, storageStatus: "OK",

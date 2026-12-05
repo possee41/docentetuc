@@ -206,6 +206,10 @@ test("durable migration resumes after interruption, enforces budgets, reconciles
   assert.ok(checkpoint.run.cursor);
   assert.ok(checkpoint.receipts.length > 0);
   assert.equal(JSON.stringify(checkpoint).includes("teacher@example.invalid"), false, "receipt ledger does not contain row values");
+  await assert.rejects(runD1TursoMigration({ ...options, beforeReconcile: async () => { throw Error("WRITER_FREEZE_LOST_BEFORE_RECONCILIATION"); } }),
+    /WRITER_FREEZE_LOST_BEFORE_RECONCILIATION/);
+  assert.equal((await readD1MigrationState(ledger, options.operationId)).run.status, "importing",
+    "a missing freeze proof cannot finalize the migration");
   const resumed = await runD1TursoMigration(options);
   assert.equal(resumed.status, "reconciled");
   assert.ok(resumed.rows > 0);

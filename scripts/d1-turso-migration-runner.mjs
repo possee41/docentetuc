@@ -95,7 +95,7 @@ async function release(db, operationId, owner) {
 
 export async function runD1TursoMigration({ source, targets, ledger, operationId, owner,
   authorized = false, authorizeBatch, rowLimit = 100, byteLimit = 10 * 1024 * 1024,
-  maxCumulativeRows, maxCumulativeBytes, leaseMs = 60_000, now = () => Date.now(), afterPage }) {
+  maxCumulativeRows, maxCumulativeBytes, leaseMs = 60_000, now = () => Date.now(), afterPage, beforeReconcile }) {
   if (authorized !== true) fail("D1_MIGRATION_APPROVAL_REQUIRED");
   if (typeof authorizeBatch !== "function") fail("D1_MIGRATION_PAIRED_BUDGET_GUARD_REQUIRED");
   if (!/^[A-Za-z0-9:_-]{6,100}$/.test(operationId || "") || !/^[A-Za-z0-9._:-]{1,100}$/.test(owner || "")) fail("D1_MIGRATION_IDENTITY_INVALID");
@@ -127,6 +127,7 @@ export async function runD1TursoMigration({ source, targets, ledger, operationId
       if (page.complete) break;
       if (cumulativeRows >= maxCumulativeRows || cumulativeBytes >= maxCumulativeBytes) fail("D1_MIGRATION_CUMULATIVE_BUDGET_EXHAUSTED");
     }
+    await beforeReconcile?.({ operationId, sourceSha256, cumulativeRows, cumulativeBytes });
     const reconciliation = await reconcileD1Export(source, targets);
     if (!reconciliation.ok) fail("D1_MIGRATION_RECONCILIATION_FAILED");
     const timestamp = new Date(now()).toISOString();
@@ -161,7 +162,7 @@ export async function rollbackBeforeCutover({ source, targets, ledger, operation
 }
 
 export async function rollbackAfterCutover({ source, targets, d1Writer, ledger, operationId,
-  approved = false, authorizeBudget, maxRowsScanned, maxStatements = 100 }) {
+  approved = false, authorizeBudget, maxRowsScanned, maxStatements = 100, beforeReconcile }) {
   if (approved !== true) fail("D1_POST_CUTOVER_ROLLBACK_APPROVAL_REQUIRED");
   const state = (await query(ledger, "SELECT status,lease_owner FROM d1_migration_runs WHERE operation_id=?", [operationId]))[0];
   if (state?.status !== "cutover") fail("D1_POST_CUTOVER_STATE_REQUIRED");
@@ -169,6 +170,7 @@ export async function rollbackAfterCutover({ source, targets, d1Writer, ledger, 
   if (typeof authorizeBudget !== "function" || !Number.isSafeInteger(maxRowsScanned) || maxRowsScanned < 1) fail("D1_ROLLBACK_BUDGET_GUARD_REQUIRED");
   await authorizeBudget({ phase: "private-manifest-read", rowsReadMax: maxRowsScanned });
   const manifest = await readD1MigrationState(ledger, operationId, { maxReceipts: maxRowsScanned });
+  await beforeReconcile?.({ operationId, direction: "turso-to-d1" });
   const result = await reconcileTursoWritesToD1(source, targets, d1Writer, { authorizeBudget, maxRowsScanned, maxStatements, baselineReceipts: manifest.receipts });
   const timestamp = new Date().toISOString();
   await execute(ledger, "UPDATE d1_migration_runs SET status='rolled_back',updated_at=? WHERE operation_id=? AND status='cutover' AND lease_owner IS NULL", [timestamp, operationId]);

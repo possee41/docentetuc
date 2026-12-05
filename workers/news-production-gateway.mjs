@@ -7,6 +7,7 @@ import gateway from './news-only-gateway.mjs';
 const worker = 'docentetuc-news-production-1-2';
 const database = 'baaf5886-0123-4948-96da-aa7106424549';
 const newsProductionGateway = { async fetch(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === 'true') return Response.json({ error: 'Mantenimiento.' }, { status: 503 });
   const url = new URL(request.url);
   if (env.NEWS_PRODUCTION_ENABLED !== 'true' || env.DAILY_SOURCES_ENABLED !== 'true' ||
       env.DAILY_RECEIVER_NAME !== worker ||

@@ -201,6 +201,7 @@ async function handleRequest(request, env, dependencies = {}) {
 }
 
 export function createSourceImportGateway(dependencies = {}) { return { async fetch(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === 'true') return reply(503, 'MAINTENANCE_MODE');
   if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== "turso") return handleRequest(request, env);
   const path = new URL(request.url).pathname;
   const known = path === GATE_PATH || path === "/api/internal/import-identity" || routes.has(path)

@@ -93,6 +93,7 @@ async function acquireLock(client, owner, now) {
 }
 
 export async function syncPublicCatalogOutbox(env, dependencies = {}) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return { status: "maintenance" };
   if (env.TURSO_OUTBOX_SYNC_ENABLED !== "true") return { status: "disabled" };
   const newsOnly = env.TURSO_OUTBOX_SCOPE === "news";
   if (env.TURSO_OUTBOX_SCOPE && !newsOnly) throw new Error("TURSO_OUTBOX_SCOPE_INVALID");

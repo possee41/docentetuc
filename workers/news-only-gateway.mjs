@@ -167,6 +167,7 @@ async function handleRequest(request, env) {
 }
 
 export function createNewsOnlyGateway(dependencies = {}) { return { async fetch(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === 'true') return reply(503, 'MAINTENANCE_MODE');
   if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== 'turso') return handleRequest(request, env);
   const url = new URL(request.url);
   if (![GATE_PATH, NEWS_PATH, IDENTITY_PATH].includes(url.pathname)) return handleRequest(request, env);

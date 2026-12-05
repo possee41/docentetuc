@@ -5,6 +5,14 @@ import { createClient } from "@libsql/client";
 import { privateDatabaseFor } from "../lib/private-database-factory.ts";
 import { createNewsOnlyGateway } from "./news-only-gateway.mjs";
 
+test("el freeze operativo bloquea también el gateway editorial", async () => {
+  const gateway = createNewsOnlyGateway();
+  const response = await gateway.fetch(new Request("https://worker.invalid/api/internal/import-identity?source=news"),
+    { DOCENTETUC_MAINTENANCE_MODE: "true" });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "MAINTENANCE_MODE" });
+});
+
 test("el gateway News valida identidad y lease en Turso privado sin binding D1", async () => {
   const client = createClient({ url: "file::memory:" });
   await client.executeMultiple(await readFile(new URL("../turso/private-migrations/0001_auth_identity.sql", import.meta.url), "utf8"));

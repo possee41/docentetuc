@@ -40,6 +40,15 @@ test("outbox aplica upsert idempotente antes de confirmar los IDs estables en D1
   assert.equal(fixture.calls.closed, true);
 });
 
+test("el freeze operativo pausa el outbox sin abrir conexiones ni leer D1", async () => {
+  let touched = false;
+  const result = await syncPublicCatalogOutbox({ DOCENTETUC_MAINTENANCE_MODE: "true", TURSO_OUTBOX_SYNC_ENABLED: "true" }, {
+    checkResourceBudget: async () => { touched = true; return budget(); }, createClient: () => { touched = true; return {}; },
+  });
+  assert.deepEqual(result, { status: "maintenance" });
+  assert.equal(touched, false);
+});
+
 test("si falla el acuse D1, el evento permanece reintentable y el cliente se cierra", async () => {
   const fixture = setup([{ id: 9, entity_type: "publication", entity_id: row.id, operation: "delete", payload_json: null }], { failAck: true });
   await assert.rejects(syncPublicCatalogOutbox(env(fixture.DB), { checkResourceBudget: budget, createClient: () => fixture.client,

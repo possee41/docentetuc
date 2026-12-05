@@ -50,6 +50,7 @@ jobs:
           if [[ "$MODE" == "catalog" ]]; then
             [[ "$CATALOG" =~ ^(designaciones|capacitaciones|padrones|comunicados)$ ]]
           else
+            [[ "${{ inputs.execute }}" == "true" ]]
             [[ "$OPERATION_ID" =~ ^[A-Za-z0-9:_-]{6,100}$ ]]
           fi
 
@@ -208,7 +209,7 @@ jobs:
           retention-days: 90
 
   full-d1-migration:
-    if: inputs.mode != 'catalog' && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    if: inputs.mode != 'catalog' && inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
     needs: [identity, cloudflare-preflight, turso-preflight, paired-preflight]
     runs-on: ubuntu-latest
     environment: turso-news-canary-apply
@@ -226,6 +227,7 @@ jobs:
       - name: Export, audit, resume/import, and reconcile in one isolated job
         env:
           D1_TURSO_APPLY_APPROVED: 'true'
+          D1_TURSO_EXECUTE: ${{ inputs.execute }}
           D1_TURSO_MODE: ${{ inputs.mode }}
           OPERATION_ID: ${{ inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
@@ -233,8 +235,12 @@ jobs:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
           GITHUB_WORKSPACE: ${{ github.workspace }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.D1_EXPORT_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_WRITER_FREEZE_REPORT_FILE: writer-freeze-evidence.json
           D1_EXPORT_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
           D1_DATABASE_NAME: ${{ vars.D1_DATABASE_NAME }}
           D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
@@ -246,3 +252,6 @@ jobs:
           CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
           TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
         run: pnpm d1:migrate-to-turso
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('writer-freeze-evidence.json') != '' }}
+        with: { name: d1-writer-freeze-evidence, path: writer-freeze-evidence.json, retention-days: 90 }

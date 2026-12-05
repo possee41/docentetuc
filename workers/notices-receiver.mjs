@@ -22,6 +22,7 @@ async function authorized(header, secret) {
 }
 
 const worker = { async fetch(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return reply({ error: "Mantenimiento." }, 503);
   const url = new URL(request.url);
   if (url.pathname !== "/api/internal/notices/reminders") return reply({ error: "No encontrado." }, 404);
   const privateBackend = env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso";

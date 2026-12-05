@@ -5,6 +5,14 @@ import { createClient } from "@libsql/client";
 import { privateDatabaseFor } from "../lib/private-database-factory.ts";
 import { createSourceImportGateway } from "./source-import-gateway.mjs";
 
+test("el freeze operativo bloquea el gateway compartido de importación antes de consultar bases", async () => {
+  const gateway = createSourceImportGateway();
+  const response = await gateway.fetch(new Request("https://worker.invalid/api/internal/import-identity?source=sime"),
+    { DOCENTETUC_MAINTENANCE_MODE: "true" });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "MAINTENANCE_MODE" });
+});
+
 test("el gateway común valida identidad y almacenamiento de leases en Turso privado sin D1", async () => {
   const client = createClient({ url: "file::memory:" });
   for (const migration of ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql"])
