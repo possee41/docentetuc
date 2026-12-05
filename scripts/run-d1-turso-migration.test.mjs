@@ -56,6 +56,8 @@ test("private target initialization is additive, complete on an empty database, 
   const empty = createClient({ url: "file::memory:" });
   const initialized = await initializePrivateMigrationLedger(empty);
   assert.deepEqual(initialized, { initialized: true, mode: "new-private-target" });
+  for (const table of ["news_automation_control", "fdci_import_checkpoint", "fdci_automation_control", "fdci_delta_state", "external_notice_cycle"])
+    assert.equal((await empty.execute(`SELECT count(*) AS n FROM "${table}"`)).rows[0].n, 0, `${table} defaults are supplied by D1 export`);
   const ready = await initializePrivateMigrationLedger(empty);
   assert.deepEqual(ready, { initialized: false, mode: "already-ready" });
   await empty.close();

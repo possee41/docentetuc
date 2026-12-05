@@ -56,6 +56,13 @@ export async function initializePrivateMigrationLedger(client, readMigration = p
     : core.every(name => names.has(name)) ? ["0005_d1_migration_control.sql"] : null;
   if (!migrations) fail("D1_MIGRATION_PRIVATE_SCHEMA_PARTIAL");
   for (const file of migrations) await client.executeMultiple(await readMigration(file));
+  if (names.size === 0) {
+    // These rows are migration defaults, not imported account state. Removing
+    // them only on a newly empty destination lets the source snapshot supply
+    // the exact singleton state and keeps reconciliation exact.
+    for (const table of ["news_automation_control", "fdci_import_checkpoint", "fdci_automation_control", "fdci_delta_state", "external_notice_cycle"])
+      await client.execute(`DELETE FROM "${table}" WHERE id=1`);
+  }
   const after = new Set((await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")).rows.map(row => String(row.name)));
   if (!core.every(name => after.has(name)) || !after.has("d1_migration_runs") || !after.has("d1_migration_receipts")) fail("D1_MIGRATION_PRIVATE_SCHEMA_INIT_FAILED");
   return { initialized: true, mode: names.size === 0 ? "new-private-target" : "additive-ledger-upgrade" };
