@@ -3,7 +3,7 @@
 ## Estado del candidato
 
 - Base local validada: `002ad1d533fd511e0fb48529bf128dc00d69ad66`.
-- Rama local de revisión: `codex/d1-cutover-prep-20261205`.
+- Rama de revisión publicada: `codex/d1-cutover-prep-20261205`.
 - El conversor y la recuperación sintéticos están implementados en `scripts/d1-export-migration.mjs`.
 - El flujo actual por workflow transfiere páginas de catálogos públicos; todavía no existe un workflow único que exporte el D1 completo, ejecute el conversor de dos destinos y persista cursor/recibos. No presentar el workflow de Noticias como migración integral.
 - D1 sigue siendo el lector y propietario productivo. Esta guía no ejecuta exportaciones, SQL ni cambios de lector.
@@ -45,7 +45,7 @@ La CLI no debe subir el `.sql`, SQLite temporal, core dumps ni logs que contenga
 
 ## Decisión y pendientes estrictos
 
-**NO-GO para corte productivo actualmente.** Faltan: publicación del branch de revisión; un job único protegido para exportación + importación integral; confirmación de permiso de export del token Cloudflare existente; destino privado productivo con sus credenciales; ubicación del token de métricas Turso de solo lectura para que el guard pueda acreditar el presupuesto del mismo Apply; presupuesto vigente; y pruebas de costo/capacidad con volumen real. No se necesita crear credenciales nuevas si los valores existentes pueden asignarse a los environments adecuados.
+**NO-GO para corte productivo actualmente.** Faltan: un job único protegido para exportación + importación integral; confirmación de permiso de export del token Cloudflare existente; destino privado productivo con sus credenciales; ubicación del token de métricas Turso de solo lectura para que el guard pueda acreditar el presupuesto del mismo Apply; presupuesto vigente; y pruebas de costo/capacidad con volumen real. No se necesita crear credenciales nuevas si los valores existentes pueden asignarse a los environments adecuados.
 
 No comenzar hasta resolver esos puntos en un PR revisado y aprobado. La operación de primer corte debe ser un solo job/env Apply y una sola aprobación; fallar cerrado si preflight expira esperando aprobación. El flujo de Noticias no cubre sesiones, usuarios ni datos privados.
 
