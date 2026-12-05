@@ -6,6 +6,8 @@ Se agregó `.github/workflows/turso-infrastructure-readiness.yml`, disparable so
 
 El preflight Turso ahora consulta además los `top_queries` de `docentetuc-public-test` aunque el endpoint organizacional esté disponible, y agrupa solo operación, tabla y contadores (nunca persiste SQL crudo). Así se puede atribuir esa base de prueba sin perder la cuota organizacional compartida.
 
+El workflow también hace un único `SELECT 1` con `TURSO_READ_AUTH_TOKEN`, informa solo resultado y latencia, y nunca pasa el token de inicialización. Esto prueba conectividad de lectura cuando se ejecute; no intenta una escritura para probar denegación.
+
 El preflight existente de Turso se reutiliza en vez de crear otra ruta de cuotas. Falla cerrado si no puede validar el token, leer cuota organizacional, confirmar plan gratuito y sobrecostos desactivados, o reservar presupuesto suficiente. La ausencia de datos de Cloudflare sigue siendo `NO-GO`; no se convierte en cero.
 
 ## Evidencia remota
@@ -41,6 +43,7 @@ GitHub tiene `CLOUDFLARE_API_TOKEN` en `juntas-production`. El workflow de lectu
 - No aparece ningún secreto `TURSO_PRIVATE_*` en los environments del repositorio. El checkout documenta `docentetuc-public-test` como destino Turso de prueba; no hay evidencia de un destino privado Turso productivo. El D1 productivo sigue siendo el destino actual.
 - La configuración activa `wrangler.cloudflare.jsonc` identifica el binding productivo `DB` como `docentetuc-db` (ID `baaf5886-0123-4948-96da-aa7106424549`). El candidato `wrangler.turso-independent.candidate.jsonc` requiere `TURSO_DATABASE_URL` + `TURSO_READ_AUTH_TOKEN` para público y `TURSO_PRIVATE_DATABASE_URL` + `TURSO_PRIVATE_AUTH_TOKEN` para privado. Son destinos declarados por código; no se hizo una consulta de inventario a Cloudflare.
 - El token Platform API sí está demostrado como solo lectura. La presencia de `TURSO_READ_AUTH_TOKEN` está verificada; su imposibilidad efectiva de escribir no se probó contra la base, porque esta tarea no requiere escrituras SQL.
+- La lectura directa con `TURSO_READ_AUTH_TOKEN` no se ejecutó en este turno: el workflow nuevo necesita estar integrado en la rama predeterminada para poder despacharse por GitHub Actions.
 
 ## Siguiente ejecución del preflight
 
