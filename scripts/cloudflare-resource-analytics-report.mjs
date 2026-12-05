@@ -121,8 +121,13 @@ export async function createCloudflareUsageReport({ token, account = DEFAULT_ACC
   if (!Number.isFinite(date.getTime())) throw Error("CLOCK_INVALID");
   const since = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())).toISOString();
   const until = date.toISOString();
-  const d1Usage = await readD1AccountUsage({ token, account, now, fetcher });
-  const d1Budget = evaluateD1Budget({ ...d1Usage, now, policy: d1GuardPolicyFromEnv() });
+  let d1Usage = null, d1Budget = null, d1Error = null;
+  try {
+    d1Usage = await readD1AccountUsage({ token, account, now, fetcher });
+    d1Budget = evaluateD1Budget({ ...d1Usage, now, policy: d1GuardPolicyFromEnv() });
+  } catch (error) {
+    d1Error = /^[A-Z0-9_:-]{1,120}$/.test(error?.message || "") ? error.message : "ANALYTICS_FAILED";
+  }
   const range = { account, since, until };
   const optional = async fn => {
     try { return { status: "OK", ...await fn() }; }
@@ -166,16 +171,19 @@ export async function createCloudflareUsageReport({ token, account = DEFAULT_ACC
       freeAccountLimitBytes: 5_000_000_000, freePerDatabaseLimitBytes: 500_000_000,
       observedDate: Object.values(byDatabase).map(db => db.date).sort().at(-1) };
   });
+  const d1 = d1Usage
+    ? { status: "OK", ...d1Budget, groups: d1Usage.groups, byDatabase: d1Usage.byDatabase }
+    : { status: "UNAVAILABLE", ok: false, reason: d1Error || "ANALYTICS_FAILED",
+      rowsRead: null, rowsWritten: null, groups: null, byDatabase: null };
   return {
     generatedAt: until, utcDayStart: since, account, source: process.env.QUOTA_SOURCE || "manual-report",
-    d1: { ...d1Budget, groups: d1Usage.groups, byDatabase: d1Usage.byDatabase,
-      accountFreeStorageLimitBytes: 5 * 1024 ** 3, storage },
+    d1: { ...d1, accountFreeStorageLimitBytes: 5 * 1024 ** 3, storage },
     workers: { ...workers, coverage: "Adaptive Analytics; metric coverage is subject to Cloudflare's sampling/ingestion window" },
     durableObjects,
     observability: { status: "NOT_QUERIED", detail: "Workers Observability log usage was not included in the datasets queried by this report." },
     limits: { d1: D1_FREE_LIMITS, workerRequestsPerUtcDay: WORKER_FREE_LIMITS.requestsPerUtcDay,
       workerCpuMsPerInvocation: 10, policy: { d1: d1GuardPolicyFromEnv(), workers: workerGuardPolicyFromEnv() } },
-    safeToStart: d1Budget.ok && workers.status === "OK" && workers.budget?.ok === true && storage.status === "OK",
+    safeToStart: d1.ok === true && d1Budget?.ok === true && workers.status === "OK" && workers.budget?.ok === true && storage.status === "OK",
   };
 }
 
