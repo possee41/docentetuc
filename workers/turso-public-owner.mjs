@@ -75,7 +75,8 @@ export async function withTursoPublicOwner(env, source, run, dependencies = {}) 
   if (!budget.ok) throw new Error(`TURSO_PUBLIC_OWNER_BUDGET_BLOCKED:${budget.reason}`);
   const createClient = dependencies.createClient || (await import("@libsql/client/web")).createClient;
   const client = createClient({ url: env.TURSO_DATABASE_URL, authToken: env.TURSO_SYNC_AUTH_TOKEN });
-  const db = createTursoPublicDatabase(client), now = (dependencies.now || Date.now)(), owner = (dependencies.randomUUID || crypto.randomUUID)();
+  const db = createTursoPublicDatabase(client), now = (dependencies.now || Date.now)();
+  const owner = dependencies.randomUUID ? dependencies.randomUUID() : crypto.randomUUID();
   let locked = false;
   try {
     const result = await db.prepare("UPDATE turso_catalog_sync_lock SET owner=?,lease_until=? WHERE id=1 AND lease_until<? RETURNING owner")

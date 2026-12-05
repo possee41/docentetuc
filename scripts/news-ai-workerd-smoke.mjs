@@ -20,6 +20,7 @@ const fetchWithTimeout = async (worker, input, init) => {
 const root = new URL("../", import.meta.url), privateDb = new DatabaseSync(":memory:"), publicDb = new DatabaseSync(":memory:");
 const sqlMaps = { private: new Map(), public: new Map() };
 let lastSqlError = "";
+let metricsAvailable = true, privateSqlRequests = 0, usageCalls = 0, subscriptionCalls = 0;
 const read = path => readFile(new URL(path, root), "utf8");
 for (const file of ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql"])
   privateDb.exec(await read(`turso/private-migrations/${file}`));
@@ -47,10 +48,15 @@ const server = createServer((req, res) => {
     const path = new URL(req.url || "/", "http://localhost").pathname;
     if (path.startsWith("/v1/organizations/")) {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(path.endsWith("/usage") ? JSON.stringify({ organization: { usage: { rows_read: 0, rows_written: 0, storage_bytes: 0, bytes_synced: 0 } } })
-        : JSON.stringify({ subscription: { plan: "free", overages: false } })); return;
+      if (path.endsWith("/usage")) {
+        usageCalls++;
+        res.end(JSON.stringify({ organization: { usage: metricsAvailable
+          ? { rows_read: 0, rows_written: 0, storage_bytes: 0, bytes_synced: 0 } : { rows_read: 0 } } }));
+      } else { subscriptionCalls++; res.end(JSON.stringify({ subscription: { plan: "free", overages: false } })); }
+      return;
     }
     const key = req.headers.authorization === "Bearer synthetic-private" ? "private" : "public", db = key === "private" ? privateDb : publicDb, map = sqlMaps[key];
+    if (key === "private") privateSqlRequests++;
     try {
       const payload = JSON.parse(Buffer.concat(chunks).toString()), results = (payload.requests || []).map(item => {
         if (item.type === "store_sql") { map.set(item.sql_id, item.sql); return { type: "ok", response: { type: "store_sql" } }; }
@@ -87,6 +93,19 @@ async function session(email) {
 const admin = await session("news-admin@example.invalid"), member = await session("news-member@example.invalid");
 assert.ok(admin.user && member.user);
 await authStore.client.execute({ sql: "INSERT INTO community_moderators(user_id,role) VALUES(?, 'admin')", args: [admin.user.user.id] });
+const openingAt = new Date(Date.now() + 60 * 60_000).toISOString(), remindAt = new Date(Date.now() - 60_000).toISOString();
+const trainingId = "synthetic-training-notification";
+publicDb.prepare(`INSERT INTO publications(id,source,external_id,kind,category,title,official_url,content_hash,metadata,status,normalized_status)
+  VALUES(?, 'Fuente sintética', ?, 'capacitacion', 'Capacitaciones', 'Capacitación con aviso', 'https://example.invalid/training', ?, ?, 'vigente', 'ACTIVE')`)
+  .run(trainingId, trainingId, "a".repeat(64), JSON.stringify({ dateStatus: "confirmed", registrationHasTime: true,
+    registrationOpensAt: openingAt, availablePreCapacity: 3 }));
+privateDb.prepare(`INSERT INTO training_reminders(id,user_id,training_id,publication_id,opens_at,precision,advance_minutes,remind_at,notified)
+  VALUES(?,?,?,?,?,?,?,?,0)`)
+  .run("synthetic-reminder-a", member.user.user.id, trainingId, trainingId, openingAt, "datetime", 0, remindAt);
+privateDb.prepare("INSERT INTO notifications(user_id,publication_id,type,dedupe_key,scheduled_at) VALUES(?,?,'NUEVA_PUBLICACION','synthetic-notice-a',?)")
+  .run(member.user.user.id, trainingId, remindAt);
+privateDb.prepare("INSERT INTO notifications(user_id,publication_id,type,dedupe_key,scheduled_at) VALUES(?,?,'NUEVA_PUBLICACION','synthetic-notice-b',?)")
+  .run(admin.user.user.id, trainingId, remindAt);
 const vars = { AUTH_DATABASE_BACKEND: "turso", PUBLIC_APP_BACKEND: "turso", PUBLIC_NEWS_BACKEND: "turso",
   // Isolated synthetic runtime only; production and candidate config keep activation false.
   TURSO_PRODUCTION_ENABLED: "true",
@@ -95,6 +114,8 @@ const vars = { AUTH_DATABASE_BACKEND: "turso", PUBLIC_APP_BACKEND: "turso", PUBL
   TURSO_DATABASE_URL: publicUrl, TURSO_READ_AUTH_TOKEN: "synthetic-public", TURSO_PRIVATE_DATABASE_URL: privateUrl,
   TURSO_PRIVATE_AUTH_TOKEN: "synthetic-private", TURSO_PLATFORM_READ_TOKEN: "synthetic-platform",
   TURSO_PLATFORM_API_BASE: `http://127.0.0.1:${port}`, TURSO_LOCAL_SYNTHETIC_MODE: "true",
+  CRON_SECRET: "synthetic-cron-only", PUSH_DISPATCH_MODE: "worker", VAPID_PUBLIC_KEY: "synthetic-public",
+  VAPID_PRIVATE_KEY: "synthetic-private", VAPID_SUBJECT: "mailto:test@example.invalid",
   AI_PROVIDER: "", AI_API_KEY: "", AI_MODEL: "" };
 let worker, aiWorker;
 try {
@@ -104,6 +125,52 @@ try {
   const req = (path, cookie = "", body, method = body ? "POST" : "GET") => fetchWithTimeout(worker, `https://docentetuc.local${path}`, { method,
     headers: { ...(cookie ? { cookie } : {}), ...(body ? { origin: "https://docentetuc.local", "content-type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}) });
+  const memberAppResponse = await req("/api/app", member.cookie);
+  assert.equal(memberAppResponse.status, 200, await memberAppResponse.clone().text());
+  const memberApp = await memberAppResponse.json(), memberNotifications = memberApp.notifications;
+  assert.ok(memberNotifications.some(item => item.dedupe_key === "synthetic-notice-a" && item.title === "Capacitación con aviso"));
+  const trainingReminder = memberNotifications.filter(item => item.type === "CAPACITACION_ABRE");
+  assert.equal(trainingReminder.length, 1, "one eligible private reminder is visible to its owner");
+  const otherAppResponse = await req("/api/app", admin.cookie);
+  assert.equal(otherAppResponse.status, 200, await otherAppResponse.clone().text());
+  const otherNotifications = (await otherAppResponse.json()).notifications;
+  assert.ok(otherNotifications.some(item => item.dedupe_key === "synthetic-notice-b"));
+  assert.equal(otherNotifications.some(item => item.dedupe_key === "synthetic-notice-a"), false, "another account's notification is not visible");
+  await req("/api/app", member.cookie);
+  const reminderKey = `training-reminder:synthetic-reminder-a:${openingAt}:0`;
+  assert.equal(privateDb.prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND dedupe_key=?")
+    .get(member.user.user.id, reminderKey).n, 1, "repeat account loads do not duplicate a reminder");
+  assert.equal(privateDb.prepare("SELECT notified FROM training_reminders WHERE id='synthetic-reminder-a'").get().notified, 1);
+  const ownedNoticeId = Number(privateDb.prepare("SELECT id FROM notifications WHERE dedupe_key='synthetic-notice-a'").get().id);
+  const readOwn = await req("/api/app", member.cookie, { action: "read_notification", id: ownedNoticeId });
+  assert.equal(readOwn.status, 200, await readOwn.clone().text());
+  assert.equal(privateDb.prepare("SELECT read FROM notifications WHERE dedupe_key='synthetic-notice-a'").get().read, 1);
+  assert.equal(privateDb.prepare("SELECT read FROM notifications WHERE dedupe_key='synthetic-notice-b'").get().read, 0,
+    "marking a notification read cannot mutate another owner's row");
+
+  const cronHeaders = { "x-docentetuc-cron": vars.CRON_SECRET };
+  const usageBeforeUnauthorized = usageCalls;
+  const unauthorizedPush = await worker.fetch("https://docentetuc.local/api/push/dispatch", { method: "POST" });
+  assert.equal(unauthorizedPush.status, 401);
+  assert.equal(usageCalls, usageBeforeUnauthorized, "unauthorized cron does not query the Turso budget API");
+  metricsAvailable = false;
+  const privateSqlBeforeBlockedPush = privateSqlRequests, usageBeforeBlockedPush = usageCalls;
+  const blockedPush = await worker.fetch("https://docentetuc.local/api/push/dispatch", { method: "POST", headers: cronHeaders });
+  assert.equal(blockedPush.status, 503);
+  assert.equal(usageCalls, usageBeforeBlockedPush + 1);
+  assert.equal(privateSqlRequests, privateSqlBeforeBlockedPush, "an unavailable budget stops before private/public Turso queries");
+  metricsAvailable = true;
+  const usageBeforeAllowedPush = usageCalls, subscriptionBeforeAllowedPush = subscriptionCalls;
+  const allowedPush = await worker.fetch("https://docentetuc.local/api/push/dispatch", { method: "POST", headers: cronHeaders });
+  assert.equal(allowedPush.status, 200, await allowedPush.clone().text());
+  const pushResult = await allowedPush.json();
+  assert.equal(pushResult.delivery.sent, 0);
+  assert.equal(usageCalls, usageBeforeAllowedPush + 1);
+  assert.equal(subscriptionCalls, subscriptionBeforeAllowedPush + 1);
+  assert.equal(privateDb.prepare("SELECT COUNT(*) AS n FROM push_subscriptions").get().n, 0,
+    "the synthetic fixture contains no push endpoint, so dispatch cannot contact a provider");
+  assert.equal(privateDb.prepare("SELECT COUNT(*) AS n FROM push_deliveries").get().n, 0);
+
   assert.equal((await req("/api/admin/news", "", { action: "create_draft" })).status, 401, "unauthenticated mutation denied");
   assert.equal((await req("/api/admin/news", member.cookie, { action: "create_draft" })).status, 403, "non-admin denied");
   const adminCheck = await req("/api/admin/community", admin.cookie);
@@ -190,6 +257,8 @@ try {
       routeSimulatedSuccess: aiSuccess.status, routeSimulatedProviderFailure: aiFailure.status,
       providerModuleSuccess: true, providerModule503: true, providerCalls: simulatedCalls,
       rateLimitWrites: 2, note: "The test Worker imports the actual API route and intercepts only the fixed OpenAI URL; all other fetches go to the synthetic local Hrana server." },
+    notifications: { ownerIsolation: true, trainingReminderIdempotent: true, markReadOwnerScoped: true,
+      pushBudgetBlockedBeforeDatabase: blockedPush.status === 503, allowedDispatchSent: pushResult.delivery.sent, noPushSubscriptions: true },
     publicPrivateSplit: "passed", dataSynthetic: true }));
 } finally {
   await aiWorker?.stop(); await worker?.stop(); await new Promise(resolve => server.close(resolve)); privateDb.close(); publicDb.close(); await authStore.client.close();

@@ -1,7 +1,8 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-
-const WORKERS = ["docentetuc", "docentetuc-import-1-2", "docentetuc-juntas-1-2", "docentetuc-news-production-1-2", "docentetuc-notices-1-2"];
+import { checkWorker, FREEZE_WORKERS } from "./diagnose-d1-turso-migration.mjs";
+import { D1_WRITER_WORKFLOWS, listD1ActiveWorkflowRuns, verifyD1WriterWorkflowGates } from "./d1-writer-workflow-gates.mjs";
+export { D1_WRITER_WORKFLOWS };
 const fail = code => { throw new Error(code); };
 const required = (env, key) => { if (!env[key]) fail(`WRITER_FREEZE_${key}_REQUIRED`); return env[key]; };
 
@@ -10,42 +11,38 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
   const runId = required(env, "GITHUB_RUN_ID");
   const candidateSha = required(env, "CANDIDATE_SHA");
   const operationId = required(env, "OPERATION_ID");
+  const defaultBranch = required(env, "GITHUB_DEFAULT_BRANCH");
   if (repo !== "possee41/docentetuc" || env.GITHUB_REF !== "refs/heads/candidate/turso-stage7-consolidated-20261202" ||
-      env.GITHUB_SHA !== candidateSha || !/^[a-f0-9]{40}$/.test(candidateSha) || !/^[A-Za-z0-9:_-]{6,100}$/.test(operationId)) fail("WRITER_FREEZE_IDENTITY_INVALID");
+      env.GITHUB_SHA !== candidateSha || !/^[a-f0-9]{40}$/.test(candidateSha) || !/^[A-Za-z0-9:_-]{6,100}$/.test(operationId) ||
+      !/^[A-Za-z0-9._/-]{1,100}$/.test(defaultBranch) || defaultBranch.includes(".."))
+    fail("WRITER_FREEZE_IDENTITY_INVALID");
+  if (env.D1_TURSO_MIGRATION_FREEZE !== "true") fail("WRITER_FREEZE_GITHUB_FLAG_NOT_SET");
   const ghToken = required(env, "GH_TOKEN");
   const accountId = required(env, "D1_ACCOUNT_ID");
   const cfToken = required(env, "CLOUDFLARE_API_TOKEN");
-  const headers = { Accept: "application/vnd.github+json", Authorization: `Bearer ${ghToken}`, "X-GitHub-Api-Version": "2022-11-28" };
-  const api = async (url, auth, code) => {
-    let response;
-    try { response = await fetcher(url, { headers: auth, signal: AbortSignal.timeout(15_000) }); } catch { fail(code); }
-    if (!response.ok) fail(code);
-    try { return await response.json(); } catch { fail(code); }
-  };
-  const variable = await api(`https://api.github.com/repos/${repo}/actions/variables/D1_TURSO_MIGRATION_FREEZE`, headers, "WRITER_FREEZE_GITHUB_READ_FAILED");
-  if (variable?.value !== "true") fail("WRITER_FREEZE_GITHUB_FLAG_NOT_SET");
-  const variables = await api(`https://api.github.com/repos/${repo}/actions/variables?per_page=100`, headers, "WRITER_FREEZE_GITHUB_READ_FAILED");
-  if (!Array.isArray(variables?.variables) || Number(variables.total_count) > 100) fail("WRITER_FREEZE_GITHUB_VARIABLES_INCOMPLETE");
-  if (variables.variables.some(item => /_ENABLED$/.test(item.name) && String(item.value).toLowerCase() === "true"))
-    fail("WRITER_FREEZE_AUTOMATION_FLAG_ACTIVE");
-  const runs = await api(`https://api.github.com/repos/${repo}/actions/runs?status=in_progress&per_page=100`, headers, "WRITER_FREEZE_GITHUB_RUNS_READ_FAILED");
-  const active = (runs.workflow_runs || []).filter(run => String(run.id) !== String(runId));
-  if (!Array.isArray(runs.workflow_runs) || Number(runs.total_count) > 100 || active.length) fail("WRITER_FREEZE_ACTIONS_RUN_ACTIVE");
+  const activeRuns = await listD1ActiveWorkflowRuns({ repo, token: ghToken, currentRunId: runId, fetcher });
+  if (!activeRuns.available) fail(activeRuns.reason === "WORKFLOW_RUNS_INCOMPLETE"
+    ? "WRITER_FREEZE_GITHUB_RUNS_INCOMPLETE" : "WRITER_FREEZE_GITHUB_RUNS_READ_FAILED");
+  if (activeRuns.activeCount) fail("WRITER_FREEZE_ACTIONS_RUN_ACTIVE");
 
-  const cloudflareHeaders = { Authorization: `Bearer ${cfToken}`, Accept: "application/json" };
-  const workers = [];
-  for (const name of WORKERS) {
-    const settings = await api(`https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${encodeURIComponent(name)}/settings`, cloudflareHeaders,
-      "WRITER_FREEZE_CLOUDFLARE_SETTINGS_READ_FAILED");
-    if (settings?.success !== true) fail("WRITER_FREEZE_CLOUDFLARE_SETTINGS_READ_FAILED");
-    const bindings = settings.result?.bindings || [];
-    const maintenance = bindings.find(binding => binding.name === "DOCENTETUC_MAINTENANCE_MODE");
-    if (maintenance?.type !== "plain_text" || maintenance.text !== "true") fail("WRITER_FREEZE_WORKER_NOT_MAINTAINED");
-    workers.push({ name, maintenanceMode: true, version: settings.result?.id || null });
-  }
-  return { freezeVerified: true, checkedAt: new Date(now()).toISOString(), githubFreeze: true, enabledAutomationFlags: 0,
-    runId, candidateSha, operationId,
-    otherActiveRuns: 0, workers };
+  const workflowGates = await verifyD1WriterWorkflowGates({ repo, defaultBranch, token: ghToken, fetcher });
+  if (!workflowGates.verified) fail(workflowGates.reason === "WORKFLOW_SOURCE_UNAVAILABLE"
+    ? "WRITER_FREEZE_WORKFLOW_SOURCE_READ_FAILED" : "WRITER_FREEZE_WORKFLOW_GATE_MISSING");
+
+  const checkedWorkers = await Promise.all(FREEZE_WORKERS.map(async name => {
+    let worker;
+    try { worker = await checkWorker({ name, account: accountId, token: cfToken, fetcher }); }
+    catch { fail("WRITER_FREEZE_CLOUDFLARE_SETTINGS_READ_FAILED"); }
+    if (!worker.settingsReadable || !worker.deploymentReadable || !worker.contentReadable ||
+        !worker.maintenanceBinding.enabled || !worker.maintenanceBinding.activeVersionEnabled ||
+        !worker.deploymentVersionVerified || !worker.effectiveGateVerified)
+      fail("WRITER_FREEZE_WORKER_GATE_NOT_EFFECTIVE");
+    return { name, maintenanceMode: true, activeVersionVerified: true, gateInCodeVerified: true };
+  }));
+  return { freezeVerified: true, checkedAt: new Date(now()).toISOString(), githubFreeze: true,
+    runId, candidateSha, operationId, otherActiveRuns: activeRuns.activeCount,
+    activeWorkflowStatusesChecked: activeRuns.checkedStatuses,
+    writerWorkflowGates: { checked: workflowGates.checked, verified: workflowGates.verified }, workers: checkedWorkers };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

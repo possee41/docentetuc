@@ -12,6 +12,9 @@ const scheduled = createScheduledHandler((request, environment, context) => appl
 
 const worker = {
   fetch(request, environment, context) {
+    const url = new URL(request.url);
+    if (environment.DOCENTETUC_MAINTENANCE_MODE === "true" && url.pathname.startsWith("/api/"))
+      return Response.json({ error: "MAINTENANCE_MODE" }, { status: 503, headers: { "Cache-Control": "no-store" } });
     const activation = tursoActivationResponse(request, environment);
     if (activation) return activation;
     const document = juntasDocument(request, documents);
@@ -24,6 +27,7 @@ const worker = {
       || application.fetch(request, environment, context);
   },
   async scheduled(controller, environment, context) {
+    if (environment.DOCENTETUC_MAINTENANCE_MODE === "true") return "maintenance-paused";
     if (tursoScheduledActivationClosed(environment)) return "turso-activation-closed";
     return scheduled(controller, environment, context);
   },

@@ -49,6 +49,7 @@ jobs:
       github.repository == 'possee41/docentetuc' &&
       github.event_name == 'workflow_dispatch' &&
       inputs.target == 'canary' &&
+      vars.D1_TURSO_MIGRATION_FREEZE != 'true' &&
       github.ref == 'refs/heads/release/news-canary' &&
       vars.NEWS_CANARY_TEST_ENABLED == 'true' &&
       github.run_attempt == 1
@@ -83,6 +84,7 @@ jobs:
   production:
     if: >-
       github.repository == 'possee41/docentetuc' &&
+      vars.D1_TURSO_MIGRATION_FREEZE != 'true' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.target == 'production') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       vars.NEWS_DAILY_ENABLED == 'true' &&

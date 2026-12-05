@@ -114,6 +114,7 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
     await publicClient.execute("SELECT 1");
     await privateClient.execute("SELECT 1");
     if (publicUrl === privateUrl) fail("D1_MIGRATION_TARGETS_MUST_BE_SEPARATE");
+    await assertWritersFrozen("before-private-ledger-initialization");
     await initializePrivateMigrationLedger(privateClient);
     const publicSchema = await publicClient.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('news_items','news_sources')");
     if (publicSchema.rows.length !== 2) fail("D1_MIGRATION_PUBLIC_SCHEMA_NOT_INITIALIZED");

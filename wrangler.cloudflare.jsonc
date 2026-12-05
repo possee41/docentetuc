@@ -8,6 +8,7 @@
   "keep_vars": true,
   "preview_urls": false,
   "vars": {
+    "DOCENTETUC_MAINTENANCE_MODE": "false",
     "LEGACY_SYNC_PAUSED": "true",
     "AI_WEB_SEARCH_ENABLED": "0",
     "PUSH_DISPATCH_MODE": "disabled",

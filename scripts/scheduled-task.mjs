@@ -7,10 +7,12 @@ export const SCHEDULED_TASKS = Object.freeze({
 export function createScheduledHandler(applicationFetch) {
   return (controller, environment, context) => runScheduledTask(controller.cron, environment.CRON_SECRET,
     (request) => applicationFetch(request, environment, context),
-    environment.LEGACY_SYNC_PAUSED === "true", environment.PUSH_DISPATCH_MODE);
+    environment.LEGACY_SYNC_PAUSED === "true", environment.PUSH_DISPATCH_MODE,
+    environment.DOCENTETUC_MAINTENANCE_MODE === "true");
 }
 
-export async function runScheduledTask(cron, secret, fetcher, legacyPaused = false, pushMode = "worker") {
+export async function runScheduledTask(cron, secret, fetcher, legacyPaused = false, pushMode = "worker", maintenanceMode = false) {
+  if (maintenanceMode) return "maintenance-paused";
   if (!secret) throw new Error("CRON_SECRET_NOT_CONFIGURED");
   if (!["worker", "external", "disabled"].includes(pushMode)) throw new Error("PUSH_DISPATCH_MODE_INVALID");
   // A previously scheduled hourly trigger may arrive during propagation.

@@ -55,14 +55,19 @@ const upsert = `INSERT INTO publications
     registration_open_at=excluded.registration_open_at,registration_close_at=excluded.registration_close_at,
     expires_at=excluded.expires_at,source_status=excluded.source_status,normalized_status=excluded.normalized_status,
     removed_at=NULL,last_seen_at=excluded.last_seen_at,last_changed_at=excluded.last_changed_at,updated_at=CURRENT_TIMESTAMP
-  WHERE publications.source='SIME' AND (publications.content_hash<>excluded.content_hash OR publications.removed_at IS NOT NULL)`;
+  WHERE publications.source='SIME' AND (publications.content_hash<>excluded.content_hash OR publications.source_status<>excluded.source_status
+    OR publications.normalized_status<>excluded.normalized_status OR publications.removed_at IS NOT NULL)`;
 
 export async function storeSimeBatch(db, items) {
   const ids = items.map((item) => item.id);
-  const old = await db.prepare(`SELECT id,source,content_hash,removed_at FROM publications WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
+  const old = await db.prepare(`SELECT id,source,content_hash,source_status,normalized_status,removed_at FROM publications WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
   if (old.results.some((row) => row.source !== "SIME")) return { conflict: true };
   const previous = new Map(old.results.map((row) => [row.id, row]));
-  const changed = items.filter((item) => !previous.has(item.id) || previous.get(item.id).content_hash !== item.contentHash || previous.get(item.id).removed_at !== null);
+  const changed = items.filter((item) => {
+    const prior = previous.get(item.id);
+    return !prior || prior.content_hash !== item.contentHash || prior.source_status !== item.status ||
+      prior.normalized_status !== item.normalizedStatus || prior.removed_at !== null;
+  });
   const now = new Date().toISOString();
   const statements = changed.map((item) => db.prepare(upsert).bind(item.id,item.externalId,item.kind,item.category,item.title,item.summary,
     item.level,item.area,item.junta,item.location,item.shift,item.character,item.startsAt,item.endsAt,item.status,item.officialUrl,
