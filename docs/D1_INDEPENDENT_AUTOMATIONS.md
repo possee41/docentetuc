@@ -46,7 +46,7 @@ Proyección de disparadores para un mes de 31 días (aritmética de las expresio
 | Push | 12/h | 8.928 | 2 entregas | 17.856 intentos de entrega |
 | Total Cron | — | 9.672 | — | No incluye API/webhook externos ni lecturas del cliente |
 
-La proyección no atribuye filas físicas leídas/escritas ni bytes de sincronización: el adaptador libSQL no expone esos contadores por sentencia. No se simula que sean cero. Deben observarse en la API de uso de Turso antes de habilitar automatizaciones persistentes y mantenerse bajo el 75 % agregado; no se consultó ninguna métrica productiva en este trabajo. El límite de dos envíos por tick y las páginas acotadas de retención limitan el trabajo por invocación, mientras el preflight existente detiene la automatización si el saldo Free deja de ser verificable.
+La proyección no atribuye filas físicas leídas/escritas ni bytes de sincronización: el adaptador libSQL no expone esos contadores por sentencia. No se simula que sean cero. Deben observarse en la API de uso de Turso antes de habilitar automatizaciones persistentes y mantenerse bajo el 75 % agregado; no se consultó ninguna métrica productiva en este trabajo. El gateway de importación y los owners públicos verifican el presupuesto antes de operar. El Cron de retención/push no llama esa API en cada tick; aplica sus topes por lote, así que su activación requiere revisar el saldo agregado en Turso y conservar un mecanismo operativo para pausar esos Cron antes del 75 %. El límite de dos envíos por tick y las páginas acotadas de retención limitan el trabajo por invocación, pero no reemplazan el preflight de cuenta.
 
 ## Validación local
 
