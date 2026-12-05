@@ -82,7 +82,9 @@ const metrics = usage && typeof usage === "object"
     })
   : [];
 let databaseStats = { status: "not-requested" };
-if (scope === "database-only" && process.env.TURSO_DATABASE_STATS === "true") {
+// Database statistics are a separate read-only endpoint and remain useful when
+// organization usage is available; do not silently skip top-query attribution.
+if (database && process.env.TURSO_DATABASE_STATS === "true") {
   const statsResponse = await get(`https://api.turso.tech/v1/organizations/${organization}/databases/${encodeURIComponent(database)}/stats`);
   if (statsResponse.payload) {
     const groups = new Map();
@@ -100,7 +102,8 @@ if (scope === "database-only" && process.env.TURSO_DATABASE_STATS === "true") {
       current.queryVariants++;
       groups.set(key, current);
     }
-    databaseStats = { status: "ok", topQueryGroups: [...groups.values()].sort((a, b) => b.rowsWritten - a.rowsWritten) };
+    databaseStats = { status: "ok", topQueryGroups: [...groups.values()].sort((a, b) =>
+      (b.rowsRead + b.rowsWritten) - (a.rowsRead + a.rowsWritten)) };
   } else databaseStats = { status: `http-${statsResponse.status}` };
 }
 

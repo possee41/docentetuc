@@ -1,0 +1,83 @@
+name: Turso infrastructure readiness (read only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-account-resource-writes
+  cancel-in-progress: false
+
+jobs:
+  cloudflare:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/codex/turso-infrastructure-20261205'
+    runs-on: ubuntu-latest
+    environment: juntas-production
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Require Analytics credential without revealing it
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "Cloudflare Analytics credential is unavailable in juntas-production."
+            exit 1
+          fi
+          echo "Cloudflare Analytics credential is available."
+      - name: Read account-wide quota report
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
+        run: node scripts/cloudflare-resource-analytics-report.mjs
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('cloudflare-usage.json') != ''
+        with:
+          name: cloudflare-account-usage
+          path: cloudflare-usage.json
+          if-no-files-found: error
+
+  turso:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/codex/turso-infrastructure-20261205'
+    runs-on: ubuntu-latest
+    environment: TURSO_INIT_AUTH_TOKEN
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Require Turso platform read credential without revealing it
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+        run: |
+          if [ -z "$TURSO_PLATFORM_READ_TOKEN" ]; then
+            echo "Turso platform read credential is unavailable in TURSO_INIT_AUTH_TOKEN."
+            exit 1
+          fi
+          echo "Turso platform read credential is available."
+      - name: Read organization usage and enforce shared headroom
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+          TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_DATABASE_NAME: docentetuc-public-test
+          TURSO_PLATFORM_TOKEN_NAME: docentetuc-analytics-org-readcombo-20261202
+          TURSO_DATABASE_STATS: 'true'
+          TURSO_USAGE_MAX_PERCENT: '75'
+          TURSO_USAGE_REPORT_FILE: turso-organization-usage.json
+        run: node scripts/check-turso-free-usage.mjs
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('turso-organization-usage.json') != ''
+        with:
+          name: turso-organization-usage
+          path: turso-organization-usage.json
+          if-no-files-found: error
