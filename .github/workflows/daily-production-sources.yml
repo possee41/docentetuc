@@ -40,7 +40,7 @@ jobs:
   sync:
     needs: quota
     if: >-
-      github.repository == 'possee41/docentetuc' &&
+      github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE == 'false' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' &&
       github.ref == 'refs/heads/fix/navigation-community-1.1' &&
       github.run_attempt == 1 &&
       vars.DAILY_PRODUCTION_ENABLED == 'true' && vars.DAILY_PRODUCTION_APPROVED == 'true' &&

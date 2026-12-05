@@ -33,7 +33,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   import:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/release/sime-first-production-1.2'
+    if: github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE == 'false' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && github.ref == 'refs/heads/release/sime-first-production-1.2'
     runs-on: ubuntu-latest
     environment: sime-first-production
     timeout-minutes: 15

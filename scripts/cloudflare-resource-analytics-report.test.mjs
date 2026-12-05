@@ -80,3 +80,40 @@ test("full report queries daily account D1, Workers, DO and storage without expo
   assert.equal(report.durableObjects.cpuTime.value, 8);
   assert.equal(report.d1.storage.totalBytes, 1024);
 });
+
+
+test("D1 Analytics gaps are explicit while Workers and storage diagnostics continue", async () => {
+  for (const d1Response of [
+    Response.json({ data: { viewer: { accounts: [{ d1AnalyticsAdaptiveGroups: [] }] } } }),
+    new Response("provider unavailable", { status: 503 }),
+  ]) {
+    let calls = 0;
+    const fetcher = async (_url, init) => {
+      calls++;
+      assert.equal(init.headers.Authorization, "Bearer hidden");
+      const query = JSON.parse(init.body).query;
+      if (query.includes("d1AnalyticsAdaptiveGroups")) return d1Response;
+      if (query.includes("workersInvocationsAdaptive")) return Response.json({ data: { viewer: { accounts: [{
+        workersInvocationsAdaptive: [worker("site", 20)],
+      }] } } });
+      if (query.includes("durableObjectsInvocationsAdaptiveGroups")) return Response.json({ data: { viewer: { accounts: [{
+        durableObjectsInvocationsAdaptiveGroups: [], durableObjectsPeriodicGroups: [],
+      }] } } });
+      return Response.json({ data: { viewer: { accounts: [{ d1StorageAdaptiveGroups: [
+        { max: { databaseSizeBytes: 1024 }, dimensions: { databaseId: "db", date: "2026-12-02" } },
+      ] }] } } });
+    };
+    const report = await createCloudflareUsageReport({ token: "hidden", account: "acct", now, fetcher });
+    assert.equal(calls, 4);
+    assert.equal(report.d1.status, "UNAVAILABLE");
+    assert.equal(report.d1.ok, false);
+    assert.equal(report.d1.rowsRead, null);
+    assert.equal(report.d1.rowsWritten, null);
+    assert.equal(report.d1.reason, d1Response.status === 503 ? "ANALYTICS_FAILED" : "ANALYTICS_NO_DATA");
+    assert.equal(report.workers.status, "OK");
+    assert.equal(report.d1.storage.status, "OK");
+    assert.equal(report.d1.storage.totalBytes, 1024);
+    assert.equal(report.safeToStart, false);
+    assert.equal(JSON.stringify(report).includes("hidden"), false);
+  }
+});
