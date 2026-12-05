@@ -231,6 +231,10 @@ async function reconcileAuxiliary(client, projection) {
 }
 
 export async function syncPublicCatalog(env, dependencies = {}) {
+  // This bridge snapshots D1 and is retained only for the legacy default mode.
+  // Independent mode writes catalogues at their source and must never read D1.
+  if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso")
+    return { status: "disabled", reason: "D1_BRIDGE_RETIRED_IN_TURSO_MODE" };
   if (env.TURSO_SYNC_ENABLED !== "true") return { status: "disabled" };
   if (!env.DB || !env.TURSO_DATABASE_URL || !env.TURSO_SYNC_AUTH_TOKEN || !env.TURSO_PLATFORM_READ_TOKEN)
     throw new Error("TURSO_SYNC_NOT_CONFIGURED");
