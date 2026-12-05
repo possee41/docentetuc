@@ -35,6 +35,9 @@ export function priorD1Usage({ runId, day, workflows = [
     // Account only for attempt 1; later retries cannot consume D1.
     const jobs = api(`actions/runs/${r.id}/attempts/1/jobs?per_page=100`);
     if (jobs.total_count !== jobs.jobs.length) throw Error("D1_OPERATION_HISTORY_INCOMPLETE");
+    // A completed run with no jobs never executed a step that could query D1.
+    // Keep failing closed when the endpoint reports jobs but omits the expected apply job.
+    if (jobs.total_count === 0) continue;
     const apply = jobs.jobs.find(j => j.name === config.jobName);
     if (!apply) throw Error("D1_OPERATION_HISTORY_INCOMPLETE");
     if (apply.conclusion === "skipped") continue;
