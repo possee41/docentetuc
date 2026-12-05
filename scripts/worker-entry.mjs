@@ -1,11 +1,13 @@
 import application from "./index.js";
-import { runScheduledTask } from "./scheduled-task.mjs";
+import { createScheduledHandler } from "./scheduled-task.mjs";
 import documents from "./juntas-shell.mjs";
 import { juntasDocument } from "./juntas-document.mjs";
 import { juntasPublicApi } from "./juntas-public-api.mjs";
 import { publicAppApi } from "./public-app-api.mjs";
 import { publicSnapshotApi } from "./public-snapshot.mjs";
 export { PublicSnapshot } from "./public-snapshot.mjs";
+
+const scheduled = createScheduledHandler((request, environment, context) => application.fetch(request, environment, context));
 
 const worker = {
   fetch(request, environment, context) {
@@ -19,9 +21,7 @@ const worker = {
       || application.fetch(request, environment, context);
   },
   async scheduled(controller, environment, context) {
-    await runScheduledTask(controller.cron, environment.CRON_SECRET,
-      (request) => application.fetch(request, environment, context),
-      environment.LEGACY_SYNC_PAUSED === "true", environment.PUSH_DISPATCH_MODE);
+    return scheduled(controller, environment, context);
   },
 };
 

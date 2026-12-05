@@ -1,7 +1,23 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runScheduledTask } from "../scripts/scheduled-task.mjs";
+import { createScheduledHandler, runScheduledTask } from "../scripts/scheduled-task.mjs";
+
+test("el cron reenvía tareas programadas con Turso seleccionado aunque no exista binding D1", async () => {
+  const context = { waitUntil() {} } as never;
+  let dispatched = 0;
+  const scheduled = createScheduledHandler(async (request, environment, receivedContext) => {
+    dispatched++;
+    assert.equal(environment.AUTH_DATABASE_BACKEND, "turso");
+    assert.equal(Object.hasOwn(environment, "DB"), false);
+    assert.equal(receivedContext, context);
+    assert.equal(new URL(request.url).pathname, "/api/community/retention");
+    return Response.json({ ok: true });
+  });
+  assert.equal(await scheduled({ cron: "1 * * * *" },
+    { CRON_SECRET: "synthetic", AUTH_DATABASE_BACKEND: "turso" }, context), "retention");
+  assert.equal(dispatched, 1);
+});
 
 test("retención y push tienen invocaciones distintas; el disparador de sync retirado no escribe", async () => {
   const config = JSON.parse(readFileSync(new URL("../wrangler.cloudflare.jsonc", import.meta.url), "utf8"));

@@ -144,11 +144,11 @@ async function handleLease(request, env) {
   return Response.json({ ok: true, source, owner, openedAt, expiresAt }, { headers: noStore });
 }
 
-async function handleRequest(request, env) {
+async function handleRequest(request, env, dependencies = {}) {
   const url = new URL(request.url);
   if (url.pathname === "/api/internal/fdci-delta" && env.FDCI_DELTA_ENABLED !== "true") return reply(503, "DELTA_DISABLED");
   if (url.pathname.startsWith("/api/internal/fdci-automation/"))
-    return automationRequest(request, env, authorized, (next, scopedEnv) => gateway.fetch(next, scopedEnv));
+    return automationRequest(request, env, authorized, (next, scopedEnv) => handleRequest(next, scopedEnv, dependencies));
   if (url.pathname === GATE_PATH) return handleLease(request, env);
   const identityRequest = url.pathname === "/api/internal/import-identity" && request.method === "GET";
   if (url.search && url.pathname !== "/api/internal/sime-import" && !identityRequest) return reply(404, "NOT_FOUND");
@@ -220,7 +220,7 @@ export function createSourceImportGateway(dependencies = {}) { return { async fe
       TURSO_PRIVATE_AUTH_TOKEN: env.TURSO_PRIVATE_AUTH_TOKEN };
     const database = privateDatabaseFor(privateBindings, () => client);
     await database.prepare("SELECT 1 FROM import_gateway_identity WHERE id=1").first();
-    return await handleRequest(request, { ...env, DB: database, __NEWS_PRIVATE_DATABASE: database });
+    return await handleRequest(request, { ...env, DB: database, __NEWS_PRIVATE_DATABASE: database }, dependencies);
   } catch {
     return reply(503, "PRIVATE_DATABASE_UNAVAILABLE");
   } finally { client?.close(); }

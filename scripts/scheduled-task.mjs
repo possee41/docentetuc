@@ -4,6 +4,12 @@ export const SCHEDULED_TASKS = Object.freeze({
   "2-57/5 * * * *": ["push", "/api/push/dispatch"],
 });
 
+export function createScheduledHandler(applicationFetch) {
+  return (controller, environment, context) => runScheduledTask(controller.cron, environment.CRON_SECRET,
+    (request) => applicationFetch(request, environment, context),
+    environment.LEGACY_SYNC_PAUSED === "true", environment.PUSH_DISPATCH_MODE);
+}
+
 export async function runScheduledTask(cron, secret, fetcher, legacyPaused = false, pushMode = "worker") {
   if (!secret) throw new Error("CRON_SECRET_NOT_CONFIGURED");
   if (!["worker", "external", "disabled"].includes(pushMode)) throw new Error("PUSH_DISPATCH_MODE_INVALID");
