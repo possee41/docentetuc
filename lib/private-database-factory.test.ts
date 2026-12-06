@@ -5,6 +5,16 @@ import { privateDatabaseFor } from "./private-database-factory.ts";
 test("D1 queda como modo de compatibilidad explícito por omisión", () => {
   const d1 = {} as D1Database;
   assert.equal(privateDatabaseFor({ DB: d1 }, () => { throw new Error("unexpected client"); }), d1);
+  assert.equal(privateDatabaseFor({ AUTH_DATABASE_BACKEND: "d1", DB: d1 }, () => { throw new Error("unexpected client"); }), d1);
+});
+
+test("selector privado explícito desconocido falla cerrado y no toca D1", () => {
+  let d1Touched = false;
+  const d1 = { prepare() { d1Touched = true; throw new Error("D1_MUST_NOT_BE_TOUCHED"); } } as unknown as D1Database;
+  for (const backend of ["tursoo", ""]) {
+    assert.throws(() => privateDatabaseFor({ AUTH_DATABASE_BACKEND: backend, DB: d1 }, () => { throw new Error("unexpected client"); }), /DATABASE_UNAVAILABLE/);
+  }
+  assert.equal(d1Touched, false);
 });
 
 test("Turso seleccionado falla cerrado y no vuelve a D1 si falta configuración", () => {

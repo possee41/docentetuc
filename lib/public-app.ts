@@ -1,6 +1,6 @@
 import { APP_PUBLICATIONS_QUERY } from "./app-publications-query.ts";
 import { Buffer } from 'node:buffer';
-import { readTursoPublicCatalog, readTursoTrainingCatalog } from "./turso-public-catalog.ts";
+import { publicCatalogBackend, readTursoPublicCatalog, readTursoTrainingCatalog } from "./turso-public-catalog.ts";
 import { PUBLIC_COLUMNS } from "./public-app-columns.ts";
 export { PUBLIC_COLUMNS } from "./public-app-columns.ts";
 export type PublicAppSettings = {
@@ -47,7 +47,9 @@ function clientResponse(response: Response, state: string) {
 export async function getPublicApp(request: Request, getD1: () => D1Database, settings: PublicAppSettings = {},
   readCatalog: typeof readTursoPublicCatalog = readTursoPublicCatalog) {
   const url = new URL(request.url);
-  const backend = settings.PUBLIC_APP_BACKEND === "turso" ? "turso" : "d1";
+  let backend: ReturnType<typeof publicCatalogBackend>;
+  try { backend = publicCatalogBackend(settings); }
+  catch { return clientResponse(Response.json({ error: "No se pudo cargar la información pública." }, { status: 503 }), "BYPASS"); }
   // No parameters currently affect this endpoint. Bypass unknown ones rather than
   // accidentally sharing a future filtered response. Never copy cookies/auth headers.
   const eligible = request.method === "GET" && url.pathname === "/api/public-app" && !url.search
@@ -115,11 +117,13 @@ export async function getPublicApp(request: Request, getD1: () => D1Database, se
 export async function getPublicAppTrainings(request: Request, getD1: () => D1Database, settings: PublicAppSettings = {},
   readTrainings: typeof readTursoTrainingCatalog = readTursoTrainingCatalog) {
   const url = new URL(request.url);
+  let backend: ReturnType<typeof publicCatalogBackend>;
+  try { backend = publicCatalogBackend(settings); }
+  catch { return clientResponse(Response.json({ error: "No se pudo cargar el catálogo de capacitaciones." }, { status: 503 }), "BYPASS"); }
   const eligible = request.method === "GET" && url.pathname === "/api/public-app/trainings" && !url.search
     && !["0", "false"].includes(settings.PUBLIC_APP_CACHE_ENABLED || "");
   const cache = eligible && typeof caches !== "undefined"
     ? (caches as CacheStorage & { default?: Cache }).default : undefined;
-  const backend = settings.PUBLIC_APP_BACKEND === "turso" ? "turso" : "d1";
   const key = new Request(`${url.origin}/api/public-app/trainings?__cache=${encodeURIComponent(`${settings.PUBLIC_APP_CACHE_VERSION || "v1"}:${backend}:${settings.TURSO_PUBLIC_APP_VERSION || "catalog-v1"}`)}`);
   if (cache) {
     try {

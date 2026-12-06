@@ -35,11 +35,18 @@ type BoundStatement = {
   raw<T = unknown[]>(): Promise<T[]>;
 };
 
+export function publicCatalogBackend(settings: PublicAppSettings = {}, catalog?: "news"): "d1" | "turso" {
+  const configuredBackend = catalog === "news" && settings.PUBLIC_NEWS_BACKEND !== undefined
+    ? settings.PUBLIC_NEWS_BACKEND : settings.PUBLIC_APP_BACKEND;
+  if (configuredBackend === undefined) return "d1";
+  const backend = typeof configuredBackend === "string" ? configuredBackend.trim().toLowerCase() : "";
+  if (backend === "d1" || backend === "turso") return backend;
+  throw new Error("PUBLIC_CATALOG_BACKEND_INVALID");
+}
+
 /** Read-only D1-shaped adapter so public SQL, filters and cursors stay identical. */
 export function getPublicReadDatabase(getD1: () => D1Database, settings: PublicAppSettings = {}, catalog?: "news"): D1Database {
-  const backend = catalog === "news" && settings.PUBLIC_NEWS_BACKEND !== undefined
-    ? settings.PUBLIC_NEWS_BACKEND : settings.PUBLIC_APP_BACKEND;
-  if (backend !== "turso") return getD1();
+  if (publicCatalogBackend(settings, catalog) === "d1") return getD1();
   const prepare = (sql: string): BoundStatement => {
     const statement: BoundStatement = {
       sql, args: [],

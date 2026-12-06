@@ -106,3 +106,19 @@ test("capacitaciones bajo demanda selecciona Turso y no abre D1", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { items: [item] });
 });
+
+test("un backend público inválido falla cerrado antes de leer D1 o Turso", async () => {
+  let d1Opens = 0, tursoReads = 0;
+  const getD1 = () => { d1Opens++; throw new Error("D1 access forbidden"); };
+  const response = await getPublicApp(new Request("https://local.invalid/api/public-app"), getD1,
+    { PUBLIC_APP_BACKEND: "sqlite" }, async () => { tursoReads++; return { publications: [], sync: [] }; });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "No se pudo cargar la información pública." });
+
+  const trainings = await getPublicAppTrainings(new Request("https://local.invalid/api/public-app/trainings"), getD1,
+    { PUBLIC_APP_BACKEND: " " }, async () => { tursoReads++; return []; });
+  assert.equal(trainings.status, 503);
+  assert.deepEqual(await trainings.json(), { error: "No se pudo cargar el catálogo de capacitaciones." });
+  assert.equal(d1Opens, 0);
+  assert.equal(tursoReads, 0);
+});

@@ -1,10 +1,11 @@
 // Called only after the shared gateway verifies authentication, identity and lease owner.
 import { importNewsCandidates, NEWS_SOURCES } from '../lib/news-discovery.ts';
 import { normalizeNewsSourceUrl } from '../lib/news-editorial.ts';
+import { configuredDatabaseBackend } from '../lib/private-auth-settings.ts';
 import { checkTursoFreeResourceBudget } from './turso-resource-budget.mjs';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 async function newsDatabase(env) {
- if(env.AUTH_DATABASE_BACKEND?.trim().toLowerCase()!=='turso') {
+ if(configuredDatabaseBackend(env)!=='turso') {
   if(!env.DB) throw new Error('NEWS_DATABASE_UNAVAILABLE');
   return {database:env.DB,close:()=>{}};
  }

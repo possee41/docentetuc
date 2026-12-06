@@ -1,4 +1,5 @@
 import { createClient } from "@libsql/client/web";
+import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
 import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
 
 // A defensive ceiling aligned with the per-run D1 read budget, not the 440-row
@@ -231,9 +232,10 @@ async function reconcileAuxiliary(client, projection) {
 }
 
 export async function syncPublicCatalog(env, dependencies = {}) {
+  const backend = configuredDatabaseBackend(env);
   // This bridge snapshots D1 and is retained only for the legacy default mode.
   // Independent mode writes catalogues at their source and must never read D1.
-  if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso")
+  if (backend === "turso")
     return { status: "disabled", reason: "D1_BRIDGE_RETIRED_IN_TURSO_MODE" };
   if (env.TURSO_SYNC_ENABLED !== "true") return { status: "disabled" };
   if (!env.DB || !env.TURSO_DATABASE_URL || !env.TURSO_SYNC_AUTH_TOKEN || !env.TURSO_PLATFORM_READ_TOKEN)

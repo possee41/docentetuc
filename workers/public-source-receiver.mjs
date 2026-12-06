@@ -1,5 +1,6 @@
 // Isolated receiver for public Junta, CeNET and INFoD records. No scraping or notifications.
 import { isTursoPublicOwner, publicCatalogPayloadIsSafe, withTursoPublicOwner } from "./turso-public-owner.mjs";
+import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
 const sources = {
   juntas: { name: "Padrones y Comunicados", prefix: /^(?:padrones|drive|notice):/, hosts: new Set(["docs.google.com", "drive.google.com", "padrones.educaciontuc.gov.ar"]), secret: "JUNTAS_IMPORT_SECRET", health: ["Padrones", "Comunicados", "Llamados abiertos"] },
   cenet: { name: "CeNET / INET", prefix: /^cenet:/, hosts: new Set(["cenet.inet.edu.ar"]), secret: "CENET_IMPORT_SECRET", health: ["CeNET / INET"] },
@@ -104,6 +105,7 @@ async function readBody(request) {
 export async function receiveAuthenticatedPublicSources(request, env) {
   const url = new URL(request.url), key = url.pathname.match(/^\/api\/internal\/public-source-import\/(juntas|cenet|infd)$/)?.[1], source = sources[key];
   if (!source) return reply({ error: "No encontrado." }, 404);
+  try { configuredDatabaseBackend(env); } catch { return reply({ error: "DATABASE_UNAVAILABLE" }, 503); }
   if ((!env.DB && !isTursoPublicOwner(env, source.health.length === 1 ? source.name : "Padrones y Comunicados")) || !env[source.secret]) return reply({ error: "No configurado." }, 503);
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return reply({ error: "Se requiere JSON." }, 415);
@@ -150,6 +152,7 @@ export async function receiveAuthenticatedPublicSources(request, env) {
 const worker = { async fetch(request, env) {
   const key = new URL(request.url).pathname.match(/^\/api\/internal\/public-source-import\/(juntas|cenet|infd)$/)?.[1], source = sources[key];
   if (!source) return reply({ error: "No encontrado." }, 404);
+  try { configuredDatabaseBackend(env); } catch { return reply({ error: "DATABASE_UNAVAILABLE" }, 503); }
   const ownerName = source.health.length === 1 ? source.name : "Padrones y Comunicados";
   if ((!env.DB && !isTursoPublicOwner(env, ownerName)) || !env[source.secret]) return reply({ error: "No configurado." }, 503);
   if (!await authorized(request.headers.get("authorization"), env[source.secret])) return reply({ error: "No autorizado." }, 401);

@@ -1,6 +1,6 @@
 import type { Client } from "@libsql/client/web";
 import { createPrivateD1Adapter } from "./private-d1-adapter.ts";
-import { readPrivateAuthDatabaseSettings } from "./private-auth-settings.ts";
+import { configuredDatabaseBackend, readPrivateAuthDatabaseSettings } from "./private-auth-settings.ts";
 
 export type PrivateDatabaseBindings = {
   AUTH_DATABASE_BACKEND?: string;
@@ -15,7 +15,8 @@ export function privateDatabaseFor(
   bindings: PrivateDatabaseBindings,
   createClient: (config: { url: string; authToken: string }) => Client,
 ): D1Database {
-  if (bindings.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== "turso") {
+  const backend = configuredDatabaseBackend(bindings);
+  if (backend === "d1") {
     if (!bindings.DB) throw new Error("DATABASE_UNAVAILABLE");
     return bindings.DB;
   }

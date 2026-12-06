@@ -1,6 +1,7 @@
 // Bounded, authenticated materialization of internal reminders. The caller sends
 // one fixed operation, never SQL: Node never needs a broad D1 write token.
 import { materializeExternalReminderBatch } from "../scripts/external-reminders.mjs";
+import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
 
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const encoder = new TextEncoder();
@@ -25,7 +26,9 @@ const worker = { async fetch(request, env) {
   if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return reply({ error: "Mantenimiento." }, 503);
   const url = new URL(request.url);
   if (url.pathname !== "/api/internal/notices/reminders") return reply({ error: "No encontrado." }, 404);
-  const privateBackend = env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso";
+  let backend;
+  try { backend = configuredDatabaseBackend(env); } catch { return reply({ error: "Base de datos no disponible." }, 503); }
+  const privateBackend = backend === "turso";
   if ((!env.DB && !privateBackend) || !env.NOTICES_IMPORT_SECRET || env.NOTICES_ENABLED !== "true") return reply({ error: "No configurado." }, 503);
   if (!await authorized(request.headers.get("authorization"), env.NOTICES_IMPORT_SECRET)) return reply({ error: "No autorizado." }, 401);
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);

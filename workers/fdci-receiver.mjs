@@ -1,5 +1,6 @@
 // Standalone FDCI receiver. The GitHub runner prepares publications; this Worker only persists them.
 import { isTursoPublicOwner, publicCatalogPayloadIsSafe, withTursoPublicOwner } from "./turso-public-owner.mjs";
+import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
 const SOURCE = "Capacitación Docente";
 const MAX_BYTES = 150_000;
 const MAX_ITEMS = 5;
@@ -135,6 +136,7 @@ export async function storeFdciBatch(db, items, owner, delta, { canonicalTurso =
 export async function receiveAuthenticatedFdci(request, env) {
   if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return reply({ error: "MAINTENANCE_MODE" }, 503);
   if (new URL(request.url).pathname !== "/api/internal/fdci-import") return reply({ error: "No encontrado." }, 404);
+  try { configuredDatabaseBackend(env); } catch { return reply({ error: "DATABASE_UNAVAILABLE" }, 503); }
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
   const canonicalTurso = isTursoPublicOwner(env, SOURCE);
   if (!env.FDCI_IMPORT_SECRET || (!env.DB && (!canonicalTurso || env.IMPORT_GATE_LEASE_REQUIRED === "true"))) return reply({ error: "Receptor no configurado." }, 503);
@@ -181,6 +183,7 @@ export async function receiveAuthenticatedFdci(request, env) {
 const worker = { async fetch(request, env) {
   if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return reply({ error: "MAINTENANCE_MODE" }, 503);
   if (new URL(request.url).pathname !== "/api/internal/fdci-import") return reply({ error: "No encontrado." }, 404);
+  try { configuredDatabaseBackend(env); } catch { return reply({ error: "DATABASE_UNAVAILABLE" }, 503); }
   if (request.method !== "POST") return reply({ error: "Método no permitido." }, 405);
   if (!env.FDCI_IMPORT_SECRET || (!env.DB && !isTursoPublicOwner(env, SOURCE))) return reply({ error: "Receptor no configurado." }, 503);
   if (!await authorized(request.headers.get("authorization"), env.FDCI_IMPORT_SECRET)) return reply({ error: "No autorizado." }, 401);

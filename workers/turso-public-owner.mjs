@@ -1,4 +1,5 @@
 import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
+import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
 
 const PUBLIC_TABLES = new Set(["publications", "sync_state", "news_items", "news_sources", "news_sync_status",
   "juntas_document_revisions", "juntas_import_checkpoint", "fdci_import_checkpoint_public", "turso_catalog_transfer_state", "turso_catalog_sync_lock"]);
@@ -63,8 +64,9 @@ export function isTursoPublicOwner(env, source) {
 }
 
 export async function withTursoPublicOwner(env, source, run, dependencies = {}) {
+  const backend = configuredDatabaseBackend(env);
   if (!isTursoPublicOwner(env, source)) {
-    if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso")
+    if (backend === "turso")
       throw new Error("TURSO_PUBLIC_OWNER_REQUIRED");
     if (!env.DB) throw new Error("D1_PUBLIC_CATALOG_NOT_CONFIGURED");
     return run(env.DB, { owner: "d1" });
