@@ -1,6 +1,6 @@
 # Estado consolidado de transición D1 → Turso
 
-Base revisada: `candidate/turso-stage7-consolidated-20261202` en `062d79c3729a4fc820416861c6060dc9e74d7a0d`. Este candidato añade controles locales y pruebas sintéticas; no modifica ningún recurso remoto.
+Base de transición actualizada por PR #13: `candidate/turso-stage7-consolidated-20261202`, merge SHA `db27c05686c0bc37a23bd3e4fadfef37b89478b9`. La sección de inventario live refleja el run `47611473797` de ese SHA. El modo de lectura aislado de Custom Domains permanece pendiente de revisión normal para habilitarlo en la referencia protegida.
 
 ## Manifiesto de los siete Workers
 
@@ -14,7 +14,7 @@ La fuente única está en `scripts/d1-transition-manifest.mjs`. Freeze y corte e
 6. `docentetuc-sources-1-2`
 7. `docentetuc-fdci-receiver-1-1`
 
-El modo `worker-inventory` ahora lee, con GET, settings/bindings, rutas de zona, Cron, `workers.dev` y versiones activas para los siete. No imprime valores de bindings arbitrarios ni tokens; solo informa nombres/tipos y valores permitidos de cuatro flags operativos. La evidencia que ya existía en `47555851702` confirmó HTTP 200 de settings para los siete y conectividad de ambas bases Turso; no incluía rutas/Cron/deployments de los dos Workers que faltaban. No se repitió esa lectura live: el inventario completo está listo para la próxima ejecución autorizada del modo de solo lectura.
+El modo `worker-inventory` se completó en run `47611473797`, SHA `db27c05686c0bc37a23bd3e4fadfef37b89478b9`; todos los endpoints consultados respondieron HTTP 200 para los siete Workers. El reporte (2026-12-06 05:08 UTC) encontró binding D1 en todos, sin zone routes, Cron `*/5` solo en `docentetuc`, y flags de mantenimiento/outbox ausentes. `docentetuc` conserva `LEGACY_SYNC_PAUSED=true` y `PUSH_DISPATCH_MODE=disabled`; los mismos flags no aparecen en los otros seis. Ese run no consultó Custom Domains, que usan el endpoint oficial separado. No se repetirá el inventario: se preparó `worker-domains`, un modo GET-only que consulta solo los dominios por servicio con las credenciales Apply existentes y sanitiza el resultado.
 
 ## Protección de escritores y ramas
 

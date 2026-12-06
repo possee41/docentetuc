@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
-import { inventoryCloudflareWorkers } from "./inventory-cloudflare-workers.mjs";
+import { inventoryCloudflareWorkerDomains, inventoryCloudflareWorkers } from "./inventory-cloudflare-workers.mjs";
 
 const account = "a".repeat(32);
 
@@ -58,4 +58,71 @@ test("un endpoint incompleto deja inventario NO acreditado", async () => {
   assert.equal(report.workers.length, 7);
   assert.equal(report.workers.some(worker => worker.configuration === null), true);
   assert.equal(report.workers.find(worker => worker.apiStatus.settings === 403).configuration, null);
+});
+
+test("consulta Custom Domains por Worker en todas las zonas y sanitiza la respuesta", async () => {
+  const requests = [];
+  const report = await inventoryCloudflareWorkerDomains({ account, token: "synthetic-cloudflare-token-long-enough",
+    now: () => "2026-12-06T05:08:11.337Z", fetcher: async (input, init) => {
+      const url = new URL(input);
+      requests.push({ url, method: init.method });
+      const service = url.searchParams.get("service");
+      const hasDomain = service === D1_TRANSITION_WORKERS[0];
+      const result = hasDomain ? [{ hostname: "www.docentetuc.com.ar", service, zone_name: "docentetuc.com.ar",
+        enabled: true, previews_enabled: false, zone_id: "must-not-leak", cert_id: "must-not-leak" }] : [];
+      return Response.json({ success: true, result, result_info: { page: 1, per_page: 100,
+        count: result.length, total_pages: result.length ? 1 : 0 } });
+    },
+  });
+
+  assert.equal(report.complete, true);
+  assert.equal(report.execution.execute, false);
+  assert.equal(report.execution.d1Queries, 0);
+  assert.equal(report.execution.tursoQueries, 0);
+  assert.equal(report.execution.mutationAttempted, false);
+  assert.deepEqual(report.workers.map(worker => worker.name), D1_TRANSITION_WORKERS);
+  assert.deepEqual(report.workers[0].domains, [{ hostname: "www.docentetuc.com.ar", zoneName: "docentetuc.com.ar",
+    enabled: true, previewsEnabled: false }]);
+  assert.ok(report.workers.slice(1).every(worker => worker.domains.length === 0));
+  assert.equal(requests.length, D1_TRANSITION_WORKERS.length);
+  assert.ok(requests.every(({ url, method }) => method === "GET" && url.pathname.endsWith("/workers/domains") &&
+    url.searchParams.get("service") && url.searchParams.get("page") === "1"));
+  assert.equal(JSON.stringify(report).includes("must-not-leak"), false);
+  assert.equal(JSON.stringify(report).includes("synthetic-cloudflare-token-long-enough"), false);
+});
+
+test("Custom Domains paginates successfully and fails closed on denied pages", async () => {
+  const calls = [];
+  const report = await inventoryCloudflareWorkerDomains({ account, token: "synthetic-cloudflare-token-long-enough",
+    workers: ["docentetuc"], fetcher: async input => {
+      const url = new URL(input);
+      const page = Number(url.searchParams.get("page"));
+      calls.push(page);
+      const hostname = page === 1 ? "app.docentetuc.com.ar" : "www.docentetuc.com.ar";
+      return Response.json({ success: true, result: [{ hostname, service: "docentetuc",
+        zone_name: page === 1 ? "docentetuc.com.ar" : "example.org", enabled: true, previews_enabled: false,
+      }], result_info: { page, count: 2, total_pages: 2 } });
+    },
+  });
+  assert.deepEqual(calls, [1, 2]);
+  assert.equal(report.complete, true);
+  assert.deepEqual(report.workers[0].domains.map(domain => domain.hostname), ["app.docentetuc.com.ar", "www.docentetuc.com.ar"]);
+  assert.deepEqual(report.workers[0].domains.map(domain => domain.zoneName), ["docentetuc.com.ar", "example.org"]);
+});
+
+test("Custom Domains fails closed on denied pages and absent pagination metadata", async () => {
+  const denied = await inventoryCloudflareWorkerDomains({ account, token: "synthetic-cloudflare-token-long-enough",
+    workers: ["docentetuc"], fetcher: async input => new URL(input).searchParams.get("page") === "2"
+      ? new Response("forbidden", { status: 403 })
+      : Response.json({ success: true, result: [{ hostname: "app.docentetuc.com.ar", service: "docentetuc",
+        zone_name: "docentetuc.com.ar", enabled: true, previews_enabled: false }],
+      result_info: { page: 1, total_pages: 2 } }) });
+  assert.equal(denied.complete, false);
+  assert.equal(denied.workers[0].status, 403);
+  assert.equal(denied.workers[0].domains, null);
+
+  const incomplete = await inventoryCloudflareWorkerDomains({ account, token: "synthetic-cloudflare-token-long-enough",
+    workers: ["docentetuc"], fetcher: async () => Response.json({ success: true, result: [] }) });
+  assert.equal(incomplete.complete, false);
+  assert.equal(incomplete.workers[0].domains, null);
 });

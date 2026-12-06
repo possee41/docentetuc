@@ -19,7 +19,7 @@ on:
         required: true
         default: catalog
         type: choice
-        options: [diagnose, worker-inventory, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
+        options: [diagnose, worker-inventory, worker-domains, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
       operation_id:
         description: Stable operation identifier required for full migration and resumptions
         required: false
@@ -48,7 +48,7 @@ jobs:
         run: |
           [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
-          if [[ "$MODE" == "diagnose" || "$MODE" == "worker-inventory" ]]; then
+          if [[ "$MODE" == "diagnose" || "$MODE" == "worker-inventory" || "$MODE" == "worker-domains" ]]; then
             [[ "$EXECUTE" == "false" ]]
           elif [[ "$MODE" == "catalog" ]]; then
             [[ "$CATALOG" =~ ^(designaciones|capacitaciones|padrones|comunicados)$ ]]
@@ -58,7 +58,7 @@ jobs:
           fi
 
   cloudflare-preflight:
-    if: inputs.mode != 'worker-inventory'
+    if: inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
     needs: identity
     runs-on: ubuntu-latest
     environment: turso-news-canary-cloudflare-read
@@ -88,7 +88,7 @@ jobs:
           retention-days: 1
 
   turso-preflight:
-    if: inputs.mode != 'worker-inventory'
+    if: inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
     needs: identity
     outputs:
       migration_reservation_setup: ${{ steps.migration-reservation.outcome }}
@@ -138,7 +138,7 @@ jobs:
           retention-days: 1
 
   paired-preflight:
-    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory'
+    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
     needs: [identity, cloudflare-preflight, turso-preflight]
     runs-on: ubuntu-latest
     steps:
@@ -232,7 +232,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
-      - name: Read and sanitize the two missing Worker inventories
+      - name: Read and sanitize the seven Worker inventories
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
           D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
@@ -245,6 +245,32 @@ jobs:
         with:
           name: worker-inventory-${{ github.run_id }}
           path: worker-inventory.json
+          retention-days: 30
+
+  worker-domains:
+    if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'worker-domains' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-apply
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Read only configured Worker custom domains
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_TURSO_EXECUTE: 'false'
+          D1_TURSO_WORKER_DOMAINS_ONLY: 'true'
+          WORKER_DOMAINS_REPORT_FILE: worker-domains.json
+        run: node scripts/inventory-cloudflare-workers.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('worker-domains.json') != '' }}
+        with:
+          name: worker-domains-${{ github.run_id }}
+          path: worker-domains.json
           retention-days: 30
 
   catalog-transfer:

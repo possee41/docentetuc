@@ -44,8 +44,8 @@ test("reuses read-environment secrets and applies only a same-run paired preflig
 });
 
 test("diagnose is Apply-protected and cannot enter a write job",()=>{
-  assert.match(workflow,/options: \[diagnose, worker-inventory, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
-  assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory"[\s\S]*?EXECUTE" == "false"/);
+  assert.match(workflow,/options: \[diagnose, worker-inventory, worker-domains, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
+  assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
   assert.match(diagnose,/if: \$\{\{ !cancelled\(\) && needs\.identity\.result == 'success'/);
   assert.equal((diagnose.match(/if: \$\{\{ !cancelled\(\)/g) || []).length,3);
@@ -75,6 +75,22 @@ test("worker inventory is a separately bounded, Apply-protected read-only workfl
   assert.match(cloudflare,/if: inputs\.mode != 'worker-inventory'/);
   assert.match(turso,/if: inputs\.mode != 'worker-inventory'/);
   assert.match(paired,/inputs\.mode != 'worker-inventory'/);
+  assert.match(cloudflare,/inputs\.mode != 'worker-domains'/);
+  assert.match(turso,/inputs\.mode != 'worker-domains'/);
+  assert.match(paired,/inputs\.mode != 'worker-domains'/);
+});
+
+test("custom-domain workflow reads only the dedicated domains endpoint under Apply",()=>{
+  const job=block("worker-domains");
+  assert.match(job,/inputs\.mode == 'worker-domains'/);
+  assert.match(job,/inputs\.execute == false/);
+  assert.match(job,/environment: turso-news-canary-apply/);
+  assert.match(job,/secrets\.D1_EXPORT_TOKEN/);
+  assert.match(job,/D1_TURSO_EXECUTE: 'false'/);
+  assert.match(job,/D1_TURSO_WORKER_DOMAINS_ONLY: 'true'/);
+  assert.match(job,/WORKER_DOMAINS_REPORT_FILE: worker-domains\.json/);
+  assert.match(job,/node scripts\/inventory-cloudflare-workers\.mjs/);
+  assert.doesNotMatch(job,/preflight|wrangler d1 export|\/d1\/database\/[^\s]+\/query|TURSO_SYNC_AUTH_TOKEN|\.batch\(/);
 });
 
 test("inventory reads official zone routes, Worker settings and Cron endpoints and sanitizes secret bindings",async()=>{
