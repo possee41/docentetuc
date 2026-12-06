@@ -33,8 +33,10 @@ export function assertPairedBudget(cloudflare, turso, { maxRows, maxBytes, d1Row
   if (cloudflare.decision !== "allow" || cloudflare.safeToStart !== true || cloudflare.d1BudgetOk !== true ||
       cloudflare.workersBudgetOk !== true || cloudflare.storageStatus !== "OK" ||
       !Number.isSafeInteger(d1RowsReserved) || d1RowsReserved < 0 ||
-      !Number.isSafeInteger(cloudflare.readHeadroom) || cloudflare.readHeadroom < d1RowsReserved ||
+      !Number.isSafeInteger(cloudflare.readHeadroom) || cloudflare.readHeadroom <= 0 ||
+      !Number.isSafeInteger(cloudflare.writeHeadroom) || cloudflare.writeHeadroom <= 0 ||
       !Number.isSafeInteger(cloudflare.runRowsRead) || cloudflare.runRowsRead < d1RowsReserved ||
+      !Number.isSafeInteger(cloudflare.runRowsWritten) || cloudflare.runRowsWritten < 0 ||
       typeof cloudflare.d1QueryCompletedAt !== "string" || !Number.isFinite(Date.parse(cloudflare.d1QueryCompletedAt))) fail("MIGRATION_CLOUDFLARE_RESERVATION_DENIED");
   if (turso.decision !== "allow" || turso.organizationBudgetEnforced !== true || turso.freePlanConfirmed !== true || turso.overages !== false) fail("MIGRATION_TURSO_RESERVATION_DENIED");
   const remaining = new Map((turso.metrics || []).map(metric => [metric.name, Number(metric.limit) - Number(metric.projectedUsed)]));
@@ -176,8 +178,8 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
       const d1Writer = createD1Rest({ accountId: required("D1_ACCOUNT_ID", env), databaseId: required("D1_DATABASE_ID", env),
         token: exportToken, maxRequests: 10_000, maxBatchStatements: 100,
         checkBudget: (metrics, request = {}) => {
-          const readLimit = Math.min(cloudflare.readHeadroom, cloudflare.runRowsRead);
-          const writeLimit = Math.min(cloudflare.writeHeadroom, cloudflare.runRowsWritten);
+          const readLimit = cloudflare.runRowsRead;
+          const writeLimit = cloudflare.runRowsWritten;
           if (metrics.rowsRead + (request.phase === "before" ? request.estimatedRead || 0 : 0) > readLimit ||
               metrics.rowsWritten + (request.phase === "before" ? request.estimatedWrite || 0 : 0) > writeLimit) fail("D1_ROLLBACK_CUMULATIVE_BUDGET_EXHAUSTED");
         } });

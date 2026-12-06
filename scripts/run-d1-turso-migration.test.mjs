@@ -13,7 +13,8 @@ test("toda migración y rollback exige execute=true explícito", () => {
 import { createClient } from "@libsql/client";
 
 const cloudflare = { decision: "allow", safeToStart: true, d1BudgetOk: true, workersBudgetOk: true, storageStatus: "OK",
-  readHeadroom: 100_000, runRowsRead: 100_000, d1QueryCompletedAt: "2026-12-05T12:00:00.000Z" };
+  readHeadroom: 100_000, writeHeadroom: 10_000, runRowsRead: 100_000, runRowsWritten: 10_000,
+  d1QueryCompletedAt: "2026-12-05T12:00:00.000Z" };
 const turso = { decision: "allow", organizationBudgetEnforced: true, freePlanConfirmed: true, overages: false,
   metrics: [
     { name: "rows_read", limit: 500_000_000, projectedUsed: 100 },
@@ -27,12 +28,22 @@ test("full migration reserves cumulative D1 and Turso budgets before export", ()
     rows_read: 5000, rows_written: 3000, storage_bytes: 1_040_000, bytes_synced: 1_040_000,
   });
   assert.equal(assertPairedBudget(cloudflare, turso, { maxRows: 1000, maxBytes: 10_000 }).rows_read, 5000);
-  assert.throws(() => assertPairedBudget({ ...cloudflare, readHeadroom: 999 }, turso, { maxRows: 1000, maxBytes: 10_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
+  assert.throws(() => assertPairedBudget({ ...cloudflare, readHeadroom: 0 }, turso, { maxRows: 1000, maxBytes: 10_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
   assert.throws(() => assertPairedBudget({ ...cloudflare, readHeadroom: undefined }, turso,
     { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 0 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
   assert.throws(() => assertPairedBudget({ ...cloudflare, runRowsRead: "unknown" }, turso,
     { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 0 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
   assert.throws(() => assertPairedBudget(cloudflare, { ...turso, metrics: turso.metrics.map(metric => metric.name === "rows_written" ? { ...metric, projectedUsed: metric.limit - 1 } : metric) }, { maxRows: 1000, maxBytes: 10_000 }), /MIGRATION_TURSO_RESERVATION_DENIED_ROWS_WRITTEN/);
+});
+
+test("D1 run allowance is counted once because preflight headroom already includes it", () => {
+  const report = { ...cloudflare, runRowsRead: 750_000, readHeadroom: 100_000 };
+  assert.doesNotThrow(() => assertPairedBudget(report, turso,
+    { maxRows: 750_000, maxBytes: 200_000_000 }));
+  assert.throws(() => assertPairedBudget({ ...report, runRowsRead: 749_999 }, turso,
+    { maxRows: 750_000, maxBytes: 200_000_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
+  assert.throws(() => assertPairedBudget({ ...report, readHeadroom: undefined }, turso,
+    { maxRows: 750_000, maxBytes: 200_000_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
 });
 
 test("batch-spool mode skips only additional D1 reservation and still requires measured counters", () => {

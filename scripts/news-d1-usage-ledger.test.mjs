@@ -47,3 +47,29 @@ test("un recibo con medición completa reserva recursos aunque el lote haya fall
 test("un recibo incompleto de una operación fallida bloquea la estimación acumulada",()=>{
   assert.throws(()=>priorD1Usage({runId:"100",day,gh:ghFor({runId:"99",day,complete:false,rowsRead:0,rowsWritten:0})}),/D1_OPERATION_RECEIPT_INVALID/);
 });
+
+test("un resultado desconocido se contabiliza como estimación conservadora, no como medición",()=>{
+  const receipt={runId:"99",day,meteringComplete:false,unknownOutcome:true,rowsRead:1_000,estimatedRowsRead:99_000,
+    rowsWritten:0,d1ResponseBytes:90_000,estimatedResponseBytes:12_000_000,d1Requests:3};
+  assert.equal(priorD1Usage({runId:"100",day,gh:ghFor(receipt)}).rowsRead,100_000);
+  assert.throws(()=>priorD1Usage({runId:"100",day,gh:ghFor({...receipt,unknownOutcome:false})}),/D1_OPERATION_RECEIPT_INVALID/);
+});
+
+test("incluye recibos físicos de extracción reanudable de la migración completa",()=>{
+  const workflows=[{file:"turso-public-catalog-migrate.yml",jobs:[{jobName:"full-d1-migration",stepName:"Extract or resume bounded D1 pages"}]}];
+  const gh=args=>{
+    if(args[0]==="api"&&args[1].includes("actions/workflows"))return JSON.stringify({total_count:2,workflow_runs:[nowRun,
+      {id:99,created_at:`${day}T10:00:00Z`,updated_at:`${day}T10:03:00Z`,run_attempt:1,status:"completed"}]});
+    if(args[0]==="api"&&args[1].includes("/jobs?"))return JSON.stringify({total_count:1,jobs:[{name:"full-d1-migration",conclusion:"failure",
+      steps:[{name:"Extract or resume bounded D1 pages",conclusion:"success"}]}]});
+    if(args[0]==="run"&&args[1]==="download"){
+      const dir=args[args.indexOf("--dir")+1];
+      writeFileSync(join(dir,"d1-receipt.json"),JSON.stringify({runId:"99",day,meteringComplete:true,rowsRead:98_765,rowsWritten:0,
+        d1ResponseBytes:4_000_000,d1Requests:1_000,privateRowsIncluded:false}));
+      return "";
+    }
+    throw Error("unexpected gh call");
+  };
+  assert.deepEqual(priorD1Usage({runId:"100",day,workflows,gh}),
+    {rowsRead:98_765,rowsWritten:0,tursoRowsReserved:0,tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
+});

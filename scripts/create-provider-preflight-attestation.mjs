@@ -19,6 +19,7 @@ if(provider==="cloudflare"){
     d1UnobservedIntervals:report.d1?.unobservedIntervals??null,
     d1TrailingUnobservedIntervals:report.d1?.trailingUnobservedIntervals??null,d1GapBudgetApplied:report.d1?.gapBudgetApplied===true,
     d1GapReserveRowsRead:report.d1?.gapReserveRowsRead??null,d1GapReserveRowsWritten:report.d1?.gapReserveRowsWritten??null,
+    d1PriorRowsRead:report.d1?.policy?.priorRowsRead??null,d1PriorRowsWritten:report.d1?.policy?.priorRowsWritten??null,
     d1MaximumUnobservedGapMs:report.limits?.policy?.d1?.maxUnobservedGapMs??null,
     d1QueryCompletedAt:report.d1?.queryCompletedAt||null, d1Day:report.utcDayStart?.slice(0,10),
     readHeadroom:report.d1?.readHeadroom, writeHeadroom:report.d1?.writeHeadroom,

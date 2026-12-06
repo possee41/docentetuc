@@ -43,6 +43,16 @@ test("la guarda incorpora corrida, retraso, reserva web y consumidores concurren
   assert.equal(result.policy.concurrentReserveRowsRead, 1_000_000);
 });
 
+test("la guarda suma recibos físicos de corridas previas al mismo día", () => {
+  const policy = d1GuardPolicyFromEnv({ D1_GUARD_PRIOR_ROWS_READ: "750000", D1_GUARD_PRIOR_ROWS_WRITTEN: "3000" });
+  const result = evalBudget({ rowsRead: 100_000, rowsWritten: 2_000, observedThrough: now - 10 * 60_000, now, policy });
+  assert.equal(result.projectedRead, 3_950_000);
+  assert.equal(result.projectedWrite, 65_000);
+  assert.equal(result.policy.priorRowsRead, 750_000);
+  assert.equal(result.policy.priorRowsWritten, 3_000);
+  assert.equal(d1GuardPolicyFromEnv({ D1_GUARD_PRIOR_ROWS_READ: "-1" }).priorRowsRead, Number.NaN);
+});
+
 test("datos sin timestamp, vacíos, inválidos o demasiado numerosos fallan cerrados", () => {
   assert.throws(() => sumD1AnalyticsGroups([]), /ANALYTICS_NO_DATA/);
   assert.throws(() => sumD1AnalyticsGroups([{ sum: { rowsRead: 1, rowsWritten: 0 } }]), /ANALYTICS_INVALID/);
