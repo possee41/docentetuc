@@ -150,6 +150,7 @@ export async function receiveAuthenticatedPublicSources(request, env) {
   } catch (error) { return reply({ error: error?.message === "TOO_LARGE" ? "Lote demasiado grande." : "No se pudo procesar." }, error?.message === "TOO_LARGE" ? 413 : 503); }
 }
 const worker = { async fetch(request, env) {
+  if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return reply({ error: "MAINTENANCE_MODE" }, 503);
   const key = new URL(request.url).pathname.match(/^\/api\/internal\/public-source-import\/(juntas|cenet|infd)$/)?.[1], source = sources[key];
   if (!source) return reply({ error: "No encontrado." }, 404);
   try { configuredDatabaseBackend(env); } catch { return reply({ error: "DATABASE_UNAVAILABLE" }, 503); }
