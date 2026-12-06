@@ -13,7 +13,8 @@ function workflowSource(file, omitGate = false) {
   return `jobs:\n${jobs.map(job => `  ${job}:\n    if: github.repository == 'possee41/docentetuc'${omitGate ? "" : " && vars.D1_TURSO_MIGRATION_FREEZE != 'true'"}\n    steps:\n      - run: echo test`).join("\n")}`;
 }
 
-function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = null, denyCloudflare = false, missingGateWorker = null, missingWorkflowGate = false } = {}) {
+function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = null, denyCloudflare = false,
+  denyBranchProtection = false, missingGateWorker = null, missingWorkflowGate = false } = {}) {
   return async (url, options = {}) => {
     assert.equal(options.method, "GET");
     if (url.includes("api.github.com")) {
@@ -26,6 +27,14 @@ function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = n
       if (url.includes("/contents/.github/workflows/")) {
         const file = url.split("/contents/.github/workflows/")[1].split("?")[0];
         return new Response(workflowSource(file, missingWorkflowGate && file === "daily-production-sources.yml"), { status: 200 });
+      }
+      if (url.includes("/rules/branches/")) {
+        if (denyBranchProtection) return Response.json({ message: "forbidden" }, { status: 403 });
+        const branch = decodeURIComponent(url.split("/rules/branches/")[1]);
+        return Response.json(branch === "main" || branch === "candidate/turso-stage7-consolidated-20261202" ? [
+          { type: "deletion" }, { type: "non_fast_forward" },
+          { type: "pull_request", parameters: { required_approving_review_count: 1 } },
+        ] : []);
       }
       throw Error(`unexpected GitHub GET ${url}`);
     }
@@ -56,6 +65,8 @@ test("el freeze requiere la variable directa, ausencia de otras ejecuciones y ga
   assert.equal(result.freezeVerified, true);
   assert.equal(result.otherActiveRuns, 0);
   assert.equal(result.workers.length, 7);
+  assert.equal(result.branchProtection.verified, true);
+  assert.deepEqual(result.branchProtection.branches.map(branch => branch.branch), ["main", "candidate/turso-stage7-consolidated-20261202"]);
   assert.deepEqual(result.activeWorkflowStatusesChecked, ACTIVE_RUN_STATUSES);
   await assert.rejects(verifyD1WriterFreeze({ env: { ...env, D1_TURSO_MIGRATION_FREEZE: "false" }, fetcher: fetcher() }), /GITHUB_FLAG_NOT_SET/);
   await assert.rejects(verifyD1WriterFreeze({ env: { ...env, D1_TURSO_MIGRATION_FREEZE: undefined }, fetcher: fetcher() }), /GITHUB_FLAG_NOT_SET/);
@@ -64,6 +75,12 @@ test("el freeze requiere la variable directa, ausencia de otras ejecuciones y ga
   await assert.rejects(verifyD1WriterFreeze({ env, fetcher: fetcher({ malformedStatus: "pending" }) }), /GITHUB_RUNS_INCOMPLETE/);
   await assert.rejects(verifyD1WriterFreeze({ env, fetcher: fetcher({ missingGateWorker: "docentetuc-juntas-1-2" }) }), /WORKER_GATE_NOT_EFFECTIVE/);
   await assert.rejects(verifyD1WriterFreeze({ env, fetcher: fetcher({ missingWorkflowGate: true }) }), /WORKFLOW_GATE_MISSING/);
+  const unprotectedDefault = async (url, options) => {
+    if (url.includes("/rules/branches/main")) return Response.json([]);
+    return fetcher()(url, options);
+  };
+  await assert.rejects(verifyD1WriterFreeze({ env, fetcher: unprotectedDefault }), /BRANCH_PROTECTION_MISSING/);
+  await assert.rejects(verifyD1WriterFreeze({ env, fetcher: fetcher({ denyBranchProtection: true }) }), /BRANCH_PROTECTION_READ_FAILED/);
 });
 
 test("no requiere ni consulta el endpoint de Variables de GitHub", async () => {

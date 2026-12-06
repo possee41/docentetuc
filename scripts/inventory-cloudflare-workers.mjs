@@ -1,8 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 const API = "https://api.cloudflare.com/client/v4";
-const WORKERS = Object.freeze(["docentetuc-sources-1-2", "docentetuc-fdci-receiver-1-1"]);
 const SAFE_FLAGS = Object.freeze(["DOCENTETUC_MAINTENANCE_MODE", "LEGACY_SYNC_PAUSED", "PUSH_DISPATCH_MODE", "TURSO_OUTBOX_SYNC_ENABLED"]);
 const timeout = 15_000;
 
@@ -35,7 +35,7 @@ function safeDeployment(reply) {
 }
 
 export async function inventoryCloudflareWorkers({ account, token, zoneName = "docentetuc.com.ar", fetcher = fetch,
-  workers = WORKERS, now = () => new Date().toISOString() }) {
+  workers = D1_TRANSITION_WORKERS, now = () => new Date().toISOString() }) {
   if (!/^[a-f0-9]{32}$/i.test(account || "") || typeof token !== "string" || token.length < 20 ||
       typeof zoneName !== "string" || !/^[a-z0-9.-]{3,253}$/i.test(zoneName) || !Array.isArray(workers) ||
       !workers.length || workers.some(name => typeof name !== "string" || !/^[a-z0-9-]{1,63}$/.test(name))) {

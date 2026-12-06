@@ -21,7 +21,8 @@ async function proof(path, operationId, candidateSha, now = Date.now()) {
 
 async function main() {
   const args = process.argv.slice(2).filter(arg => arg !== "--");
-  if (args.length !== 1 || args[0] !== "--execute" || process.env.D1_TURSO_EXECUTE !== "true" ||
+  const command = args[0];
+  if (args.length !== 1 || !new Set(["--execute", "--resolve-unknown"]).has(command) || process.env.D1_TURSO_EXECUTE !== "true" ||
       process.env.D1_BATCH_EXTRACTION_APPROVED !== "true" || process.env.D1_TURSO_MIGRATION_FREEZE !== "true") {
     fail("D1_BATCH_EXPLICIT_APPROVAL_REQUIRED");
   }
@@ -47,11 +48,20 @@ async function main() {
   await checkFreeze();
   await checkBudget();
 
-  const source = createD1BatchQuerySource({ accountId: required("D1_ACCOUNT_ID"), databaseId: required("D1_DATABASE_ID"), token: required("D1_READ_TOKEN") });
   const spool = await createSqliteD1BatchSpool({ dataPath: required("D1_BATCH_OUTPUT_FILE") });
+  if (command === "--resolve-unknown") {
+    try {
+      const report = spool.quarantineUnknownOutcome(operationId, { authorized: true, decision: "abandon-and-charge-remaining-budget" });
+      process.stdout.write(`${JSON.stringify({ ...report, observedMetrics: false, privateDumpIncludedInOutput: false })}\n`);
+    } finally { spool.close(); }
+    return;
+  }
+
+  const source = createD1BatchQuerySource({ accountId: required("D1_ACCOUNT_ID"), databaseId: required("D1_DATABASE_ID"), token: required("D1_READ_TOKEN") });
   try {
     const report = await runD1BatchExtraction({
       source, spool, operationId,
+      sourceDatabaseId: required("D1_DATABASE_ID"), candidateSha,
       maxRows: positive("D1_BATCH_MAX_ROWS"), maxBytes: positive("D1_BATCH_MAX_BYTES"), maxRowsRead: positive("D1_BATCH_MAX_ROWS_READ"),
       maxRowsThisRun: positive("D1_BATCH_RUN_MAX_ROWS"), maxBytesThisRun: positive("D1_BATCH_RUN_MAX_BYTES"),
       maxRowsReadThisRun: positive("D1_BATCH_RUN_MAX_ROWS_READ"), pageRows: positive("D1_BATCH_PAGE_ROWS"),

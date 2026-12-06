@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { evaluateD1TursoCutover } from "./d1-cutover-go-no-go.mjs";
+import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 function evidence(direction = "d1-to-turso") {
-  const workerNames = ["docentetuc", "docentetuc-import-1-2", "docentetuc-juntas-1-2", "docentetuc-news-production-1-2", "docentetuc-notices-1-2"];
+  const workerNames = D1_TRANSITION_WORKERS;
   const start = Date.now();
   const freeze = (stage, checkedAt) => ({ stage, freezeVerified: true, githubFreeze: true, enabledAutomationFlags: 0, otherActiveRuns: 0,
     runId: "47270000000", candidateSha: "a".repeat(40), operationId: "test-operation", checkedAt: new Date(checkedAt).toISOString(),

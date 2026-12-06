@@ -135,6 +135,7 @@ export async function createSqliteD1BatchSpool({ dataPath, ledgerPath = `${dataP
       operation_id TEXT PRIMARY KEY, schema_sha256 TEXT, discovery_json TEXT NOT NULL DEFAULT '{}',
       status TEXT NOT NULL, in_flight TEXT, sequence INTEGER NOT NULL DEFAULT 0,
       max_rows INTEGER NOT NULL, max_bytes INTEGER NOT NULL, max_rows_read INTEGER NOT NULL,
+      source_database_id TEXT, candidate_sha TEXT,
       cumulative_rows INTEGER NOT NULL DEFAULT 0, cumulative_rows_read INTEGER NOT NULL DEFAULT 0,
       cumulative_rows_written INTEGER NOT NULL DEFAULT 0, cumulative_bytes INTEGER NOT NULL DEFAULT 0,
       request_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
@@ -148,11 +149,42 @@ export async function createSqliteD1BatchSpool({ dataPath, ledgerPath = `${dataP
         cursor_before_json TEXT, cursor_after_json TEXT, rows_read INTEGER NOT NULL, rows_written INTEGER NOT NULL,
         response_bytes INTEGER NOT NULL, result_rows INTEGER NOT NULL, latency_ms INTEGER NOT NULL,
         result_sha256 TEXT NOT NULL, PRIMARY KEY(operation_id,request_id));`);
+    const operationColumns = new Set(db.prepare("PRAGMA ledger.table_info(d1_batch_operation)").all().map(row => String(row.name)));
+    if (!operationColumns.has("source_database_id")) db.exec("ALTER TABLE ledger.d1_batch_operation ADD COLUMN source_database_id TEXT");
+    if (!operationColumns.has("candidate_sha")) db.exec("ALTER TABLE ledger.d1_batch_operation ADD COLUMN candidate_sha TEXT");
     if (process.platform !== "win32") {
       await Promise.all([chmod(data, 0o600), chmod(ledger, 0o600)]);
     }
   } catch (error) { db.close(); throw error; }
   return new SqliteD1BatchSpool(db);
+}
+
+export async function openCompletedD1BatchSnapshot({ dataPath, ledgerPath = `${dataPath}.ledger.sqlite`,
+  repoRoot = REPO_ROOT, operationId, sourceDatabaseId, candidateSha }) {
+  const spool = await createSqliteD1BatchSpool({ dataPath, ledgerPath, repoRoot });
+  try {
+    const operation = spool.operation(operationId);
+    if (!operation || operation.status !== "complete" || operation.in_flight) fail("D1_BATCH_SNAPSHOT_NOT_COMPLETE");
+    if (!sourceDatabaseId || operation.source_database_id !== sourceDatabaseId || !candidateSha || operation.candidate_sha !== candidateSha)
+      fail("D1_BATCH_SNAPSHOT_IDENTITY_MISMATCH");
+    const discovery = spool.discovery(operationId), tableCount = discoverySchemas(discovery)?.length || 0;
+    const source = spool.migrationSource(operationId);
+    const [dataStats, ledgerStats] = await Promise.all([stat(resolve(dataPath)), stat(resolve(ledgerPath))]);
+    const operationUsage = spool.usage(operationId);
+    const accounting = spool.verifyReceiptAccounting(operationId);
+    return {
+      source,
+      close: () => spool.close(),
+      manifest: { operationId, sourceDatabaseId, candidateSha, schemaSha256: operation.schema_sha256,
+        completedAt: operation.updated_at, tableCount,
+        sourceRows: operationUsage.rows, sourceRowsRead: operationUsage.rowsRead, sourceResponseBytes: operationUsage.bytes,
+        sourceRequests: operationUsage.requests, accounting, snapshotFilesBytes: dataStats.size + ledgerStats.size,
+        observedMetricsComplete: operationUsage.inFlight === false && operation.status === "complete" },
+    };
+  } catch (error) {
+    try { spool.close(); } catch {}
+    throw error;
+  }
 }
 
 class SqliteD1BatchSpool {
@@ -190,20 +222,57 @@ class SqliteD1BatchSpool {
     return { rows: row.cumulative_rows, rowsRead: row.cumulative_rows_read, rowsWritten: row.cumulative_rows_written,
       bytes: row.cumulative_bytes, requests: row.request_count, inFlight: Boolean(row.in_flight), status: row.status };
   }
-  initialize(operationId, { maxRows, maxBytes, maxRowsRead }) {
+  totalUsage() {
+    const row = this.db.prepare(`SELECT COALESCE(SUM(cumulative_rows),0) AS rows,
+      COALESCE(SUM(cumulative_rows_read),0) AS rows_read, COALESCE(SUM(cumulative_rows_written),0) AS rows_written,
+      COALESCE(SUM(cumulative_bytes),0) AS bytes, COALESCE(SUM(request_count),0) AS requests
+      FROM ledger.d1_batch_operation`).get();
+    return { rows: Number(row.rows), rowsRead: Number(row.rows_read), rowsWritten: Number(row.rows_written),
+      bytes: Number(row.bytes), requests: Number(row.requests) };
+  }
+  initialize(operationId, { maxRows, maxBytes, maxRowsRead, sourceDatabaseId = null, candidateSha = null }) {
     if (!/^[A-Za-z0-9:_-]{6,100}$/.test(operationId || "") ||
-        ![maxRows, maxBytes, maxRowsRead].every(value => Number.isSafeInteger(value) && value > 0)) fail("D1_BATCH_LIMITS_INVALID");
+        ![maxRows, maxBytes, maxRowsRead].every(value => Number.isSafeInteger(value) && value > 0) ||
+        sourceDatabaseId !== null && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(sourceDatabaseId) ||
+        candidateSha !== null && !/^[a-f0-9]{40}$/.test(candidateSha)) fail("D1_BATCH_LIMITS_INVALID");
     const current = this.operation(operationId);
     const timestamp = new Date().toISOString();
     if (!current) {
-      this.db.prepare(`INSERT INTO ledger.d1_batch_operation(operation_id,status,max_rows,max_bytes,max_rows_read,updated_at)
-        VALUES(?,'extracting',?,?,?,?)`).run(operationId, maxRows, maxBytes, maxRowsRead, timestamp);
+      const existingCaps = this.db.prepare(`SELECT DISTINCT max_rows,max_bytes,max_rows_read FROM ledger.d1_batch_operation`).all();
+      if (existingCaps.some(row => row.max_rows !== maxRows || row.max_bytes !== maxBytes || row.max_rows_read !== maxRowsRead))
+        fail("D1_BATCH_IMMUTABLE_LIMITS_CHANGED");
+      this.db.prepare(`INSERT INTO ledger.d1_batch_operation(operation_id,status,max_rows,max_bytes,max_rows_read,
+        source_database_id,candidate_sha,updated_at) VALUES(?,'extracting',?,?,?,?,?,?)`)
+        .run(operationId, maxRows, maxBytes, maxRowsRead, sourceDatabaseId, candidateSha, timestamp);
     } else {
       if (current.max_rows !== maxRows || current.max_bytes !== maxBytes || current.max_rows_read !== maxRowsRead) fail("D1_BATCH_IMMUTABLE_LIMITS_CHANGED");
+      if (sourceDatabaseId !== null && current.source_database_id !== sourceDatabaseId || candidateSha !== null && current.candidate_sha !== candidateSha)
+        fail("D1_BATCH_SOURCE_IDENTITY_CHANGED");
       if (current.in_flight) fail("D1_BATCH_OUTCOME_UNKNOWN");
       if (!["extracting", "paused"].includes(current.status)) fail("D1_BATCH_OPERATION_NOT_RESUMABLE");
       this.db.prepare("UPDATE ledger.d1_batch_operation SET status='extracting',updated_at=? WHERE operation_id=?").run(timestamp, operationId);
     }
+  }
+  quarantineUnknownOutcome(operationId, { authorized = false, decision } = {}) {
+    if (authorized !== true || decision !== "abandon-and-charge-remaining-budget") fail("D1_BATCH_UNKNOWN_OUTCOME_APPROVAL_REQUIRED");
+    const current = this.operation(operationId), pending = current?.in_flight ? JSON.parse(current.in_flight) : null;
+    if (!current || !pending || !["extracting", "paused"].includes(current.status)) fail("D1_BATCH_UNKNOWN_OUTCOME_NOT_FOUND");
+    const usage = this.totalUsage();
+    const chargedRowsRead = Math.max(0, current.max_rows_read - usage.rowsRead);
+    const chargedBytes = Math.max(0, current.max_bytes - usage.bytes);
+    const receiptHash = hash(`unknown-outcome\n${stable(pending)}\n${chargedRowsRead}\n${chargedBytes}`);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`INSERT INTO ledger.d1_batch_receipt(operation_id,request_id,kind,table_name,cursor_before_json,cursor_after_json,
+        rows_read,rows_written,response_bytes,result_rows,latency_ms,result_sha256) VALUES(?,?,'unknown-outcome-quarantine',?,NULL,NULL,?,0,?,0,0,?)`)
+        .run(operationId, pending.requestId, pending.table, chargedRowsRead, chargedBytes, receiptHash);
+      this.db.prepare(`UPDATE ledger.d1_batch_operation SET cumulative_rows_read=cumulative_rows_read+?,
+        cumulative_bytes=cumulative_bytes+?,request_count=request_count+1,in_flight=NULL,status='unknown_outcome_quarantined',updated_at=?
+        WHERE operation_id=?`).run(chargedRowsRead, chargedBytes, new Date().toISOString(), operationId);
+      this.db.exec("COMMIT");
+    } catch (error) { try { this.db.exec("ROLLBACK"); } catch {} throw error; }
+    return { status: "unknown_outcome_quarantined", observedMetrics: false, chargedRowsRead, chargedBytes,
+      operationId, requestId: pending.requestId };
   }
   discovery(operationId) {
     const raw = this.operation(operationId)?.discovery_json;
@@ -323,6 +392,26 @@ class SqliteD1BatchSpool {
     return this.db.prepare("SELECT request_id,kind,table_name,rows_read,rows_written,response_bytes,result_rows,latency_ms,result_sha256 FROM ledger.d1_batch_receipt WHERE operation_id=? ORDER BY request_id")
       .all(operationId);
   }
+  verifyReceiptAccounting(operationId) {
+    const operation = this.operation(operationId);
+    if (!operation) fail("D1_BATCH_OPERATION_MISSING");
+    const totals = this.db.prepare(`SELECT COUNT(*) AS requests,
+      COALESCE(SUM(rows_read),0) AS rows_read, COALESCE(SUM(rows_written),0) AS rows_written,
+      COALESCE(SUM(response_bytes),0) AS bytes,
+      COALESCE(SUM(CASE WHEN kind='page' THEN result_rows ELSE 0 END),0) AS rows
+      FROM ledger.d1_batch_receipt WHERE operation_id=?`).get(operationId);
+    const observed = Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, Number(value)]));
+    const recorded = { requests: Number(operation.request_count), rowsRead: Number(operation.cumulative_rows_read),
+      rowsWritten: Number(operation.cumulative_rows_written), bytes: Number(operation.cumulative_bytes), rows: Number(operation.cumulative_rows) };
+    if (Object.values(observed).some(value => !Number.isSafeInteger(value)) ||
+        !Number.isSafeInteger(recorded.requests) || !Number.isSafeInteger(recorded.rowsRead) ||
+        !Number.isSafeInteger(recorded.rowsWritten) || !Number.isSafeInteger(recorded.bytes) || !Number.isSafeInteger(recorded.rows) ||
+        observed.requests !== recorded.requests || observed.rows_read !== recorded.rowsRead ||
+        observed.rows_written !== recorded.rowsWritten || observed.bytes !== recorded.bytes || observed.rows !== recorded.rows) {
+      fail("D1_BATCH_RECEIPT_ACCOUNTING_MISMATCH");
+    }
+    return { verified: true, ...recorded };
+  }
   reconcile(operationId, schemas) {
     const states = this.tableStates(operationId);
     if (!states.length || states.some(state => !state.complete)) fail("D1_BATCH_RECONCILIATION_INCOMPLETE");
@@ -339,9 +428,24 @@ class SqliteD1BatchSpool {
     }
     const integrity = this.db.prepare("PRAGMA integrity_check").all();
     if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") fail("D1_BATCH_LOCAL_INTEGRITY_FAILED");
+    const accounting = this.verifyReceiptAccounting(operationId);
     this.db.prepare("UPDATE ledger.d1_batch_operation SET status='complete',updated_at=? WHERE operation_id=? AND in_flight IS NULL")
       .run(new Date().toISOString(), operationId);
-    return { ok: true, tables: verified, rows: verified.reduce((sum, item) => sum + item.rows, 0), integrity: "ok" };
+    return { ok: true, tables: verified, rows: verified.reduce((sum, item) => sum + item.rows, 0), integrity: "ok", accounting };
+  }
+  migrationSource(operationId) {
+    const operation = this.operation(operationId);
+    if (!operation || operation.status !== "complete" || operation.in_flight) fail("D1_BATCH_SNAPSHOT_NOT_COMPLETE");
+    const discovered = discoverySchemas(this.discovery(operationId));
+    if (!discovered?.length) fail("D1_BATCH_SCHEMA_INCOMPLETE");
+    const schemas = validateSchemas(discovered);
+    const reconciliation = this.reconcile(operationId, schemas);
+    if (!reconciliation.ok) fail("D1_BATCH_RECONCILIATION_MISMATCH");
+    return {
+      prepare: (...args) => this.db.prepare(...args),
+      exec: (...args) => this.db.exec(...args),
+      close: () => this.close(),
+    };
   }
 }
 
@@ -358,22 +462,23 @@ function discoverySchemas(discovery) {
 
 export async function runD1BatchExtraction({ source, spool, operationId, maxRows, maxBytes, maxRowsRead,
   maxRowsThisRun, maxBytesThisRun, maxRowsReadThisRun, pageRows = 100, maxRequests = 10_000,
-  readReservePerQuery, responseReserveBytes, authorizeBatch, assertWritersFrozen, afterPage }) {
+  readReservePerQuery, responseReserveBytes, authorizeBatch, assertWritersFrozen, afterPage,
+  sourceDatabaseId = null, candidateSha = null }) {
   if (!source || typeof source.query !== "function" || !spool || typeof authorizeBatch !== "function" || typeof assertWritersFrozen !== "function" ||
       ![maxRows, maxBytes, maxRowsRead, maxRowsThisRun, maxBytesThisRun, maxRowsReadThisRun, readReservePerQuery, responseReserveBytes, maxRequests]
         .every(value => Number.isSafeInteger(value) && value > 0) || !Number.isSafeInteger(pageRows) || pageRows < 1 || pageRows > 100) fail("D1_BATCH_CONFIG_INVALID");
   const previous = spool.operation(operationId);
   const resuming = Boolean(previous && previous.request_count > 0);
-  spool.initialize(operationId, { maxRows, maxBytes, maxRowsRead });
+  spool.initialize(operationId, { maxRows, maxBytes, maxRowsRead, sourceDatabaseId, candidateSha });
   const run = { rows: 0, bytes: 0, rowsRead: 0, requests: 0, pages: 0 };
   const pause = code => {
     spool.setStatus(operationId, code.includes("CUMULATIVE") || code.includes("OVERFLOW") ? "cumulative_budget_exhausted" : "paused");
     return { status: code.includes("CUMULATIVE") || code.includes("OVERFLOW") ? "cumulative_budget_exhausted" : "paused", reason: code, run, usage: spool.usage(operationId) };
   };
   async function query({ kind, table = null, cursor = null, sql, params = [], limit = 0, schema = null }) {
-    const usage = spool.usage(operationId);
+    const usage = spool.usage(operationId), cumulative = spool.totalUsage();
     if (run.requests >= maxRequests) return { stopped: pause("D1_BATCH_RUN_REQUEST_LIMIT") };
-    if (usage.rowsRead + readReservePerQuery > maxRowsRead || usage.bytes + responseReserveBytes > maxBytes) {
+    if (cumulative.rowsRead + readReservePerQuery > maxRowsRead || cumulative.bytes + responseReserveBytes > maxBytes) {
       return { stopped: pause("D1_BATCH_CUMULATIVE_BUDGET_EXHAUSTED") };
     }
     if (run.rowsRead + readReservePerQuery > maxRowsReadThisRun || run.bytes + responseReserveBytes > maxBytesThisRun)
@@ -400,7 +505,8 @@ export async function runD1BatchExtraction({ source, spool, operationId, maxRows
     run.bytes += result.responseBytes;
     if (kind === "page") { run.rows += result.results.length; run.pages++; }
     if (spool.usage(operationId).status === "metering_violation") fail("D1_BATCH_SOURCE_WRITE_DETECTED");
-    if (spool.usage(operationId).rowsRead > maxRowsRead || spool.usage(operationId).bytes > maxBytes) {
+    const afterUsage = spool.totalUsage();
+    if (afterUsage.rowsRead > maxRowsRead || afterUsage.bytes > maxBytes || afterUsage.rows > maxRows) {
       return { stopped: pause("D1_BATCH_CUMULATIVE_BUDGET_OVERFLOW") };
     }
     if (metrics.rows_read > readReservePerQuery || result.responseBytes > responseReserveBytes)
@@ -454,7 +560,7 @@ export async function runD1BatchExtraction({ source, spool, operationId, maxRows
   for (const schema of normalized) {
     let state = spool.tableStates(operationId).find(table => table.name === schema.name);
     while (!state.complete) {
-      const usage = spool.usage(operationId);
+      const usage = spool.totalUsage();
       const remaining = Math.min(maxRows - usage.rows, maxRowsThisRun - run.rows, pageRows);
       if (remaining <= 0) return pause(maxRows - usage.rows <= 0 ? "D1_BATCH_CUMULATIVE_ROW_BUDGET_EXHAUSTED" : "D1_BATCH_RUN_ROW_LIMIT");
       const querySpec = buildD1BatchPageQuery({ table: schema.name, columns: schema.columns.map(column => column.name),

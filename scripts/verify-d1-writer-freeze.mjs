@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { checkWorker, FREEZE_WORKERS } from "./diagnose-d1-turso-migration.mjs";
-import { D1_WRITER_WORKFLOWS, listD1ActiveWorkflowRuns, verifyD1WriterWorkflowGates } from "./d1-writer-workflow-gates.mjs";
+import { D1_WRITER_WORKFLOWS, listD1ActiveWorkflowRuns, verifyD1WriterBranchProtection, verifyD1WriterWorkflowGates } from "./d1-writer-workflow-gates.mjs";
 export { D1_WRITER_WORKFLOWS };
 const fail = code => { throw new Error(code); };
 const required = (env, key) => { if (!env[key]) fail(`WRITER_FREEZE_${key}_REQUIRED`); return env[key]; };
@@ -28,6 +28,10 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
   const workflowGates = await verifyD1WriterWorkflowGates({ repo, defaultBranch, token: ghToken, fetcher });
   if (!workflowGates.verified) fail(workflowGates.reason === "WORKFLOW_SOURCE_UNAVAILABLE"
     ? "WRITER_FREEZE_WORKFLOW_SOURCE_READ_FAILED" : "WRITER_FREEZE_WORKFLOW_GATE_MISSING");
+  const branchProtection = await verifyD1WriterBranchProtection({ repo,
+    branches: [defaultBranch, "candidate/turso-stage7-consolidated-20261202"], token: ghToken, fetcher });
+  if (!branchProtection.verified) fail(branchProtection.reason === "BRANCH_PROTECTION_READ_FAILED"
+    ? "WRITER_FREEZE_BRANCH_PROTECTION_READ_FAILED" : "WRITER_FREEZE_BRANCH_PROTECTION_MISSING");
 
   const checkedWorkers = await Promise.all(FREEZE_WORKERS.map(async name => {
     let worker;
@@ -41,7 +45,7 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
   }));
   return { freezeVerified: true, checkedAt: new Date(now()).toISOString(), githubFreeze: true,
     runId, candidateSha, operationId, otherActiveRuns: activeRuns.activeCount,
-    activeWorkflowStatusesChecked: activeRuns.checkedStatuses,
+    activeWorkflowStatusesChecked: activeRuns.checkedStatuses, branchProtection,
     writerWorkflowGates: { checked: workflowGates.checked, verified: workflowGates.verified }, workers: checkedWorkers };
 }
 

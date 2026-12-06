@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { buildD1BatchPageQuery, createD1BatchQuerySource, createSqliteD1BatchSpool, runD1BatchExtraction } from "./d1-batch-extraction.mjs";
+import { createClient } from "@libsql/client";
+import { runD1TursoMigration } from "./d1-turso-migration-runner.mjs";
+import { buildD1BatchPageQuery, createD1BatchQuerySource, createSqliteD1BatchSpool, openCompletedD1BatchSnapshot, runD1BatchExtraction } from "./d1-batch-extraction.mjs";
 
 const limits = { maxRows: 20, maxBytes: 100_000, maxRowsRead: 500, maxRowsThisRun: 20, maxBytesThisRun: 100_000,
   maxRowsReadThisRun: 500, pageRows: 2, maxRequests: 100, readReservePerQuery: 20, responseReserveBytes: 10_000,
@@ -137,6 +139,137 @@ test("persists checkpoints, meters D1, resumes after interruption and reconciles
   });
 });
 
+test("completed batch snapshot opens as the same isolated SQLite source for public/private migration", async () => {
+  await withSpool(async ({ dataPath, spool }) => {
+    const operationId = "synthetic-batch-source-v1", candidateSha = "a".repeat(40);
+    const source = new SyntheticD1();
+    const report = await runD1BatchExtraction({ ...limits, source, spool, operationId,
+      sourceDatabaseId: "11111111-2222-3333-4444-555555555555", candidateSha });
+    assert.equal(report.status, "complete");
+    spool.close();
+    spool = await createSqliteD1BatchSpool({ dataPath });
+    const snapshot = await openCompletedD1BatchSnapshot({ dataPath, operationId,
+      sourceDatabaseId: "11111111-2222-3333-4444-555555555555", candidateSha });
+    try {
+      assert.equal(snapshot.manifest.operationId, operationId);
+      assert.equal(snapshot.manifest.sourceRows, 5);
+      assert.equal(snapshot.manifest.observedMetricsComplete, true);
+      assert.equal(snapshot.source.prepare('SELECT COUNT(*) AS n FROM "publications"').get().n, 3);
+      assert.equal(snapshot.source.prepare('SELECT COUNT(*) AS n FROM "user"').get().n, 2);
+      assert.throws(() => snapshot.source.prepare('SELECT COUNT(*) AS n FROM "d1_migration_runs"').get(), /no such table/i,
+        "the extraction ledger is attached separately and is not exposed as source data");
+    } finally { snapshot.close(); }
+    await assert.rejects(openCompletedD1BatchSnapshot({ dataPath, operationId,
+      sourceDatabaseId: "22222222-2222-3333-4444-555555555555", candidateSha }), /D1_BATCH_SNAPSHOT_IDENTITY_MISMATCH/);
+  });
+});
+
+test("completed snapshot rejects a ledger whose cumulative counters disagree with metered receipts", async () => {
+  await withSpool(async ({ dataPath, spool }) => {
+    const operationId = "synthetic-batch-ledger-v1", candidateSha = "b".repeat(40);
+    const report = await runD1BatchExtraction({ ...limits, source: new SyntheticD1(), spool, operationId,
+      sourceDatabaseId: "11111111-2222-3333-4444-555555555555", candidateSha });
+    assert.equal(report.status, "complete");
+    spool.db.prepare("UPDATE ledger.d1_batch_operation SET cumulative_bytes=cumulative_bytes+1 WHERE operation_id=?").run(operationId);
+    spool.close();
+    await assert.rejects(openCompletedD1BatchSnapshot({ dataPath, operationId,
+      sourceDatabaseId: "11111111-2222-3333-4444-555555555555", candidateSha }), /D1_BATCH_RECEIPT_ACCOUNTING_MISMATCH/);
+  });
+});
+
+test("batch extraction feeds the reanudable importer for both stores without copying private rows publicly", async t => {
+  const folder = await mkdtemp(join(tmpdir(), "docentetuc-batch-migration-"));
+  const dataPath = join(folder, "source.sqlite");
+  const privateDb = createClient({ url: "file::memory:" }), publicDb = createClient({ url: "file::memory:" });
+  const privateMigrations = ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql",
+    "0004_private_runtime_state.sql", "0005_d1_migration_control.sql"];
+  const publicMigrations = ["0001_public_catalog.sql", "0002_full_public_catalog.sql", "0002_public_news_sync_status.sql",
+    "0003_public_catalog_source_health.sql", "0004_catalog_transfer_state.sql"];
+  const root = new URL("../", import.meta.url);
+  t.after(async () => {
+    await Promise.all([privateDb.close(), publicDb.close()]);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await rm(folder, { recursive: true, force: true });
+  });
+  for (const file of privateMigrations) await privateDb.executeMultiple(await readFile(new URL(`turso/private-migrations/${file}`, root), "utf8"));
+  for (const file of publicMigrations) await publicDb.executeMultiple(await readFile(new URL(`turso/migrations/${file}`, root), "utf8"));
+
+  const sourceRows = {
+    user: [{ id: "u-private", name: "Synthetic User", email: "private@example.invalid", emailVerified: 1, image: null,
+      createdAt: "2026-12-05", updatedAt: "2026-12-05" }],
+    sync_state: [{ source: "SIME", synced_at: "2026-12-05T00:00:00Z", last_attempt_at: "2026-12-05T00:00:00Z",
+      last_successful_sync_at: "2026-12-05T00:00:00Z", sync_status: "OK" }],
+  };
+  const schemas = {
+    user: [{ cid: 0, name: "id", type: "TEXT", notnull: 1, pk: 1 }, { cid: 1, name: "name", type: "TEXT", notnull: 1, pk: 0 },
+      { cid: 2, name: "email", type: "TEXT", notnull: 1, pk: 0 }, { cid: 3, name: "emailVerified", type: "INTEGER", notnull: 1, pk: 0 },
+      { cid: 4, name: "image", type: "TEXT", notnull: 0, pk: 0 }, { cid: 5, name: "createdAt", type: "DATE", notnull: 1, pk: 0 },
+      { cid: 6, name: "updatedAt", type: "DATE", notnull: 1, pk: 0 }],
+    sync_state: [{ cid: 0, name: "source", type: "TEXT", notnull: 0, pk: 1 }, { cid: 1, name: "synced_at", type: "TEXT", notnull: 1, pk: 0 },
+      { cid: 2, name: "last_attempt_at", type: "TEXT", notnull: 0, pk: 0 }, { cid: 3, name: "last_successful_sync_at", type: "TEXT", notnull: 0, pk: 0 },
+      { cid: 4, name: "sync_status", type: "TEXT", notnull: 1, pk: 0 }],
+  };
+  const source = { async query(sql, params = []) {
+    let results;
+    if (sql.includes("FROM sqlite_master")) results = Object.keys(sourceRows).sort().map(name => ({ name }));
+    else if (/^PRAGMA table_info/.test(sql)) results = schemas[sql.match(/table_info\("([A-Za-z_]+)"\)/)?.[1]] || [];
+    else if (/^EXPLAIN QUERY PLAN/.test(sql)) {
+      const name = sql.match(/FROM "([A-Za-z_]+)"/)?.[1];
+      results = [{ detail: sql.includes(" WHERE ") ? `SEARCH ${name} USING PRIMARY KEY` : `SCAN ${name} USING PRIMARY KEY` }];
+    } else {
+      const name = sql.match(/FROM "([A-Za-z_]+)"/)?.[1], pk = schemas[name]?.find(column => column.pk)?.name;
+      const cursor = sql.includes(" WHERE ") ? params[0] : null, limit = params.at(-1);
+      results = sourceRows[name].filter(row => cursor === null || row[pk] > cursor).slice(0, limit);
+    }
+    return { results, meta: { rows_read: Math.max(1, results.length + 1), rows_written: 0, changed_db: false },
+      responseBytes: Buffer.byteLength(JSON.stringify(results)), latencyMs: 1 };
+  } };
+  const operationId = "synthetic-batch-to-turso-v1", sourceDatabaseId = "11111111-2222-3333-4444-555555555555", candidateSha = "b".repeat(40);
+  let spool = await createSqliteD1BatchSpool({ dataPath });
+  try {
+    const extracted = await runD1BatchExtraction({ source, spool, operationId, sourceDatabaseId, candidateSha,
+      maxRows: 10, maxBytes: 100_000, maxRowsRead: 2_000, maxRowsThisRun: 10, maxBytesThisRun: 100_000,
+      maxRowsReadThisRun: 2_000, pageRows: 2, maxRequests: 100, readReservePerQuery: 20, responseReserveBytes: 10_000,
+      authorizeBatch: async () => {}, assertWritersFrozen: async () => {} });
+    assert.equal(extracted.status, "complete");
+    spool.close();
+    const snapshot = await openCompletedD1BatchSnapshot({ dataPath, operationId, sourceDatabaseId, candidateSha });
+    try {
+      const migrated = await runD1TursoMigration({ source: snapshot.source, targets: { private: privateDb, public: publicDb },
+        ledger: privateDb, operationId, owner: "synthetic-batch-migration", authorized: true, rowLimit: 1, byteLimit: 1024,
+        maxCumulativeRows: 10, maxCumulativeBytes: 100_000, authorizeBatch: async () => {} });
+      assert.equal(migrated.status, "reconciled");
+      assert.equal(migrated.reconciliation.ok, true);
+      assert.equal(Number((await privateDb.execute('SELECT count(*) AS n FROM "user"')).rows[0].n), 1);
+      assert.equal(Number((await privateDb.execute("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='sync_state'")).rows[0].n), 0);
+      assert.equal(Number((await publicDb.execute("SELECT count(*) AS n FROM sync_state")).rows[0].n), 1);
+      assert.equal((await publicDb.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='user'")).rows.length, 0);
+      assert.equal(JSON.stringify((await publicDb.execute("SELECT * FROM sync_state")).rows).includes("private@example.invalid"), false);
+    } finally { snapshot.close(); }
+  } finally {
+    spool.close();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("a new operation ID cannot reset the spool-wide cumulative budget", async () => {
+  await withSpool(async ({ spool }) => {
+    const source = new SyntheticD1();
+    const sharedCaps = { ...limits, maxRows: 5, readReservePerQuery: 10, maxRowsReadThisRun: 500 };
+    await runD1BatchExtraction({ ...sharedCaps, source, spool, operationId: "synthetic-first-budget-v1" });
+    const total = spool.totalUsage(), pageCalls = source.pageCalls.length;
+    assert.ok(total.rowsRead > 0);
+    assert.equal(total.rows, 5);
+    const second = await runD1BatchExtraction({ ...sharedCaps, source, spool, operationId: "synthetic-second-budget-v1" });
+    assert.equal(second.status, "cumulative_budget_exhausted");
+    assert.equal(source.pageCalls.length, pageCalls, "the second operation cannot copy data beyond the shared row cap");
+    assert.equal(spool.totalUsage().rows, total.rows);
+    await assert.rejects(runD1BatchExtraction({ ...sharedCaps, maxRowsRead: sharedCaps.maxRowsRead - 1,
+      source, spool, operationId: "synthetic-third-budget-v1" }), /D1_BATCH_IMMUTABLE_LIMITS_CHANGED/);
+  });
+});
+
 test("refuses a continuation scan before fetching the next batch", async () => {
   await withSpool(async ({ spool }) => {
     const source = new SyntheticD1();
@@ -190,11 +323,24 @@ test("records physical overrun and pauses before issuing another D1 query", asyn
 
 test("an unmetered interrupted request is never retried automatically", async () => {
   await withSpool(async ({ dataPath, spool }) => {
-    const source = { query: async () => ({ results: [{ name: "publications" }], meta: { rows_written: 0 }, responseBytes: 20, latencyMs: 1 }) };
+    let calls = 0;
+    const source = { query: async () => { calls++; return { results: [{ name: "publications" }], meta: { rows_written: 0 }, responseBytes: 20, latencyMs: 1 }; } };
     await assert.rejects(runD1BatchExtraction({ ...limits, source, spool, operationId: "synthetic-unknown-outcome-v1" }), /D1_BATCH_METERING_UNAVAILABLE/);
     spool.close();
     spool = await createSqliteD1BatchSpool({ dataPath });
     await assert.rejects(runD1BatchExtraction({ ...limits, source, spool, operationId: "synthetic-unknown-outcome-v1" }), /D1_BATCH_OUTCOME_UNKNOWN/);
+    assert.throws(() => spool.quarantineUnknownOutcome("synthetic-unknown-outcome-v1", { authorized: false,
+      decision: "abandon-and-charge-remaining-budget" }), /D1_BATCH_UNKNOWN_OUTCOME_APPROVAL_REQUIRED/);
+    const quarantined = spool.quarantineUnknownOutcome("synthetic-unknown-outcome-v1", { authorized: true,
+      decision: "abandon-and-charge-remaining-budget" });
+    assert.deepEqual({ status: quarantined.status, observedMetrics: quarantined.observedMetrics,
+      chargedRowsRead: quarantined.chargedRowsRead, chargedBytes: quarantined.chargedBytes }, {
+      status: "unknown_outcome_quarantined", observedMetrics: false, chargedRowsRead: limits.maxRowsRead, chargedBytes: limits.maxBytes,
+    });
+    assert.equal(spool.totalUsage().rowsRead, limits.maxRowsRead);
+    const nextOperation = await runD1BatchExtraction({ ...limits, source, spool, operationId: "synthetic-no-budget-left-v1" });
+    assert.equal(nextOperation.status, "cumulative_budget_exhausted");
+    assert.equal(calls, 1, "neither re-opening nor quarantining the request retries it");
     spool.close();
   });
 });

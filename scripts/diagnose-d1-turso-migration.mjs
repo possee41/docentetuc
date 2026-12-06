@@ -3,13 +3,10 @@ import { pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
 import ts from "typescript";
 import { listD1ActiveWorkflowRuns, verifyD1WriterWorkflowGates } from "./d1-writer-workflow-gates.mjs";
+import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 export const EXPECTED_MIGRATION_CAPS = Object.freeze({ rows: 750_000, bytes: 200_000_000 });
-export const FREEZE_WORKERS = Object.freeze([
-  "docentetuc", "docentetuc-import-1-2", "docentetuc-juntas-1-2",
-  "docentetuc-news-production-1-2", "docentetuc-notices-1-2",
-  "docentetuc-sources-1-2", "docentetuc-fdci-receiver-1-1",
-]);
+export const FREEZE_WORKERS = D1_TRANSITION_WORKERS;
 const API = "https://api.cloudflare.com/client/v4";
 const fail = (code) => { throw new Error(code); };
 const statusOf = (response) => Number.isInteger(response?.status) ? response.status : null;

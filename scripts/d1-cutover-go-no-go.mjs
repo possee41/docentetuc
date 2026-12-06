@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 const required = [
   ["preflight.pairVerified", true],
@@ -44,7 +45,7 @@ export function evaluateD1TursoCutover(evidence) {
   const freeze = evidence?.writers?.freezeAttestations;
   const stages = evidence?.direction === "turso-to-d1"
     ? ["before-export", "before-reverse-reconciliation"] : ["before-export", "before-reconciliation"];
-  const expectedWorkers = ["docentetuc", "docentetuc-import-1-2", "docentetuc-juntas-1-2", "docentetuc-news-production-1-2", "docentetuc-notices-1-2"];
+  const expectedWorkers = D1_TRANSITION_WORKERS;
   if (!Array.isArray(freeze) || freeze.length !== stages.length || freeze.some((proof, index) => {
     const names = (proof?.workers || []).map(worker => worker.name).sort();
     const checkedAt = Date.parse(proof?.checkedAt);

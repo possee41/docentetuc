@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { inventoryCloudflareWorkers } from "./inventory-cloudflare-workers.mjs";
+import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 const workflow=readFileSync(new URL("../.github/workflows/turso-public-catalog-migrate.yml",import.meta.url),"utf8");
 const jobNames=[...workflow.matchAll(/^  ([a-z0-9-]+):\r?$/gm)].map(match=>({name:match[1],index:match.index}));
@@ -99,11 +100,13 @@ test("inventory reads official zone routes, Worker settings and Cron endpoints a
   };
   const report=await inventoryCloudflareWorkers({account:"a".repeat(32),token:"synthetic-token-not-output",fetcher});
   assert.deepEqual(report.zoneLookup,{status:200,matched:1},JSON.stringify({calls,zoneLookup:report.zoneLookup}));
-  assert.deepEqual(report.workers.map(item=>item.name),["docentetuc-sources-1-2","docentetuc-fdci-receiver-1-1"]);
-  assert.deepEqual(report.workers[0].routes,[{zone:"docentetuc.com.ar",pattern:"docentetuc.com.ar/api/*"}]);
-  assert.deepEqual(report.workers[1].routes,[{zone:"docentetuc.com.ar",pattern:"docentetuc.com.ar/fdci/*"}]);
-  assert.deepEqual(report.workers[0].cron,["*/5 * * * *"]);
-  assert.deepEqual(report.workers[0].configuration.bindings,[{name:"DB",type:"d1"},{name:"PRIVATE_TOKEN",type:"secret_text"},{name:"LEGACY_SYNC_PAUSED",type:"plain_text"}]);
+  assert.deepEqual(report.workers.map(item=>item.name),D1_TRANSITION_WORKERS);
+  const sources = report.workers.find(item=>item.name==="docentetuc-sources-1-2");
+  const fdci = report.workers.find(item=>item.name==="docentetuc-fdci-receiver-1-1");
+  assert.deepEqual(sources.routes,[{zone:"docentetuc.com.ar",pattern:"docentetuc.com.ar/api/*"}]);
+  assert.deepEqual(fdci.routes,[{zone:"docentetuc.com.ar",pattern:"docentetuc.com.ar/fdci/*"}]);
+  assert.deepEqual(sources.cron,["*/5 * * * *"]);
+  assert.deepEqual(sources.configuration.bindings,[{name:"DB",type:"d1"},{name:"PRIVATE_TOKEN",type:"secret_text"},{name:"LEGACY_SYNC_PAUSED",type:"plain_text"}]);
   assert.equal(JSON.stringify(report).includes("never-print-this"),false);
   assert.equal(JSON.stringify(report).includes("synthetic-token-not-output"),false);
   assert.ok(calls.some(call=>call.path.startsWith("/client/v4/zones?account.id=")));
