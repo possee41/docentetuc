@@ -34,8 +34,17 @@ export async function writeTursoMigrationReservation(env = process.env) {
   if (Object.values(migrationReservation).some(value => !Number.isSafeInteger(value))) throw new Error("MIGRATION_CAP_INVALID");
   let existing = "";
   try { existing = await readFile(target, "utf8"); } catch {}
+  for (const name of RESERVED_NAMES) {
+    const value = env[name];
+    if (value !== undefined) {
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error("MIGRATION_CAP_INVALID");
+      existing += `${name}=${value}\n`;
+    }
+  }
   const reservation = addTursoMigrationReservation(existing, migrationReservation);
   await appendFile(target, Object.entries(reservation).map(([name, value]) => `${name}=${value}`).join("\n") + "\n", { mode: 0o600 });
+  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, Object.entries(reservation)
+    .map(([name, value]) => `${name.toLowerCase().replace(/^turso_usage_reserved_/, "")}=${value}`).join("\n") + "\n", { mode: 0o600 });
   return { reservationPrepared: true, priorReservationsIncluded: true, credentialValuesIncluded: false };
 }
 

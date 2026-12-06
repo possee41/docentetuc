@@ -470,7 +470,7 @@ export async function runD1BatchExtraction({ source, spool, operationId, maxRows
   const previous = spool.operation(operationId);
   const resuming = Boolean(previous && previous.request_count > 0);
   spool.initialize(operationId, { maxRows, maxBytes, maxRowsRead, sourceDatabaseId, candidateSha });
-  const run = { rows: 0, bytes: 0, rowsRead: 0, requests: 0, pages: 0 };
+  const run = { rows: 0, bytes: 0, rowsRead: 0, rowsWritten: 0, requests: 0, pages: 0 };
   const pause = code => {
     spool.setStatus(operationId, code.includes("CUMULATIVE") || code.includes("OVERFLOW") ? "cumulative_budget_exhausted" : "paused");
     return { status: code.includes("CUMULATIVE") || code.includes("OVERFLOW") ? "cumulative_budget_exhausted" : "paused", reason: code, run, usage: spool.usage(operationId) };
@@ -502,6 +502,7 @@ export async function runD1BatchExtraction({ source, spool, operationId, maxRows
       responseBytes: result.responseBytes, latencyMs: result.latencyMs }, result.discoveryUpdate);
     run.requests++;
     run.rowsRead += metrics.rows_read;
+    run.rowsWritten += metrics.rows_written;
     run.bytes += result.responseBytes;
     if (kind === "page") { run.rows += result.results.length; run.pages++; }
     if (spool.usage(operationId).status === "metering_violation") fail("D1_BATCH_SOURCE_WRITE_DETECTED");

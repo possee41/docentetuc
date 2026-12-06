@@ -20,6 +20,17 @@ on:
         default: catalog
         type: choice
         options: [diagnose, worker-inventory, worker-domains, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
+      source_mode:
+        description: Primary resumable batch extraction; official export is retained as an explicit fallback
+        required: false
+        default: batch-spool
+        type: choice
+        options: [batch-spool, official-export]
+      resolve_unknown_outcome:
+        description: Explicitly quarantine an unmetered D1 request and charge the remaining extraction budget
+        required: false
+        default: false
+        type: boolean
       operation_id:
         description: Stable operation identifier required for full migration and resumptions
         required: false
@@ -45,9 +56,15 @@ jobs:
           EXECUTE: ${{ inputs.execute }}
           OPERATION_ID: ${{ inputs.operation_id }}
           CATALOG: ${{ inputs.catalog }}
+          SOURCE_MODE: ${{ inputs.source_mode }}
+          RESOLVE_UNKNOWN: ${{ inputs.resolve_unknown_outcome }}
         run: |
           [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
+          [[ "$SOURCE_MODE" == "batch-spool" || "$SOURCE_MODE" == "official-export" ]]
+          if [[ "$RESOLVE_UNKNOWN" == "true" ]]; then
+            [[ "$MODE" == "migrate" && "$SOURCE_MODE" == "batch-spool" && "$EXECUTE" == "true" ]]
+          fi
           if [[ "$MODE" == "diagnose" || "$MODE" == "worker-inventory" || "$MODE" == "worker-domains" ]]; then
             [[ "$EXECUTE" == "false" ]]
           elif [[ "$MODE" == "catalog" ]]; then
@@ -60,6 +77,13 @@ jobs:
   cloudflare-preflight:
     if: inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
     needs: identity
+    outputs:
+      d1_prior_rows_read: ${{ steps.prior-usage.outputs.d1_prior_rows_read }}
+      d1_prior_rows_written: ${{ steps.prior-usage.outputs.d1_prior_rows_written }}
+      turso_rows_read_reserved: ${{ steps.prior-usage.outputs.turso_rows_read_reserved }}
+      turso_rows_written_reserved: ${{ steps.prior-usage.outputs.turso_rows_written_reserved }}
+      turso_storage_reserved: ${{ steps.prior-usage.outputs.turso_storage_reserved }}
+      turso_sync_reserved: ${{ steps.prior-usage.outputs.turso_sync_reserved }}
     runs-on: ubuntu-latest
     environment: turso-news-canary-cloudflare-read
     timeout-minutes: 8
@@ -68,11 +92,16 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
+      - name: Reserve verified same-day D1 reads from prior batch receipts
+        id: prior-usage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-turso-catalog-reservations.mjs
       - name: Read and attest live Cloudflare resources
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
-          D1_GUARD_RUN_ROWS_READ: ${{ inputs.mode == 'catalog' && '100000' || vars.D1_TURSO_MAX_ROWS }}
+          D1_GUARD_RUN_ROWS_READ: ${{ (inputs.mode == 'catalog' || (inputs.mode == 'migrate' && inputs.source_mode == 'batch-spool')) && '100000' || vars.D1_TURSO_MAX_ROWS }}
           OPERATION_ID: ${{ inputs.mode == 'catalog' && format('public-catalog-{0}-v1', inputs.catalog) || (inputs.mode == 'diagnose' && format('d1-turso-diagnose-{0}', github.run_id)) || inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
         run: |
@@ -88,8 +117,8 @@ jobs:
           retention-days: 1
 
   turso-preflight:
-    if: inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
-    needs: identity
+    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' }}
+    needs: [identity, cloudflare-preflight]
     outputs:
       migration_reservation_setup: ${{ steps.migration-reservation.outcome }}
     runs-on: ubuntu-latest
@@ -100,11 +129,6 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
-      - name: Reserve prior Turso usage from verified operation receipts
-        if: inputs.mode == 'catalog'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/prepare-turso-catalog-reservations.mjs
       - name: Add full-migration reservation to delayed-usage reserves
         id: migration-reservation
         continue-on-error: ${{ inputs.mode == 'diagnose' }}
@@ -113,8 +137,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
           D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          TURSO_USAGE_RESERVED_ROWS_READ: ${{ needs.cloudflare-preflight.outputs.turso_rows_read_reserved }}
+          TURSO_USAGE_RESERVED_ROWS_WRITTEN: ${{ needs.cloudflare-preflight.outputs.turso_rows_written_reserved }}
+          TURSO_USAGE_RESERVED_STORAGE_BYTES: ${{ needs.cloudflare-preflight.outputs.turso_storage_reserved }}
+          TURSO_USAGE_RESERVED_BYTES_SYNCED: ${{ needs.cloudflare-preflight.outputs.turso_sync_reserved }}
         run: |
-          node scripts/prepare-turso-catalog-reservations.mjs
           node scripts/write-d1-turso-migration-reservation.mjs
       - name: Read and attest live organization-wide Turso resources
         env:
@@ -122,6 +149,10 @@ jobs:
           TURSO_ORGANIZATION_SLUG: possee41
           TURSO_PLATFORM_TOKEN_NAME: docentetuc-analytics-org-readcombo-20261202
           TURSO_USAGE_MAX_PERCENT: '75'
+          TURSO_USAGE_RESERVED_ROWS_READ: ${{ inputs.mode == 'catalog' && needs.cloudflare-preflight.outputs.turso_rows_read_reserved || steps.migration-reservation.outputs.rows_read || '0' }}
+          TURSO_USAGE_RESERVED_ROWS_WRITTEN: ${{ inputs.mode == 'catalog' && needs.cloudflare-preflight.outputs.turso_rows_written_reserved || steps.migration-reservation.outputs.rows_written || '0' }}
+          TURSO_USAGE_RESERVED_STORAGE_BYTES: ${{ inputs.mode == 'catalog' && needs.cloudflare-preflight.outputs.turso_storage_reserved || steps.migration-reservation.outputs.storage_bytes || '0' }}
+          TURSO_USAGE_RESERVED_BYTES_SYNCED: ${{ inputs.mode == 'catalog' && needs.cloudflare-preflight.outputs.turso_sync_reserved || steps.migration-reservation.outputs.bytes_synced || '0' }}
           TURSO_USAGE_REPORT_FILE: turso-usage.json
           OPERATION_ID: ${{ inputs.mode == 'catalog' && format('public-catalog-{0}-v1', inputs.catalog) || (inputs.mode == 'diagnose' && format('d1-turso-diagnose-{0}', github.run_id)) || inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
@@ -353,7 +384,162 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v4
         with: { name: paired-catalog-preflight, path: provider-reports }
-      - name: Export, audit, resume/import, and reconcile in one isolated job
+      - name: Locate the encrypted checkpoint for this operation
+        if: ${{ inputs.source_mode == 'batch-spool' }}
+        id: checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: node scripts/d1-batch-checkpoint.mjs --find
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.source_mode == 'batch-spool' && steps.checkpoint.outputs.found == 'true' }}
+        with:
+          name: ${{ steps.checkpoint.outputs.artifact_name }}
+          run-id: ${{ steps.checkpoint.outputs.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/d1-batch-checkpoint/download
+      - name: Restore the authenticated encrypted checkpoint
+        if: ${{ inputs.source_mode == 'batch-spool' && steps.checkpoint.outputs.found == 'true' }}
+        id: restore-checkpoint
+        env:
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          TURSO_PRIVATE_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_AUTH_TOKEN }}
+          RUNNER_TEMP: ${{ runner.temp }}
+          GITHUB_WORKSPACE: ${{ github.workspace }}
+          D1_BATCH_CHECKPOINT_DOWNLOAD_DIR: ${{ runner.temp }}/d1-batch-checkpoint/download
+          D1_BATCH_OUTPUT_FILE: ${{ runner.temp }}/d1-batch-work/spool.sqlite
+          D1_BATCH_LEDGER_PATH: ${{ runner.temp }}/d1-batch-work/ledger.sqlite
+        run: node scripts/d1-batch-checkpoint.mjs --restore
+      - name: Require a valid checkpoint state for recovery mode
+        if: ${{ inputs.source_mode == 'batch-spool' && (inputs.mode != 'migrate' || inputs.resolve_unknown_outcome == true || steps.restore-checkpoint.outputs.restored_state == 'unknown') }}
+        env:
+          RESTORED_STATE: ${{ steps.restore-checkpoint.outputs.restored_state }}
+          RESOLVE_UNKNOWN: ${{ inputs.resolve_unknown_outcome }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [[ "$MODE" != migrate ]]; then test "$RESTORED_STATE" = complete; fi
+          if [[ "$RESOLVE_UNKNOWN" == true || "$RESTORED_STATE" == unknown ]]; then
+            test "$RESOLVE_UNKNOWN" = true
+            test "$RESTORED_STATE" = unknown
+          fi
+      - name: Reverify writer freeze before resumable extraction
+        if: ${{ inputs.mode == 'migrate' && inputs.source_mode == 'batch-spool' && steps.restore-checkpoint.outputs.restored_state != 'complete' }}
+        env:
+          D1_TURSO_MIGRATION_FREEZE: ${{ vars.D1_TURSO_MIGRATION_FREEZE }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.D1_EXPORT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_WRITER_FREEZE_REPORT_FILE: writer-freeze-evidence.json
+        run: node scripts/verify-d1-writer-freeze.mjs > "$D1_WRITER_FREEZE_REPORT_FILE"
+      - name: Extract or resume bounded D1 pages
+        if: ${{ inputs.mode == 'migrate' && inputs.source_mode == 'batch-spool' && inputs.resolve_unknown_outcome != true && steps.restore-checkpoint.outputs.restored_state != 'complete' && steps.restore-checkpoint.outputs.restored_state != 'unknown' }}
+        id: batch-extract
+        continue-on-error: true
+        env:
+          D1_TURSO_EXECUTE: ${{ inputs.execute }}
+          D1_BATCH_EXTRACTION_APPROVED: ${{ inputs.execute }}
+          D1_TURSO_MIGRATION_FREEZE: ${{ vars.D1_TURSO_MIGRATION_FREEZE }}
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.D1_EXPORT_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          D1_READ_TOKEN: ${{ secrets.D1_READ_TOKEN }}
+          D1_WRITER_FREEZE_REPORT_FILE: writer-freeze-evidence.json
+          D1_BATCH_CLOUDFLARE_ATTESTATION_FILE: provider-reports/cloudflare-attestation.json
+          D1_BATCH_RESOURCE_RECEIPT_FILE: d1-receipt.json
+          D1_BATCH_OUTPUT_FILE: ${{ runner.temp }}/d1-batch-work/spool.sqlite
+          D1_BATCH_LEDGER_PATH: ${{ runner.temp }}/d1-batch-work/ledger.sqlite
+          D1_BATCH_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_BATCH_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          D1_BATCH_MAX_ROWS_READ: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_BATCH_RUN_MAX_ROWS: '100000'
+          D1_BATCH_RUN_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          D1_BATCH_RUN_MAX_ROWS_READ: '100000'
+          D1_BATCH_PAGE_ROWS: '100'
+          D1_BATCH_RUN_MAX_REQUESTS: '10000'
+          D1_BATCH_READ_RESERVE_PER_QUERY: '100'
+          D1_BATCH_RESPONSE_RESERVE_BYTES: '100000'
+        run: pnpm d1:extract-batch -- --execute
+      - name: Resolve unknown D1 outcome and charge remaining operation allowance
+        if: ${{ inputs.mode == 'migrate' && inputs.source_mode == 'batch-spool' && inputs.resolve_unknown_outcome == true && steps.restore-checkpoint.outputs.restored_state == 'unknown' }}
+        id: resolve-unknown
+        env:
+          D1_TURSO_EXECUTE: ${{ inputs.execute }}
+          D1_BATCH_EXTRACTION_APPROVED: ${{ inputs.execute }}
+          D1_TURSO_MIGRATION_FREEZE: ${{ vars.D1_TURSO_MIGRATION_FREEZE }}
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.D1_EXPORT_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_WRITER_FREEZE_REPORT_FILE: writer-freeze-evidence.json
+          D1_BATCH_CLOUDFLARE_ATTESTATION_FILE: provider-reports/cloudflare-attestation.json
+          D1_BATCH_RESOURCE_RECEIPT_FILE: d1-receipt.json
+          D1_BATCH_OUTPUT_FILE: ${{ runner.temp }}/d1-batch-work/spool.sqlite
+          D1_BATCH_LEDGER_PATH: ${{ runner.temp }}/d1-batch-work/ledger.sqlite
+          D1_BATCH_RUN_MAX_ROWS_READ: '100000'
+        run: pnpm d1:extract-batch -- --resolve-unknown
+      - name: Seal resumable rows and metering before artifact upload
+        if: ${{ always() && inputs.mode == 'migrate' && inputs.source_mode == 'batch-spool' && (steps.batch-extract.outputs.spool_ready == 'true' || steps.resolve-unknown.outcome != 'skipped') }}
+        id: seal-checkpoint
+        env:
+          OPERATION_ID: ${{ inputs.operation_id }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          TURSO_PRIVATE_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_AUTH_TOKEN }}
+          RUNNER_TEMP: ${{ runner.temp }}
+          GITHUB_WORKSPACE: ${{ github.workspace }}
+          D1_BATCH_OUTPUT_FILE: ${{ runner.temp }}/d1-batch-work/spool.sqlite
+          D1_BATCH_LEDGER_PATH: ${{ runner.temp }}/d1-batch-work/ledger.sqlite
+          D1_BATCH_CHECKPOINT_DIR: ${{ runner.temp }}/d1-batch-checkpoint/upload
+          D1_BATCH_CHECKPOINT_STATE: ${{ steps.batch-extract.outputs.checkpoint_state || steps.batch-extract.outputs.status || 'unknown' }}
+        run: node scripts/d1-batch-checkpoint.mjs --seal
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.seal-checkpoint.outcome == 'success' }}
+        with:
+          name: ${{ steps.checkpoint.outputs.artifact_name }}
+          path: ${{ runner.temp }}/d1-batch-checkpoint/upload/
+          retention-days: 90
+      - name: Surface an extraction error after preserving its checkpoint
+        if: ${{ steps.batch-extract.outcome == 'failure' && (steps.batch-extract.outputs.status == '' || steps.batch-extract.outputs.status == 'complete' || steps.batch-extract.outputs.status == 'error') }}
+        run: exit 1
+      - name: Report a quarantined unknown D1 outcome
+        if: ${{ steps.resolve-unknown.outputs.status == 'unknown' }}
+        run: echo "An unmetered request was charged against the remaining extraction budget. Start a new operation ID after the next fresh daily preflight; the quarantined spool cannot resume." >> "$GITHUB_STEP_SUMMARY"
+      - name: Report an unknown D1 request outcome
+        if: ${{ steps.batch-extract.outputs.status == 'unknown' }}
+        run: echo "A D1 request outcome could not be metered. The remaining 100,000-row run allowance is conservatively charged; no automatic retry, import, or authority change occurred. Resolve the checkpoint explicitly before continuing." >> "$GITHUB_STEP_SUMMARY"
+      - name: Report a paused extraction without starting import
+        if: ${{ steps.batch-extract.outputs.status != '' && steps.batch-extract.outputs.status != 'complete' && steps.batch-extract.outputs.status != 'error' }}
+        env:
+          BATCH_STATUS: ${{ steps.batch-extract.outputs.status }}
+          BATCH_REASON: ${{ steps.batch-extract.outputs.reason }}
+        run: |
+          echo "D1 extraction paused ($BATCH_REASON); encrypted checkpoint saved. No import or authority change occurred." >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Batch checkpoint saved; resume with the same operation ID after a new paired preflight."
+      - name: Export or import the completed snapshot and reconcile
+        if: ${{ inputs.resolve_unknown_outcome != true && (inputs.source_mode == 'official-export' || inputs.mode != 'migrate' || steps.restore-checkpoint.outputs.restored_state == 'complete' || steps.batch-extract.outputs.status == 'complete') }}
         env:
           D1_TURSO_APPLY_APPROVED: 'true'
           D1_TURSO_EXECUTE: ${{ inputs.execute }}
@@ -376,6 +562,9 @@ jobs:
           D1_DATABASE_NAME: ${{ vars.D1_DATABASE_NAME }}
           D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
           D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          D1_TURSO_SOURCE_MODE: ${{ inputs.source_mode }}
+          D1_BATCH_SPOOL_PATH: ${{ runner.temp }}/d1-batch-work/spool.sqlite
+          D1_BATCH_LEDGER_PATH: ${{ runner.temp }}/d1-batch-work/ledger.sqlite
           TURSO_PUBLIC_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
           TURSO_PUBLIC_AUTH_TOKEN: ${{ secrets.TURSO_SYNC_AUTH_TOKEN }}
           TURSO_PRIVATE_DATABASE_URL: ${{ vars.TURSO_PRIVATE_DATABASE_URL }}
@@ -383,6 +572,9 @@ jobs:
           CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
           TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
         run: pnpm d1:migrate-to-turso
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('d1-receipt.json') != '' }}
+        with: { name: d1-resource-receipt, path: d1-receipt.json, retention-days: 90 }
       - uses: actions/upload-artifact@v4
         if: ${{ always() && hashFiles('writer-freeze-evidence.json') != '' }}
         with: { name: d1-writer-freeze-evidence, path: writer-freeze-evidence.json, retention-days: 90 }

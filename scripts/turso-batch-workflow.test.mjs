@@ -43,6 +43,34 @@ test("reuses read-environment secrets and applies only a same-run paired preflig
   assert.match(transfer,/node scripts\/probe-turso-read-only\.mjs[\s\S]*?name: Transfer bounded catalog batch/);
 });
 
+test("full migration uses resumable, metered batch extraction as the default source",()=>{
+  assert.match(workflow,/source_mode:[\s\S]*default: batch-spool[\s\S]*options: \[batch-spool, official-export\]/);
+  assert.match(cloudflare,/prepare-turso-catalog-reservations\.mjs/);
+  assert.match(cloudflare,/D1_GUARD_RUN_ROWS_READ:[\s\S]*inputs\.source_mode == 'batch-spool'/);
+  assert.match(cloudflare,/d1_prior_rows_read: \$\{\{ steps\.prior-usage\.outputs\.d1_prior_rows_read \}\}/);
+  assert.match(turso,/needs: \[identity, cloudflare-preflight\]/);
+  assert.match(migration,/name: Locate the encrypted checkpoint for this operation/);
+  assert.match(migration,/node scripts\/d1-batch-checkpoint\.mjs --find/);
+  assert.match(migration,/actions\/download-artifact@v4[\s\S]*?github-token: \$\{\{ github\.token \}\}/);
+  assert.match(migration,/node scripts\/d1-batch-checkpoint\.mjs --restore/);
+  assert.match(migration,/name: Extract or resume bounded D1 pages/);
+  assert.match(migration,/D1_READ_TOKEN: \$\{\{ secrets\.D1_READ_TOKEN \}\}/);
+  assert.match(migration,/D1_BATCH_CLOUDFLARE_ATTESTATION_FILE: provider-reports\/cloudflare-attestation\.json/);
+  assert.match(migration,/D1_BATCH_RUN_MAX_ROWS_READ: '100000'/);
+  assert.match(migration,/D1_BATCH_RESOURCE_RECEIPT_FILE: d1-receipt\.json/);
+  assert.match(migration,/D1_TURSO_SOURCE_MODE: \$\{\{ inputs\.source_mode \}\}/);
+  assert.match(migration,/name: Seal resumable rows and metering before artifact upload/);
+  assert.match(migration,/D1_BATCH_CHECKPOINT_STATE: \$\{\{ steps\.batch-extract\.outputs\.checkpoint_state \|\| steps\.batch-extract\.outputs\.status \|\| 'unknown' \}\}/);
+  assert.match(migration,/status == 'error'/);
+  assert.match(migration,/TURSO_PRIVATE_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PRIVATE_AUTH_TOKEN \}\}/);
+  assert.match(migration,/path: \$\{\{ runner\.temp \}\}\/d1-batch-checkpoint\/upload\//);
+  assert.match(migration,/name: Export or import the completed snapshot and reconcile[\s\S]*?steps\.batch-extract\.outputs\.status == 'complete'/);
+  assert.match(migration,/name: Resolve unknown D1 outcome and charge remaining operation allowance/);
+  assert.match(workflow,/resolve_unknown_outcome:[\s\S]*default: false[\s\S]*type: boolean/);
+  assert.match(migration,/name: Extract or resume bounded D1 pages/);
+  assert.match(migration,/name: d1-resource-receipt, path: d1-receipt\.json/);
+});
+
 test("diagnose is Apply-protected and cannot enter a write job",()=>{
   assert.match(workflow,/options: \[diagnose, worker-inventory, worker-domains, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
   assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
@@ -73,7 +101,7 @@ test("worker inventory is a separately bounded, Apply-protected read-only workfl
   assert.match(workerInventory,/node scripts\/inventory-cloudflare-workers\.mjs/);
   assert.doesNotMatch(workerInventory,/wrangler d1 export|\/d1\/database\/[^\s]+\/query|TURSO_SYNC_AUTH_TOKEN|\.batch\(/);
   assert.match(cloudflare,/if: inputs\.mode != 'worker-inventory'/);
-  assert.match(turso,/if: inputs\.mode != 'worker-inventory'/);
+  assert.match(turso,/if: \$\{\{[^\n]*inputs\.mode != 'worker-inventory'/);
   assert.match(paired,/inputs\.mode != 'worker-inventory'/);
   assert.match(cloudflare,/inputs\.mode != 'worker-domains'/);
   assert.match(turso,/inputs\.mode != 'worker-domains'/);

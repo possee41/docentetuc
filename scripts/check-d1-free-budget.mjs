@@ -6,6 +6,8 @@ export const D1_FREE_LIMITS = Object.freeze({ rowsRead: 5_000_000, rowsWritten: 
 export const DEFAULT_D1_GUARD_POLICY = Object.freeze({
   runRowsRead: 100_000,
   runRowsWritten: 10_000,
+  priorRowsRead: 0,
+  priorRowsWritten: 0,
   webReserveRowsRead: 1_500_000,
   webReserveRowsWritten: 20_000,
   concurrentReserveRowsRead: 1_000_000,
@@ -16,7 +18,7 @@ export const DEFAULT_D1_GUARD_POLICY = Object.freeze({
 });
 export function d1GuardPolicyFromEnv(env = process.env) {
   const policy = { ...DEFAULT_D1_GUARD_POLICY };
-  const keys = ["runRowsRead", "runRowsWritten", "webReserveRowsRead", "webReserveRowsWritten",
+  const keys = ["runRowsRead", "runRowsWritten", "priorRowsRead", "priorRowsWritten", "webReserveRowsRead", "webReserveRowsWritten",
     "concurrentReserveRowsRead", "concurrentReserveRowsWritten", "analyticsLagReserveRowsRead",
     "analyticsLagReserveRowsWritten", "maxUnobservedGapMs"];
   for (const key of keys) {
@@ -132,9 +134,9 @@ export function evaluateD1Budget({
     return { ok: false, reason: "ANALYTICS_INVALID", rowsRead: read, rowsWritten: write };
 
   // Existing fixed lag, web, concurrent-consumer, and per-run reserves still apply.
-  const projectedRead = read + gapReserveRowsRead + policy.runRowsRead + policy.analyticsLagReserveRowsRead +
+  const projectedRead = read + gapReserveRowsRead + policy.priorRowsRead + policy.runRowsRead + policy.analyticsLagReserveRowsRead +
     policy.webReserveRowsRead + policy.concurrentReserveRowsRead;
-  const projectedWrite = write + gapReserveRowsWritten + policy.runRowsWritten + policy.analyticsLagReserveRowsWritten +
+  const projectedWrite = write + gapReserveRowsWritten + policy.priorRowsWritten + policy.runRowsWritten + policy.analyticsLagReserveRowsWritten +
     policy.webReserveRowsWritten + policy.concurrentReserveRowsWritten;
   const ok = projectedRead < limits.rowsRead && projectedWrite < limits.rowsWritten;
   return {
