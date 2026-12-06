@@ -1,5 +1,6 @@
 // Narrow checkpoint operations for the external Junta runner. Never accepts SQL from the caller.
 import { JUNTA_EXTERNAL_SOURCES } from "../lib/junta-external-sources.ts";
+import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
 import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
 
 const roots = new Map(JUNTA_EXTERNAL_SOURCES.flatMap(([id, category]) =>
@@ -65,6 +66,8 @@ async function readBody(request) {
 }
 
 async function handleRequest(request, env, dependencies = {}) {
+  let backend;
+  try { backend = configuredDatabaseBackend(env); } catch { return reply({ error: "DATABASE_UNAVAILABLE" }, 503); }
   if (request.method !== "POST" || !request.headers.get("content-type")?.startsWith("application/json")) return reply({ error: "INVALID_REQUEST" }, 400);
   let payload;
   try { payload = await readBody(request); }
@@ -81,7 +84,7 @@ async function handleRequest(request, env, dependencies = {}) {
     return reply({ ok: true, result: reads.has(op) ? result : { meta: result.meta } });
   };
   try {
-    if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== "turso") return await execute(env.DB);
+    if (backend !== "turso") return await execute(env.DB);
     if (!env.TURSO_PRIVATE_DATABASE_URL || !env.TURSO_PRIVATE_AUTH_TOKEN) return reply({ error: "PRIVATE_DATABASE_UNAVAILABLE" }, 503);
     const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env);
     if (!budget.ok) return reply({ error: "TURSO_RESOURCE_BUDGET_BLOCKED" }, 503);

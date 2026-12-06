@@ -65,12 +65,33 @@ test("Turso read selection never falls back to D1 when credentials are absent", 
 test("News backend can be selected independently while other public catalogs retain the global backend", () => {
   let d1Opens = 0;
   const getD1 = () => { d1Opens++; return {} as D1Database; };
-  getPublicReadDatabase(getD1, { PUBLIC_APP_BACKEND: "turso", PUBLIC_NEWS_BACKEND: "d1" }, "news");
+  getPublicReadDatabase(getD1, { PUBLIC_APP_BACKEND: "turso", PUBLIC_NEWS_BACKEND: " D1 " }, "news");
+  assert.equal(d1Opens, 1);
+  getPublicReadDatabase(getD1, { PUBLIC_APP_BACKEND: "d1", PUBLIC_NEWS_BACKEND: " TURSO " }, "news");
   assert.equal(d1Opens, 1);
   getPublicReadDatabase(getD1, { PUBLIC_APP_BACKEND: "d1", PUBLIC_NEWS_BACKEND: "turso" });
+  assert.equal(d1Opens, 2, "the news override does not change other public catalog readers");
+  getPublicReadDatabase(getD1, { PUBLIC_APP_BACKEND: " TURSO " });
   assert.equal(d1Opens, 2);
   const route = readFileSync(new URL("../app/api/news/route.ts", import.meta.url), "utf8");
   assert.match(route, /getPublicReadDatabase\(getD1, env as PublicAppSettings, "news"\)/);
+});
+
+test("unknown or blank public backend settings fail closed before opening D1", () => {
+  let d1Opens = 0;
+  const getD1 = () => { d1Opens++; return {} as D1Database; };
+  for (const [settings, catalog] of [
+    [{ PUBLIC_APP_BACKEND: "sqlite" }, undefined],
+    [{ PUBLIC_APP_BACKEND: "" }, undefined],
+    [{ PUBLIC_NEWS_BACKEND: "postgres", PUBLIC_APP_BACKEND: "turso" }, "news"],
+    [{ PUBLIC_NEWS_BACKEND: " ", PUBLIC_APP_BACKEND: "d1" }, "news"],
+  ] as const) {
+    assert.throws(() => getPublicReadDatabase(getD1, settings, catalog), /PUBLIC_CATALOG_BACKEND_INVALID/);
+  }
+  assert.equal(d1Opens, 0);
+  getPublicReadDatabase(getD1);
+  getPublicReadDatabase(getD1, { PUBLIC_APP_BACKEND: " D1 " });
+  assert.equal(d1Opens, 2, "unset remains D1 and explicit D1 is case-insensitive");
 });
 
 test("public catalog projection schema runs the production query against synthetic data", () => {

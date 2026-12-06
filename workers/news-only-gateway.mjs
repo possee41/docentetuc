@@ -10,6 +10,7 @@
 // D1 identity checks before delegating here.
 import newsSource from './news-source-receiver.mjs';
 import { checkTursoFreeResourceBudget } from './turso-resource-budget.mjs';
+import { configuredDatabaseBackend } from '../lib/private-auth-settings.ts';
 
 const GATE_PATH = '/api/internal/import-gate';
 const IDENTITY_PATH = '/api/internal/import-identity';
@@ -168,7 +169,9 @@ async function handleRequest(request, env) {
 
 export function createNewsOnlyGateway(dependencies = {}) { return { async fetch(request, env) {
   if (env.DOCENTETUC_MAINTENANCE_MODE === 'true') return reply(503, 'MAINTENANCE_MODE');
-  if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== 'turso') return handleRequest(request, env);
+  let backend;
+  try { backend = configuredDatabaseBackend(env); } catch { return reply(503, 'DATABASE_UNAVAILABLE'); }
+  if (backend !== 'turso') return handleRequest(request, env);
   const url = new URL(request.url);
   if (![GATE_PATH, NEWS_PATH, IDENTITY_PATH].includes(url.pathname)) return handleRequest(request, env);
   if (!env.TURSO_PRIVATE_DATABASE_URL || !env.TURSO_PRIVATE_AUTH_TOKEN) return reply(503, 'IMPORT_DISABLED');

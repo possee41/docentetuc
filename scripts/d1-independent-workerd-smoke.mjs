@@ -34,6 +34,8 @@ assert.equal(databases.private.prepare("SELECT COUNT(*) AS count FROM sqlite_mas
 assert.equal(databases.public.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='user'").get().count, 0);
 
 const now = new Date().toISOString();
+databases.public.prepare(`INSERT INTO sync_state(source,synced_at,last_attempt_at,last_successful_sync_at,sync_status)
+  VALUES('SIME', ?, ?, ?, 'OK')`).run(now, now, now);
 databases.public.prepare(`INSERT INTO news_items(id,status,editorial_title,editorial_summary,topic,published_at,created_at,updated_at)
   VALUES(?, 'published', ?, ?, ?, ?, ?, ?)`)
   .run("synthetic-news-1", "Noticia sintética", "Contenido de prueba independiente de D1", "Educación", now, now, now);
@@ -58,7 +60,10 @@ const seedPublication = (id, source, kind, category, title, metadata = "{}", ext
 seedPublication("synthetic-training-1", "Capacitación Docente", "capacitacion", "Capacitaciones", "Capacitación sintética",
   JSON.stringify({ official: { trainingId: "training-1", registrationOpensAt: "2099-01-01T10:00:00.000Z" } }));
 seedPublication("synthetic-sime-1", "SIME", "vacante", "Designaciones", "Vacante SIME sintética",
-  JSON.stringify({ official: { topic: "INSCRIPCION_SIME", entity: "publication" } }));
+  JSON.stringify({ official: { version: 1, entity: "opportunity", topics: ["INSCRIPCION_SIME"], sources: [], scope: {},
+    facts: { publicationStart: { value: now, precision: "datetime" },
+      publicationEnd: { value: new Date(Date.now() + 86_400_000).toISOString(), precision: "datetime" } }, abierto: true } }),
+  { level: "Primaria", area: "Matemática", shift: "Mañana" });
 seedPublication("padrones:synthetic-1", "Padrones y Comunicados", "junta", "Padrones", "Padrón sintético",
   JSON.stringify({ official: { entity: "reference", sourceRootId: "pad-primaria" } }));
 seedPublication("notice:synthetic-1", "Padrones y Comunicados", "junta", "Comunicados", "Comunicado sintético",
@@ -259,14 +264,26 @@ try {
   const news = await get("/api/news");
   assert.equal(news.status, 200);
   assert.equal((await news.json()).items[0]?.id, "synthetic-news-1");
+  const sync = await fetchWithTimeout(worker, "https://docentetuc.local/api/sync", {
+    method: "POST", headers: { "x-docentetuc-cron": vars.CRON_SECRET },
+  });
+  assert.equal(sync.status, 200, await sync.clone().text());
+  const syncJson = await sync.json();
+  assert.equal(syncJson.reason, "external_importers_only");
+  assert.deepEqual(syncJson.sources, [{ source: "SIME", sync_status: "OK", last_attempt_at: now, last_successful_sync_at: now }]);
   const auth = await get("/api/auth/status");
   assert.equal(auth.status, 200);
   assert.equal((await auth.json()).configured, true);
   assert.equal((await withSession("", "/api/app")).status, 401);
   const bootstrap = await withSession(accountA.cookie, "/api/app");
   assert.equal(bootstrap.status, 200);
-  const profileSave = await withSession(accountA.cookie, "/api/app", { method: "POST", headers: { origin: "https://docentetuc.local", "content-type": "application/json" }, body: JSON.stringify({ action: "save_profile", name: "Perfil A", levels: ["Primaria"], subjects: ["Matemática"] }) });
+  const profileSave = await withSession(accountA.cookie, "/api/app", { method: "POST", headers: { origin: "https://docentetuc.local", "content-type": "application/json" }, body: JSON.stringify({ action: "save_profile", name: "Perfil A", levels: ["Primaria"], subjects: ["Matemática"], shifts: ["Mañana"] }) });
   assert.equal(profileSave.status, 200);
+  const personalized = await withSession(accountA.cookie, "/api/personalized?kind=vacante");
+  assert.equal(personalized.status, 200, await personalized.clone().text());
+  const personalizedJson = await personalized.json();
+  assert.ok(personalizedJson.items.some((item) => item.id === "synthetic-sime-1"), `personalized results must hydrate from the synthetic Turso public catalog: ${JSON.stringify(personalizedJson)}`);
+  assert.ok(personalizedJson.scanned > 0, "the endpoint must actually scan public Turso rows");
   const agendaSave = await withSession(accountA.cookie, "/api/app", { method: "POST", headers: { origin: "https://docentetuc.local", "content-type": "application/json" }, body: JSON.stringify({ action: "save_event", id: "event-a", title: "Agenda A", startsAt: "2099-01-02T10:00:00.000Z" }) });
   assert.equal(agendaSave.status, 200);
   const designationSave = await withSession(accountA.cookie, "/api/app", { method: "POST", headers: { origin: "https://docentetuc.local", "content-type": "application/json" }, body: JSON.stringify({ action: "save_designation", publicationId: "synthetic-sime-1", status: "INSCRIPTO", notes: "Seguimiento sintético" }) });
@@ -356,7 +373,7 @@ try {
   console.log(JSON.stringify({ ok: true, d1Binding: "absent", worker: "workerd", syntheticSql: "SQLite via local Hrana HTTP", routes: {
     home: home.status, search: search.status, publicApp: publicApp.status, trainings: trainings.status, sime: sime.status,
     padrones: padrones.status, comunicados: comunicados.status, llamados: llamados.status, revisions: revisions.status,
-    news: news.status, authStatus: auth.status, privateApp: privateApp.status, communityCreate: communityPost.status,
+    news: news.status, sync: sync.status, personalized: personalized.status, authStatus: auth.status, privateApp: privateApp.status, communityCreate: communityPost.status,
     communityFeed: communityFeed.status, adminDenied: adminDenied.status, adminAllowed: adminAllowed.status, adminModeration: review.status,
     aiWithoutProvider: aiWithoutProvider.status, retention: retention.status, push: push.status, publicDbUnavailable: unavailableNews.status,
   }, budgetApiChecks: { usage: usageCalls, subscription: subscriptionCalls, missingMetricsBlockedBeforeSql: blockedRetention.status === 503 },

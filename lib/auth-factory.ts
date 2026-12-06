@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { hasAuthSchemaStrict } from "./auth-schema.ts";
 import { createPrivateAuthDatabase, readPrivateAuthDatabaseSettings, type PrivateAuthDatabaseBindings } from "./turso-auth-database.ts";
+import { configuredDatabaseBackend } from "./private-auth-settings.ts";
 import type { AuthConfiguration, AuthEnvironment } from "./auth-config.ts";
 
 export type AuthBindings = AuthEnvironment & PrivateAuthDatabaseBindings & { DB?: D1Database };
@@ -86,7 +87,10 @@ export async function getConfiguredAuth(
   config: AuthConfiguration,
   createPrivateDatabase: PrivateDatabaseFactory = createPrivateAuthDatabase,
 ) {
-  if (bindings.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso") {
+  let backend: "d1" | "turso";
+  try { backend = configuredDatabaseBackend(bindings); }
+  catch { throw new Error("AUTH_BACKEND_UNAVAILABLE"); }
+  if (backend === "turso") {
     const settings = readPrivateAuthDatabaseSettings(bindings);
     if (!settings) throw new Error("AUTH_BACKEND_UNAVAILABLE");
     const cacheKey = bindings as object;

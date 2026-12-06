@@ -1,5 +1,6 @@
 // Independent SIME receiver: no scraping, profile matching, notifications or absence reconciliation.
 import { isTursoPublicOwner, publicCatalogPayloadIsSafe, withTursoPublicOwner } from "./turso-public-owner.mjs";
+import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
 const SOURCE = "SIME";
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const clean = (value, max) => typeof value === "string" && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value);
@@ -106,6 +107,7 @@ async function body(request) {
 const worker = { async fetch(request, env) {
   const url = new URL(request.url);
   if (url.pathname !== "/api/internal/sime-import") return reply({ error: "No encontrado." }, 404);
+  try { configuredDatabaseBackend(env); } catch { return reply({ error: "DATABASE_UNAVAILABLE" }, 503); }
   if ((!env.DB && !isTursoPublicOwner(env, SOURCE)) || !env.SIME_IMPORT_SECRET) return reply({ error: "No configurado." }, 503);
   if (!await authorized(request.headers.get("authorization"), env.SIME_IMPORT_SECRET)) return reply({ error: "No autorizado." }, 401);
   try {

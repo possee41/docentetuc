@@ -46,8 +46,8 @@ test("la consulta real pagina 20 registros sin omisiones ni duplicados", () => {
 test("el filtro de 7 días excluye registros antiguos", () => {
   const db = setupDatabase();
   const insert = db.prepare("INSERT INTO publications VALUES (?, 'Padrones y Comunicados', 'junta', 'Comunicados', ?, '', ?, '{}', ?, '2026-10-11')");
-  insert.run("recent", "Reciente", "Secundaria", "2026-11-29");
-  insert.run("old", "Antiguo", "Secundaria", "2026-09-01");
+  insert.run("recent", "Reciente", "Secundaria", new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
+  insert.run("old", "Antiguo", "Secundaria", new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString());
   const { sql, params } = buildComunicadoPageQuery({ range: "7" });
   const rows = db.prepare(sql).all(...params) as { id: string }[];
   assert.deepEqual(rows.map((row) => row.id), ["recent"]);

@@ -1,4 +1,5 @@
 import { createClient } from "@libsql/client/web";
+import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
 import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
 
 const BATCH_SIZE = 100;
@@ -97,7 +98,7 @@ export async function syncPublicCatalogOutbox(env, dependencies = {}) {
   if (env.TURSO_OUTBOX_SYNC_ENABLED !== "true") return { status: "disabled" };
   const newsOnly = env.TURSO_OUTBOX_SCOPE === "news";
   if (env.TURSO_OUTBOX_SCOPE && !newsOnly) throw new Error("TURSO_OUTBOX_SCOPE_INVALID");
-  const privateSource = env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso";
+  const privateSource = configuredDatabaseBackend(env) === "turso";
   if ((!privateSource && !env.DB) || (privateSource && (!env.TURSO_PRIVATE_DATABASE_URL || !env.TURSO_PRIVATE_AUTH_TOKEN))
     || !env.TURSO_DATABASE_URL || !env.TURSO_SYNC_AUTH_TOKEN || !env.TURSO_PLATFORM_READ_TOKEN)
     throw new Error("TURSO_OUTBOX_NOT_CONFIGURED");

@@ -5,9 +5,19 @@ export type PrivateAuthDatabaseBindings = {
 };
 
 export type PrivateAuthDatabaseSettings = { url: string; authToken: string };
+export type PrivateAuthDatabaseBackend = "d1" | "turso";
+
+/** Unset keeps the pre-migration D1 default; an explicit unknown value must never select D1. */
+export function configuredDatabaseBackend(bindings: PrivateAuthDatabaseBindings): PrivateAuthDatabaseBackend {
+  const configured = bindings.AUTH_DATABASE_BACKEND;
+  if (configured === undefined) return "d1";
+  const backend = configured.trim().toLowerCase();
+  if (backend === "d1" || backend === "turso") return backend;
+  throw new Error("DATABASE_UNAVAILABLE");
+}
 
 export function readPrivateAuthDatabaseSettings(bindings: PrivateAuthDatabaseBindings): PrivateAuthDatabaseSettings | null {
-  if (bindings.AUTH_DATABASE_BACKEND?.trim().toLowerCase() !== "turso") return null;
+  if (configuredDatabaseBackend(bindings) !== "turso") return null;
   const url = bindings.TURSO_PRIVATE_DATABASE_URL?.trim();
   const authToken = bindings.TURSO_PRIVATE_AUTH_TOKEN?.trim();
   if (!url || !authToken) return null;

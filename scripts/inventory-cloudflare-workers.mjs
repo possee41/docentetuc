@@ -5,6 +5,8 @@ import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 const API = "https://api.cloudflare.com/client/v4";
 const SAFE_FLAGS = Object.freeze(["DOCENTETUC_MAINTENANCE_MODE", "LEGACY_SYNC_PAUSED", "PUSH_DISPATCH_MODE", "TURSO_OUTBOX_SYNC_ENABLED"]);
 const timeout = 15_000;
+const domainPageSize = 100;
+const maxDomainPages = 100;
 
 function safeSettings(reply) {
   const result = reply?.payload?.result;
@@ -109,8 +111,84 @@ export async function inventoryCloudflareWorkers({ account, token, zoneName = "d
   };
 }
 
+export async function inventoryCloudflareWorkerDomains({ account, token, fetcher = fetch,
+  workers = D1_TRANSITION_WORKERS, now = () => new Date().toISOString() }) {
+  if (!/^[a-f0-9]{32}$/i.test(account || "") || typeof token !== "string" || token.length < 20 ||
+      !Array.isArray(workers) || !workers.length || workers.some(name => typeof name !== "string" || !/^[a-z0-9-]{1,63}$/.test(name))) {
+    throw new Error("CLOUDFLARE_READ_CONFIGURATION_INVALID");
+  }
+
+  const get = async url => {
+    try {
+      const response = await fetcher(url, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(timeout),
+      });
+      let payload = null;
+      if (response.ok) {
+        try { payload = await response.json(); } catch {}
+      }
+      return { status: response.status, payload };
+    } catch { return { status: null, payload: null }; }
+  };
+
+  const inventory = await Promise.all(workers.map(async name => {
+    const domains = [];
+    let totalPages = null;
+    for (let page = 1; page <= maxDomainPages; page++) {
+      const url = new URL(`/accounts/${encodeURIComponent(account)}/workers/domains`, API);
+      url.searchParams.set("service", name);
+      url.searchParams.set("per_page", String(domainPageSize));
+      url.searchParams.set("page", String(page));
+      const reply = await get(url);
+      const result = reply.payload?.result;
+      const info = reply.payload?.result_info;
+      const pages = info?.total_pages;
+      if (reply.status !== 200 || reply.payload?.success !== true || !Array.isArray(result) || pages === null ||
+          !Number.isSafeInteger(pages) || pages < 0 ||
+          pages > maxDomainPages || (Number.isSafeInteger(info?.page) && info.page !== page) ||
+          (pages === 0 && result.length > 0) || (totalPages !== null && totalPages !== pages)) {
+        return { name, status: reply.status, complete: false, pagesRead: page, domains: null };
+      }
+      totalPages ??= pages;
+      for (const domain of result) {
+        if (domain?.service !== name || typeof domain.zone_name !== "string" || typeof domain.hostname !== "string" ||
+            typeof domain.enabled !== "boolean" || typeof domain.previews_enabled !== "boolean") {
+          return { name, status: reply.status, complete: false, pagesRead: page, domains: null };
+        }
+        domains.push({ hostname: domain.hostname, zoneName: domain.zone_name,
+          enabled: domain.enabled, previewsEnabled: domain.previews_enabled });
+      }
+      if (totalPages === 0 || page >= totalPages) {
+        return { name, status: 200, complete: true, pagesRead: page, domains };
+      }
+    }
+    return { name, status: 200, complete: false, pagesRead: maxDomainPages, domains: null };
+  }));
+
+  return {
+    schemaVersion: 1,
+    checkedAt: now(),
+    execution: { mode: "worker-domains", execute: false, httpMethod: "GET", d1Queries: 0, tursoQueries: 0, mutationAttempted: false },
+    complete: inventory.every(worker => worker.complete),
+    workers: inventory,
+  };
+}
+
 async function main() {
   if (process.env.D1_TURSO_EXECUTE !== "false") throw new Error("READ_ONLY_MODE_REQUIRED");
+  if (process.env.D1_TURSO_WORKER_DOMAINS_ONLY === "true") {
+    const report = await inventoryCloudflareWorkerDomains({
+      account: process.env.D1_ACCOUNT_ID,
+      token: process.env.CLOUDFLARE_API_TOKEN,
+    });
+    const outputPath = process.env.WORKER_DOMAINS_REPORT_FILE;
+    if (outputPath) await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
+    process.stdout.write(`${JSON.stringify(report)}\n`);
+    if (!report.complete) process.exitCode = 1;
+    return;
+  }
   const report = await inventoryCloudflareWorkers({
     account: process.env.D1_ACCOUNT_ID,
     token: process.env.CLOUDFLARE_API_TOKEN,
