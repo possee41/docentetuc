@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { verifyD1WriterFreeze } from "./verify-d1-writer-freeze.mjs";
-import { ACTIVE_RUN_STATUSES, D1_WRITER_WORKFLOW_JOBS } from "./d1-writer-workflow-gates.mjs";
+import { ACTIVE_RUN_STATUSES, D1_WRITER_WORKFLOW_JOBS, verifyD1WriterBranchProtection } from "./d1-writer-workflow-gates.mjs";
 
 const env = { GITHUB_REPOSITORY: "possee41/docentetuc", GITHUB_REF: "refs/heads/candidate/turso-stage7-consolidated-20261202",
   GITHUB_RUN_ID: "9", GITHUB_SHA: "a".repeat(40), CANDIDATE_SHA: "a".repeat(40), OPERATION_ID: "freeze-test-1",
@@ -15,7 +15,7 @@ function workflowSource(file, omitGate = false) {
 
 function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = null, denyCloudflare = false,
   denyBranchProtection = false, missingGateWorker = null, missingWorkflowGate = false, mismatchVersionWorker = null,
-  maintenanceEnabled = true } = {}) {
+  maintenanceEnabled = true, branchRules = {} } = {}) {
   return async (url, options = {}) => {
     assert.equal(options.method, "GET");
     if (url.includes("api.github.com")) {
@@ -32,10 +32,20 @@ function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = n
       if (url.includes("/rules/branches/")) {
         if (denyBranchProtection) return Response.json({ message: "forbidden" }, { status: 403 });
         const branch = decodeURIComponent(url.split("/rules/branches/")[1]);
-        return Response.json(branch === "fix/navigation-community-1.1" || branch === "candidate/turso-stage7-consolidated-20261202" ? [
+        const defaults = [
           { type: "deletion" }, { type: "non_fast_forward" },
-          { type: "pull_request", parameters: { required_approving_review_count: 1 } },
-        ] : []);
+          { type: "pull_request", parameters: { required_approving_review_count:
+            branch === "candidate/turso-stage7-consolidated-20261202" ? 0 : 1,
+          dismiss_stale_reviews_on_push: branch !== "candidate/turso-stage7-consolidated-20261202",
+          require_extra_approval_for_unattributed_changes: true } },
+        ];
+        if (branch === "candidate/turso-stage7-consolidated-20261202") defaults.push({
+          type: "required_status_checks", parameters: {
+            strict_required_status_checks_policy: true, required_status_checks: [{ context: "audit", integration_id: 15368 }],
+          },
+        });
+        return Response.json(branchRules[branch] || (branch === "fix/navigation-community-1.1" ||
+          branch === "candidate/turso-stage7-consolidated-20261202" ? defaults : []));
       }
       throw Error(`unexpected GitHub GET ${url}`);
     }
@@ -85,6 +95,9 @@ test("el freeze requiere la variable directa, ausencia de otras ejecuciones y ga
   assert.equal(result.branchProtection.verified, true);
   assert.deepEqual(result.branchProtection.branches.map(branch => branch.branch),
     ["fix/navigation-community-1.1", "candidate/turso-stage7-consolidated-20261202"]);
+  assert.deepEqual(result.branchProtection.branches.map(branch => branch.approvals), [1, 0]);
+  assert.deepEqual(result.branchProtection.branches[1].requiredChecks, ["audit"]);
+  assert.equal(result.branchProtection.branches[1].strictRequiredStatusChecks, true);
   assert.deepEqual(result.activeWorkflowStatusesChecked, ACTIVE_RUN_STATUSES);
   await assert.rejects(verifyD1WriterFreeze({ env: { ...env, D1_TURSO_MIGRATION_FREEZE: "false" }, fetcher: fetcher() }), /GITHUB_FLAG_NOT_SET/);
   await assert.rejects(verifyD1WriterFreeze({ env: { ...env, D1_TURSO_MIGRATION_FREEZE: undefined }, fetcher: fetcher() }), /GITHUB_FLAG_NOT_SET/);
@@ -107,6 +120,57 @@ test("el freeze requiere la variable directa, ausencia de otras ejecuciones y ga
   };
   await assert.rejects(verifyD1WriterFreeze({ env, fetcher: unprotectedDefault }), /BRANCH_PROTECTION_MISSING/);
   await assert.rejects(verifyD1WriterFreeze({ env, fetcher: fetcher({ denyBranchProtection: true }) }), /BRANCH_PROTECTION_READ_FAILED/);
+});
+
+test("la protección diferencia default y candidata sin aceptar aprobación extra incompatible", async () => {
+  const verify = branchRules => verifyD1WriterBranchProtection({
+    repo: "possee41/docentetuc", defaultBranch: "fix/navigation-community-1.1",
+    candidateBranch: "candidate/turso-stage7-consolidated-20261202", token: "gh-test",
+    fetcher: fetcher({ branchRules }),
+  });
+  const candidate = "candidate/turso-stage7-consolidated-20261202";
+  const defaultBranch = "fix/navigation-community-1.1";
+  const rules = [
+    { type: "deletion" }, { type: "non_fast_forward" },
+    { type: "pull_request", parameters: {
+      required_approving_review_count: 0, require_extra_approval_for_unattributed_changes: true,
+    } },
+    { type: "required_status_checks", parameters: {
+      strict_required_status_checks_policy: true, required_status_checks: [{ context: "audit" }],
+    } },
+  ];
+  const missingStatus = rules.filter(rule => rule.type !== "required_status_checks");
+  const noAudit = rules.map(rule => rule.type === "required_status_checks"
+    ? { ...rule, parameters: { ...rule.parameters, required_status_checks: [{ context: "build" }] } } : rule);
+  const staleBranchAllowed = rules.map(rule => rule.type === "required_status_checks"
+    ? { ...rule, parameters: { ...rule.parameters, strict_required_status_checks_policy: false } } : rule);
+  const noDeletion = rules.filter(rule => rule.type !== "deletion");
+  const noForcePushProtection = rules.filter(rule => rule.type !== "non_fast_forward");
+
+  assert.equal((await verify({})).verified, true);
+  assert.equal((await verify({ [candidate]: rules.map(rule => rule.type === "pull_request"
+    ? { ...rule, parameters: { ...rule.parameters, required_approving_review_count: 1 } } : rule) })).verified, false);
+  assert.equal((await verify({ [defaultBranch]: [
+    { type: "deletion" }, { type: "non_fast_forward" },
+    { type: "pull_request", parameters: { required_approving_review_count: 0,
+      dismiss_stale_reviews_on_push: true, require_extra_approval_for_unattributed_changes: true } },
+  ] })).verified, false);
+  assert.equal((await verify({ [candidate]: missingStatus })).verified, false);
+  assert.equal((await verify({ [candidate]: noAudit })).verified, false);
+  assert.equal((await verify({ [candidate]: staleBranchAllowed })).verified, false);
+  assert.equal((await verify({ [candidate]: noDeletion })).verified, false);
+  assert.equal((await verify({ [candidate]: noForcePushProtection })).verified, false);
+  assert.equal((await verify({ [candidate]: rules.map(rule => rule.type === "pull_request"
+    ? { ...rule, parameters: {} } : rule) })).verified, false);
+  assert.equal((await verify({ [candidate]: rules.map(rule => rule.type === "pull_request"
+    ? { ...rule, parameters: { ...rule.parameters, required_approving_review_count: "0" } } : rule) })).verified, false);
+  assert.equal((await verify({ [defaultBranch]: [
+    { type: "deletion" }, { type: "non_fast_forward" },
+    { type: "pull_request", parameters: { required_approving_review_count: 1,
+      dismiss_stale_reviews_on_push: false, require_extra_approval_for_unattributed_changes: true } },
+  ] })).verified, false);
+  assert.equal((await verify({ [candidate]: rules.map(rule => rule.type === "pull_request"
+    ? { ...rule, parameters: { ...rule.parameters, require_extra_approval_for_unattributed_changes: false } } : rule) })).verified, false);
 });
 
 test("no requiere ni consulta el endpoint de Variables de GitHub", async () => {

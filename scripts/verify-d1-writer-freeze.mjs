@@ -28,8 +28,8 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
   const workflowGates = await verifyD1WriterWorkflowGates({ repo, defaultBranch, token: ghToken, fetcher });
   if (!workflowGates.verified) fail(workflowGates.reason === "WORKFLOW_SOURCE_UNAVAILABLE"
     ? "WRITER_FREEZE_WORKFLOW_SOURCE_READ_FAILED" : "WRITER_FREEZE_WORKFLOW_GATE_MISSING");
-  const branchProtection = await verifyD1WriterBranchProtection({ repo,
-    branches: [defaultBranch, "candidate/turso-stage7-consolidated-20261202"], token: ghToken, fetcher });
+  const branchProtection = await verifyD1WriterBranchProtection({ repo, defaultBranch,
+    candidateBranch: "candidate/turso-stage7-consolidated-20261202", token: ghToken, fetcher });
   if (!branchProtection.verified) fail(branchProtection.reason === "BRANCH_PROTECTION_READ_FAILED"
     ? "WRITER_FREEZE_BRANCH_PROTECTION_READ_FAILED" : "WRITER_FREEZE_BRANCH_PROTECTION_MISSING");
 

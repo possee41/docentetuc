@@ -17,6 +17,8 @@ test("candidate audit runs the operational, strict-freeze, and Worker configurat
     "scripts/diagnose-d1-turso-migration.test.mjs",
     "scripts/verify-d1-operational-readiness.test.mjs",
     "scripts/verify-d1-writer-freeze.test.mjs",
+    "scripts/d1-writer-workflow-freeze.test.mjs",
+    "scripts/run-d1-batch-extraction.test.mjs",
     "scripts/production-launch.test.mjs",
   ]) assert.ok(workflow.includes(testFile), `workflow must run ${testFile}`);
   assert.match(workflow, /^\s+run: pnpm build\s*$/m);

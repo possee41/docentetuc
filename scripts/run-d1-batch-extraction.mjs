@@ -37,13 +37,19 @@ export async function recordD1Receipt(path, { runId, rowsRead, rowsWritten, resp
   await writeFile(path, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 });
 }
 
-function validBudget(report, operationId, candidateSha, runRowsRead) {
+function validBudget(report, operationId, candidateSha, runRowsRead, now = Date.now()) {
   return report.provider === "cloudflare" && report.decision === "allow" && report.d1BudgetOk === true &&
     report.sourceSha === candidateSha && report.operationId === operationId && report.repository === "possee41/docentetuc" &&
     report.ref === "refs/heads/candidate/turso-stage7-consolidated-20261202" &&
-    report.d1Day === new Date().toISOString().slice(0, 10) && Number.isSafeInteger(report.runRowsRead) && report.runRowsRead >= runRowsRead &&
+    report.d1Day === new Date(now).toISOString().slice(0, 10) && Number.isSafeInteger(report.runRowsRead) && report.runRowsRead >= runRowsRead &&
     Number.isSafeInteger(report.d1PriorRowsRead) && report.d1PriorRowsRead >= 0 &&
     Number.isSafeInteger(report.d1PriorRowsWritten) && report.d1PriorRowsWritten >= 0;
+}
+
+export async function verifyFreshD1BatchBudget({ path, operationId, candidateSha, runRowsRead, now = Date.now() } = {}) {
+  const report = await proof(path, operationId, candidateSha, now);
+  if (!validBudget(report, operationId, candidateSha, runRowsRead, now)) fail("D1_BATCH_CLOUDFLARE_BUDGET_NOT_APPROVED");
+  return report;
 }
 
 async function main() {
@@ -56,9 +62,8 @@ async function main() {
   const operationId = required("OPERATION_ID"), candidateSha = required("CANDIDATE_SHA");
   if (!/^[A-Za-z0-9:_-]{6,100}$/.test(operationId) || !/^[a-f0-9]{40}$/.test(candidateSha)) fail("D1_BATCH_IDENTITY_INVALID");
   const freezePath = required("D1_WRITER_FREEZE_REPORT_FILE"), budgetPath = required("D1_BATCH_CLOUDFLARE_ATTESTATION_FILE");
-  const budget = await proof(budgetPath, operationId, candidateSha);
   const maxRowsReadThisRun = positive("D1_BATCH_RUN_MAX_ROWS_READ");
-  if (!validBudget(budget, operationId, candidateSha, maxRowsReadThisRun)) fail("D1_BATCH_CLOUDFLARE_BUDGET_NOT_APPROVED");
+  await verifyFreshD1BatchBudget({ path: budgetPath, operationId, candidateSha, runRowsRead: maxRowsReadThisRun });
   let freezeCache = null;
   const freezeChecks = [];
   const checkFreeze = async () => {
@@ -75,10 +80,9 @@ async function main() {
     await writeFile(freezePath, `${JSON.stringify({ ...report, checks: freezeChecks }, null, 2)}\n`, { mode: 0o600 });
     return report;
   };
-  const checkBudget = async () => {
-    if (!validBudget(budget, operationId, candidateSha, maxRowsReadThisRun))
-      fail("D1_BATCH_CLOUDFLARE_BUDGET_NOT_APPROVED");
-  };
+  const checkBudget = async () => verifyFreshD1BatchBudget({
+    path: budgetPath, operationId, candidateSha, runRowsRead: maxRowsReadThisRun,
+  });
   await checkFreeze();
   await checkBudget();
 

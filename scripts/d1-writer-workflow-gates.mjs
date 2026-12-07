@@ -12,6 +12,7 @@ export const D1_WRITER_WORKFLOW_JOBS = WORKFLOW_JOBS;
 export const D1_WRITER_WORKFLOWS = Object.freeze(Object.keys(WORKFLOW_JOBS));
 export const ACTIVE_RUN_STATUSES = Object.freeze(["queued", "in_progress", "waiting", "requested", "pending"]);
 export const REQUIRED_D1_WRITER_BRANCH_RULES = Object.freeze(["deletion", "non_fast_forward", "pull_request"]);
+export const D1_WRITER_CANDIDATE_REQUIRED_CHECKS = Object.freeze(["audit"]);
 
 function jobBlock(source, job) {
   const start = source.search(new RegExp(`^  ${job}:\\s*$`, "m"));
@@ -100,14 +101,18 @@ export async function verifyD1WriterWorkflowGates({ repo, defaultBranch, token, 
     checked: D1_WRITER_WORKFLOWS.length, missing };
 }
 
-export async function verifyD1WriterBranchProtection({ repo, branches, token, fetcher = fetch } = {}) {
-  if (repo !== "possee41/docentetuc" || !token || !Array.isArray(branches) || branches.length !== 2 ||
-      branches.some(branch => !/^[A-Za-z0-9._/-]{1,100}$/.test(branch || "") || branch.includes("..")) ||
-      new Set(branches).size !== branches.length) {
+export async function verifyD1WriterBranchProtection({ repo, defaultBranch, candidateBranch, token, fetcher = fetch } = {}) {
+  const branches = [
+    { branch: defaultBranch, role: "default" },
+    { branch: candidateBranch, role: "candidate" },
+  ];
+  if (repo !== "possee41/docentetuc" || !token ||
+      branches.some(({ branch }) => !/^[A-Za-z0-9._/-]{1,100}$/.test(branch || "") || branch.includes("..")) ||
+      new Set(branches.map(({ branch }) => branch)).size !== branches.length) {
     return { verified: false, reason: "BRANCH_PROTECTION_CONFIGURATION_UNAVAILABLE", branches: [] };
   }
   const checked = [];
-  for (const branch of branches) {
+  for (const { branch, role } of branches) {
     let response, rules;
     try {
       response = await fetcher(`https://api.github.com/repos/${repo}/rules/branches/${encodeURIComponent(branch)}`,
@@ -119,12 +124,39 @@ export async function verifyD1WriterBranchProtection({ repo, branches, token, fe
     }
     if (!Array.isArray(rules)) return { verified: false, reason: "BRANCH_PROTECTION_RESPONSE_INVALID", branches: checked, failedBranch: branch };
     const types = new Set(rules.map(rule => rule?.type));
-    const pullRequest = rules.find(rule => rule?.type === "pull_request");
-    const approvals = Number(pullRequest?.parameters?.required_approving_review_count);
+    const pullRequests = rules.filter(rule => rule?.type === "pull_request");
+    const pullRequest = pullRequests.length === 1 ? pullRequests[0] : null;
+    const pullRequestParameters = pullRequest?.parameters && typeof pullRequest.parameters === "object"
+      ? pullRequest.parameters : null;
+    const approvalsValue = pullRequestParameters?.required_approving_review_count;
+    const approvals = Number.isSafeInteger(approvalsValue) && approvalsValue >= 0 ? approvalsValue : null;
     const required = [...REQUIRED_D1_WRITER_BRANCH_RULES];
     const missing = required.filter(type => !types.has(type));
-    if (!Number.isSafeInteger(approvals) || approvals < 1) missing.push("pull_request.required_approving_review_count>=1");
-    checked.push({ branch, requiredRules: required, approvals: Number.isSafeInteger(approvals) ? approvals : null });
+    if (!pullRequest) missing.push("pull_request.unique_and_complete");
+    if (approvals === null) missing.push("pull_request.required_approving_review_count.valid");
+    else if (role === "default" && approvals < 1) missing.push("default.pull_request.required_approving_review_count>=1");
+    else if (role === "candidate" && approvals !== 0) missing.push("candidate.pull_request.required_approving_review_count=0");
+    if (pullRequestParameters?.require_extra_approval_for_unattributed_changes !== true)
+      missing.push(`${role}.pull_request.require_extra_approval_for_unattributed_changes=true`);
+    if (role === "default" && pullRequestParameters?.dismiss_stale_reviews_on_push !== true)
+      missing.push("default.pull_request.dismiss_stale_reviews_on_push=true");
+
+    let requiredChecks = null;
+    let strictRequiredStatusChecks = null;
+    if (role === "candidate") {
+      const statusRules = rules.filter(rule => rule?.type === "required_status_checks");
+      const parameters = statusRules.length === 1 && statusRules[0]?.parameters &&
+        typeof statusRules[0].parameters === "object" ? statusRules[0].parameters : null;
+      const contexts = parameters?.required_status_checks;
+      strictRequiredStatusChecks = parameters?.strict_required_status_checks_policy === true;
+      requiredChecks = Array.isArray(contexts)
+        ? [...new Set(contexts.map(item => item?.context).filter(value => typeof value === "string"))]
+        : null;
+      if (!parameters || !Array.isArray(contexts) || !D1_WRITER_CANDIDATE_REQUIRED_CHECKS.every(check => requiredChecks.includes(check)))
+        missing.push("candidate.required_status_checks.audit");
+      if (!strictRequiredStatusChecks) missing.push("candidate.required_status_checks.strict");
+    }
+    checked.push({ branch, role, requiredRules: required, approvals, requiredChecks, strictRequiredStatusChecks });
     if (missing.length) return { verified: false, reason: "BRANCH_PROTECTION_RULE_MISSING", branches: checked, failedBranch: branch, missing };
   }
   return { verified: true, branches: checked };
