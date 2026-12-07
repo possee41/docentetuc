@@ -8,8 +8,11 @@ const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
 execFileSync('git',['merge-base','--is-ancestor',base,sha]);
 if(execFileSync('git',['status','--porcelain'],{encoding:'utf8'}).trim())throw Error('COMMIT_LOCAL_CHANGES_BEFORE_PACKAGING');
 const dir='.wrangler/juntas-production-prep';fs.mkdirSync(dir,{recursive:true});
-const config=JSON.parse(fs.readFileSync('wrangler.1.2-web-production.jsonc','utf8'));
-if(config.name!=='docentetuc'||config.keep_vars!==true||config.d1_databases?.length!==1||config.d1_databases[0].database_id!=='baaf5886-0123-4948-96da-aa7106424549')throw Error('PRODUCTION_CONFIG_CHANGED');
+const release=JSON.parse(fs.readFileSync('config/production-release.json','utf8'));
+const config=JSON.parse(fs.readFileSync(release.webConfig,'utf8'));
+if(config.name!=='docentetuc'||config.keep_vars!==true||config.d1_databases?.length!==1||
+  config.d1_databases[0].database_id!=='baaf5886-0123-4948-96da-aa7106424549'||config.durable_objects||config.migrations)
+  throw Error('PRODUCTION_CONFIG_CHANGED');
 const upload={...config,account_id:'6bbc3dae7e111660f0c835677ceffb69',main:'../../dist/server/worker-entry.mjs',assets:{directory:'../../dist/client'},d1_databases:config.d1_databases.map(({migrations_dir,...binding})=>{void migrations_dir;return binding;})};
 // Version upload does not publish route/Cron changes. Traffic-only config omits
 // non-versioned settings so versions deploy cannot replace those settings.

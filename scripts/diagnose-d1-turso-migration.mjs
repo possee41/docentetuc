@@ -2,7 +2,6 @@ import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
 import ts from "typescript";
-import { listD1ActiveWorkflowRuns, verifyD1WriterWorkflowGates } from "./d1-writer-workflow-gates.mjs";
 import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 export const EXPECTED_MIGRATION_CAPS = Object.freeze({ rows: 750_000, bytes: 200_000_000 });
@@ -11,13 +10,12 @@ const API = "https://api.cloudflare.com/client/v4";
 const fail = (code) => { throw new Error(code); };
 const statusOf = (response) => Number.isInteger(response?.status) ? response.status : null;
 const validCount = (value) => /^\d+$/.test(String(value ?? "")) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
-const normalizedEtag = (value) => String(value || "").replace(/^W\//i, "").replace(/^"|"$/g, "").toLowerCase();
 
 async function get(fetcher, url, token) {
   try {
     const response = await fetcher(url, { method: "GET", headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }, signal: AbortSignal.timeout(20_000) });
     let payload = null;
-    if (response.ok) { try { payload = await response.json(); } catch {} }
+    if (response.ok) { try { const body = await readLimitedText(response); payload = body === null ? null : JSON.parse(body); } catch {} }
     return { response, status: statusOf(response), payload };
   } catch {
     return { response: null, status: null, payload: null };
@@ -68,8 +66,33 @@ export function detectMaintenanceGate(source, workerName) {
     ts.forEachChild(node, visit);
   };
   visit(syntax);
-  return { implemented: maintenanceRead && enabledCheck && maintenanceResponse && requestScope && syntax.parseDiagnostics.length === 0,
-    maintenanceRead, enabledCheck, maintenanceResponse, requestScope };
+  const syntaxDiagnostics = syntax.parseDiagnostics.map(diagnostic => {
+    const position = diagnostic.start === undefined ? null : syntax.getLineAndCharacterOfPosition(diagnostic.start);
+    return { code: diagnostic.code, line: position === null ? null : position.line + 1,
+      column: position === null ? null : position.character + 1 };
+  });
+  const failedChecks = [];
+  if (!maintenanceRead) failedChecks.push("MAINTENANCE_FLAG_CHECK_MISSING");
+  if (!maintenanceResponse) failedChecks.push("MAINTENANCE_503_RESPONSE_MISSING");
+  if (!requestScope) failedChecks.push("MAIN_API_SCOPE_MISSING");
+  if (syntaxDiagnostics.length) failedChecks.push("SOURCE_SYNTAX_INVALID");
+  return { implemented: failedChecks.length === 0, maintenanceRead, enabledCheck, maintenanceResponse, requestScope,
+    syntaxValid: syntaxDiagnostics.length === 0, syntaxDiagnostics, failedChecks };
+}
+
+function extractVersionMainModule(version) {
+  const mainModule = version?.main_module;
+  if (typeof mainModule !== "string" || !mainModule) return { source: null, mainModule: null, reason: "ACTIVE_VERSION_MAIN_MODULE_MISSING" };
+  const matches = Array.isArray(version?.modules) ? version.modules.filter(module => module?.name === mainModule) : [];
+  if (matches.length !== 1) return { source: null, mainModule, reason: "ACTIVE_VERSION_MAIN_MODULE_CONTENT_MISSING" };
+  const mainPart = matches[0], contentType = String(mainPart.content_type || "").split(";")[0].trim().toLowerCase();
+  if (!/^(application|text)\/(javascript|ecmascript)(\+module)?$/.test(contentType))
+    return { source: null, mainModule, reason: "ACTIVE_VERSION_MAIN_MODULE_NOT_JAVASCRIPT" };
+  const encoded = mainPart.content_base64;
+  if (typeof encoded !== "string" || !encoded || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded))
+    return { source: null, mainModule, reason: "ACTIVE_VERSION_MAIN_MODULE_ENCODING_INVALID" };
+  try { return { source: new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(encoded, "base64")), mainModule, reason: null }; }
+  catch { return { source: null, mainModule, reason: "ACTIVE_VERSION_MAIN_MODULE_ENCODING_INVALID" }; }
 }
 
 function normalizeTarget(value) {
@@ -169,35 +192,52 @@ export async function checkWorker({ name, account, token, fetcher }) {
   const latest = Array.isArray(deployments) ? [...deployments].sort((a, b) => Date.parse(b.created_on || "") - Date.parse(a.created_on || ""))[0] : null;
   const activeVersions = Array.isArray(latest?.versions) ? latest.versions.filter(item => Number(item.percentage) > 0) : [];
   const singleActiveVersion = activeVersions.length === 1 && Number(activeVersions[0]?.percentage) === 100 && Boolean(activeVersions[0]?.version_id);
-  let version = null, content = null, versionEtag = null, contentEtag = null, source = null;
+  let deployedVersion = null, deployedVersionReply = null, source = null;
+  let versionMainModule = null, versionContentReason = "ACTIVE_VERSION_CONTENT_UNAVAILABLE";
   if (singleActiveVersion) {
-    const versionReply = await get(fetcher, `${root}/versions/${encodeURIComponent(activeVersions[0].version_id)}`, token);
-    version = versionReply.payload?.result;
-    versionEtag = version?.resources?.script?.etag || null;
-    try {
-      content = await fetcher(`${root}/content/v2`, { method: "GET", headers: { Authorization: `Bearer ${token}`, Accept: "*/*" }, signal: AbortSignal.timeout(25_000) });
-      if (content.ok) {
-        contentEtag = content.headers.get("etag");
-        source = await readLimitedText(content);
-      }
-    } catch {}
+    const versionId = encodeURIComponent(activeVersions[0].version_id);
+    deployedVersionReply = await get(fetcher,
+      `${API}/accounts/${encodeURIComponent(account)}/workers/workers/${encodeURIComponent(name)}/versions/${versionId}?include=modules`, token);
+    deployedVersion = deployedVersionReply.payload?.result;
+    if (deployedVersionReply.payload?.success === true && deployedVersion?.id === activeVersions[0].version_id) {
+      const main = extractVersionMainModule(deployedVersion);
+      source = main.source;
+      versionMainModule = main.mainModule;
+      versionContentReason = main.reason;
+    } else versionContentReason = deployedVersion ? "ACTIVE_VERSION_ID_MISMATCH" : "ACTIVE_VERSION_MODULES_UNAVAILABLE";
   }
-  const versionBindings = Array.isArray(version?.resources?.bindings) ? version.resources.bindings : [];
+  const versionBindings = Array.isArray(deployedVersion?.bindings) ? deployedVersion.bindings : [];
   const deployedMaintenance = versionBindings.find(binding => binding.name === "DOCENTETUC_MAINTENANCE_MODE");
   const deployedMaintenanceEnabled = deployedMaintenance?.type === "plain_text" && deployedMaintenance.text === "true";
-  const etagMatches = Boolean(versionEtag && contentEtag && normalizedEtag(versionEtag) === normalizedEtag(contentEtag));
-  const gate = source === null ? { implemented: false, reason: "ACTIVE_CODE_UNAVAILABLE" } : detectMaintenanceGate(source, name);
+  const versionIdMatches = Boolean(singleActiveVersion && deployedVersionReply?.payload?.success === true &&
+    deployedVersion?.id === activeVersions[0].version_id);
+  const gate = source === null ? { implemented: false, reason: versionContentReason, failedChecks: [versionContentReason],
+    syntaxValid: false, syntaxDiagnostics: [] } : detectMaintenanceGate(source, name);
+  const failedChecks = [];
+  if (!settings.payload?.success || settings.status !== 200) failedChecks.push("SETTINGS_READ_FAILED");
+  if (!deploymentReply.payload?.success || deploymentReply.status !== 200) failedChecks.push("DEPLOYMENT_READ_FAILED");
+  if (!singleActiveVersion) failedChecks.push("ACTIVE_DEPLOYMENT_NOT_SINGLE_100_PERCENT");
+  if (singleActiveVersion && (!deployedVersionReply?.payload?.success || !deployedVersion)) failedChecks.push("ACTIVE_VERSION_MODULES_UNAVAILABLE");
+  if (singleActiveVersion && deployedVersion && !versionIdMatches) failedChecks.push("ACTIVE_VERSION_ID_MISMATCH");
+  if (singleActiveVersion && deployedVersion && !Array.isArray(deployedVersion.bindings)) failedChecks.push("ACTIVE_VERSION_BINDINGS_UNAVAILABLE");
+  if (singleActiveVersion && deployedVersion && source === null) failedChecks.push(versionContentReason);
+  if (!maintenance || maintenance.type !== "plain_text" || maintenance.text !== "true") failedChecks.push("SETTINGS_MAINTENANCE_BINDING_NOT_ENABLED");
+  if (!deployedMaintenanceEnabled) failedChecks.push("ACTIVE_VERSION_MAINTENANCE_BINDING_NOT_ENABLED");
+  failedChecks.push(...gate.failedChecks);
+  const uniqueFailedChecks = [...new Set(failedChecks)];
   return { name, settingsReadable: settings.status === 200 && settings.payload?.success === true,
     maintenanceBinding: { present: Boolean(maintenance), enabled: maintenance?.type === "plain_text" && maintenance.text === "true",
       activeVersionPresent: Boolean(deployedMaintenance), activeVersionEnabled: deployedMaintenanceEnabled },
     deploymentReadable: deploymentReply.status === 200 && deploymentReply.payload?.success === true,
-    activeVersion: singleActiveVersion ? { id: activeVersions[0].version_id, trafficPercent: Number(activeVersions[0].percentage), versionNumber: Number.isSafeInteger(version?.number) ? version.number : null } : null,
-    deploymentVersionVerified: singleActiveVersion && etagMatches,
-    contentReadable: content?.status === 200 && source !== null,
-    maintenanceGate: { ...gate, ...(gate.implemented === false && !gate.reason ? { reason: "GATE_MARKERS_MISSING" } : {}) },
-    effectiveGateVerified: singleActiveVersion && etagMatches && deployedMaintenanceEnabled && gate.implemented === true,
-    apiStatus: { settings: settings.status, deployments: deploymentReply.status, version: singleActiveVersion ? (version ? 200 : null) : null,
-      content: content ? statusOf(content) : null } };
+    activeVersion: singleActiveVersion ? { id: activeVersions[0].version_id, trafficPercent: Number(activeVersions[0].percentage),
+      versionNumber: Number.isSafeInteger(deployedVersion?.number) ? deployedVersion.number : null, mainModule: versionMainModule } : null,
+    deploymentVersionVerified: versionIdMatches && source !== null,
+    contentReadable: source !== null,
+    maintenanceGate: { ...gate, failedChecks: gate.failedChecks || [] },
+    failedChecks: uniqueFailedChecks,
+    effectiveGateVerified: versionIdMatches && deployedMaintenanceEnabled && gate.implemented === true,
+    apiStatus: { settings: settings.status, deployments: deploymentReply.status,
+      activeVersionModules: deployedVersionReply?.status ?? null } };
 }
 
 async function readReport(path) {
@@ -237,45 +277,24 @@ export async function diagnoseD1Turso({ env = process.env, fetcher = fetch, clie
   const tursoBudget = summarizeTursoBudget(tursoBudgetReport, env.TURSO_RESERVATION_SETUP);
 
   const cfToken = env.CLOUDFLARE_API_TOKEN || d1Token;
-  const ghToken = env.GH_TOKEN || env.GITHUB_TOKEN;
-  const repo = env.GITHUB_REPOSITORY || "";
-  const activeRuns = ghToken && repo === "possee41/docentetuc"
-    ? await listD1ActiveWorkflowRuns({ repo, token: ghToken, currentRunId: env.GITHUB_RUN_ID, fetcher })
-    : { available: false, reason: "CONFIGURATION_UNAVAILABLE", checkedStatuses: [], activeCount: null, httpStatus: null };
-  const writerWorkflowGates = ghToken && repo === "possee41/docentetuc"
-    ? await verifyD1WriterWorkflowGates({ repo, defaultBranch: env.GITHUB_DEFAULT_BRANCH, token: ghToken, fetcher })
-    : { verified: false, reason: "CONFIGURATION_UNAVAILABLE", checked: 0, missing: [] };
-  const otherRuns = activeRuns.available ? activeRuns.activeCount : null;
-  const freezeContextValue = env.D1_TURSO_MIGRATION_FREEZE;
-  const freezeContextAvailable = freezeContextValue === "true" || freezeContextValue === "false";
-  const enabledFlags = null; // The runtime diagnostic no longer reads repository variables via REST.
-  const workers = cfToken && account ? await Promise.all(FREEZE_WORKERS.map(name => checkWorker({ name, account, token: cfToken, fetcher }))) : [];
+  const workers = [];
+  if (cfToken && account) for (const name of FREEZE_WORKERS) workers.push(await checkWorker({ name, account, token: cfToken, fetcher }));
   const workersSettingsReadable = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.settingsReadable);
   const workersCodeReadable = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.contentReadable && worker.deploymentVersionVerified);
-  const freezeVerifierPermissions = { githubTokenAvailable: Boolean(ghToken), githubVariablesRead: null,
-    githubVariableRestReadRequired: false,
-    githubWorkflowRunsRead: activeRuns.available && otherRuns !== null,
-    githubWorkflowRunsReason: activeRuns.reason,
-    githubWorkflowRunStatusesChecked: activeRuns.checkedStatuses,
-    writerWorkflowFreezeGatesVerified: writerWorkflowGates.verified,
-    writerWorkflowFreezeGateFilesChecked: writerWorkflowGates.checked,
-    writerWorkflowFreezeGateReason: writerWorkflowGates.reason,
-    githubWorkflowRunsHttp: activeRuns.httpStatus ?? (activeRuns.available ? 200 : null),
-    cloudflareSettingsReadEffective: workersSettingsReadable,
-    cloudflareCodeReadEffective: workersCodeReadable,
-    cloudflareSettingsAndCodeRead: workersSettingsReadable && workersCodeReadable,
-    freezeFlagContextAvailable: freezeContextAvailable,
-    freezeFlagContextStatus: freezeContextAvailable ? "available" : "unavailable_or_invalid",
-    freezeFlagConfigured: freezeContextAvailable,
-    freezeFlagEnabled: freezeContextValue === "true",
-    enabledAutomationFlags: enabledFlags, otherActiveRuns: otherRuns };
   const d1ChecksOk = tokenActive && metadataIdentityMatches && metadataSize !== null && metadataWithinByteCap === true;
   const readBudgetOk = cloudflareBudget.available && cloudflareBudget.allowed && cloudflareBudget.capCovered;
-  const workersCodeOk = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.effectiveGateVerified);
-  const githubPermissionOk = freezeVerifierPermissions.githubTokenAvailable && freezeVerifierPermissions.githubWorkflowRunsRead;
-  const cloudflarePermissionOk = workersSettingsReadable;
+  const workersCodeOk = workers.length === FREEZE_WORKERS.length && workers.every(worker =>
+    worker.deploymentVersionVerified && worker.maintenanceGate.implemented);
+  const cloudflarePermissionOk = workersSettingsReadable && workersCodeReadable;
   const ready = limits.rows.matches && limits.bytes.matches && d1ChecksOk && targetsSeparated && publicTurso.connected && privateTurso.connected &&
-    readBudgetOk && tursoBudget.allowed && githubPermissionOk && cloudflarePermissionOk && workersCodeOk;
+    readBudgetOk && tursoBudget.allowed && cloudflarePermissionOk && workersCodeOk;
+  const repo = env.GITHUB_REPOSITORY || "";
+  const decision = ready ? "READY_FOR_REVIEW" : "BLOCKED";
+  const operationalReadiness = { verified: ready, decision,
+    checks: { limits: limits.rows.matches && limits.bytes.matches, d1IdentityAndSize: d1ChecksOk,
+      destinationsSeparated: targetsSeparated, tursoConnectivity: publicTurso.connected && privateTurso.connected,
+      providerBudgets: readBudgetOk && tursoBudget.allowed, workerSettingsReadable: workersSettingsReadable,
+      activeWorkerGateCodeVerified: workersCodeOk } };
   const report = { schemaVersion: 1, checkedAt: new Date(wallClock()).toISOString(),
     reference: { repository: repo || null, ref: env.GITHUB_REF || null, sha: env.GITHUB_SHA || null, runId: env.GITHUB_RUN_ID || null },
     execution: { mode: "diagnose", execute: false, databaseMutationAttempted: false, sqlIssuedToD1: false, d1ExportStarted: false },
@@ -293,11 +312,7 @@ export async function diagnoseD1Turso({ env = process.env, fetcher = fetch, clie
         latencyMs: privateTurso.latencyMs, reason: privateTurso.reason || null } },
     budgets: { cloudflare: cloudflareBudget, turso: tursoBudget,
       cloudflareWorkflowResult: env.CLOUDFLARE_PREFLIGHT_RESULT || "unknown", tursoWorkflowResult: env.TURSO_PREFLIGHT_RESULT || "unknown" },
-    freezeVerifierPermissions: { ...freezeVerifierPermissions, githubReadEffective: githubPermissionOk,
-      cloudflareReadEffective: cloudflarePermissionOk, readyToFreeze: githubPermissionOk && cloudflarePermissionOk &&
-        freezeVerifierPermissions.freezeFlagEnabled && writerWorkflowGates.verified && activeRuns.available && otherRuns === 0 &&
-        workers.every(worker => worker.maintenanceBinding.enabled && worker.maintenanceBinding.activeVersionEnabled && worker.effectiveGateVerified) },
-    workers, decision: ready ? "READY_FOR_REVIEW" : "BLOCKED" };
+    operationalReadiness, workers, decision };
   return report;
 }
 

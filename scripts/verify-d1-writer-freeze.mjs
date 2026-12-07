@@ -33,16 +33,32 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
   if (!branchProtection.verified) fail(branchProtection.reason === "BRANCH_PROTECTION_READ_FAILED"
     ? "WRITER_FREEZE_BRANCH_PROTECTION_READ_FAILED" : "WRITER_FREEZE_BRANCH_PROTECTION_MISSING");
 
-  const checkedWorkers = await Promise.all(FREEZE_WORKERS.map(async name => {
-    let worker;
-    try { worker = await checkWorker({ name, account: accountId, token: cfToken, fetcher }); }
-    catch { fail("WRITER_FREEZE_CLOUDFLARE_SETTINGS_READ_FAILED"); }
-    if (!worker.settingsReadable || !worker.deploymentReadable || !worker.contentReadable ||
-        !worker.maintenanceBinding.enabled || !worker.maintenanceBinding.activeVersionEnabled ||
-        !worker.deploymentVersionVerified || !worker.effectiveGateVerified)
-      fail("WRITER_FREEZE_WORKER_GATE_NOT_EFFECTIVE");
-    return { name, maintenanceMode: true, activeVersionVerified: true, gateInCodeVerified: true };
-  }));
+  const workerResults = [];
+  for (const name of FREEZE_WORKERS) {
+    try { workerResults.push(await checkWorker({ name, account: accountId, token: cfToken, fetcher })); }
+    catch { workerResults.push({ name, settingsReadable: false, deploymentReadable: false, contentReadable: false,
+      maintenanceBinding: { enabled: false, activeVersionEnabled: false }, deploymentVersionVerified: false,
+      maintenanceGate: { implemented: false }, effectiveGateVerified: false, failedChecks: ["WORKER_CHECK_FAILED"] }); }
+  }
+  const checkedWorkers = workerResults.map(worker => ({ name: worker.name,
+    maintenanceMode: worker.maintenanceBinding.enabled && worker.maintenanceBinding.activeVersionEnabled,
+    activeVersionVerified: worker.deploymentVersionVerified,
+    gateInCodeVerified: worker.maintenanceGate.implemented,
+    effectiveGateVerified: worker.effectiveGateVerified,
+    failedChecks: worker.failedChecks?.length ? worker.failedChecks : worker.effectiveGateVerified ? [] : ["EFFECTIVE_GATE_NOT_VERIFIED"] }));
+  const failedWorkers = checkedWorkers.filter(worker => worker.failedChecks.length);
+  if (failedWorkers.length) {
+    const evidence = { freezeVerified: false, checkedAt: new Date(now()).toISOString(), githubFreeze: true,
+      runId, candidateSha, operationId, otherActiveRuns: activeRuns.activeCount,
+      activeWorkflowStatusesChecked: activeRuns.checkedStatuses,
+      writerWorkflowGates: { checked: workflowGates.checked, verified: workflowGates.verified },
+      workers: checkedWorkers };
+    const first = failedWorkers[0];
+    const error = new Error(`WRITER_FREEZE_WORKER_GATE_NOT_EFFECTIVE:${first.name}:${first.failedChecks.join("+")}`);
+    error.code = "WRITER_FREEZE_WORKER_GATE_NOT_EFFECTIVE";
+    error.evidence = evidence;
+    throw error;
+  }
   return { freezeVerified: true, checkedAt: new Date(now()).toISOString(), githubFreeze: true,
     runId, candidateSha, operationId, otherActiveRuns: activeRuns.activeCount,
     activeWorkflowStatusesChecked: activeRuns.checkedStatuses, branchProtection,
@@ -51,5 +67,10 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { process.stdout.write(`${JSON.stringify(await verifyD1WriterFreeze())}\n`); }
-  catch (error) { process.stderr.write(`${/^[A-Z0-9_:-]{1,120}$/.test(error?.message || "") ? error.message : "WRITER_FREEZE_CHECK_FAILED"}\n`); process.exitCode = 1; }
+  catch (error) {
+    const failure = /^[A-Za-z0-9_:+-]{1,240}$/.test(error?.message || "") ? error.message : "WRITER_FREEZE_CHECK_FAILED";
+    process.stdout.write(`${JSON.stringify(error?.evidence || { freezeVerified: false, failure })}\n`);
+    process.stderr.write(`${failure}\n`);
+    process.exitCode = 1;
+  }
 }

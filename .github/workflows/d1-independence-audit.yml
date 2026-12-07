@@ -1,16 +1,8 @@
 name: D1 independence regression audit
 on:
   pull_request:
-    paths:
-      - 'app/api/**'
-      - 'lib/**'
-      - 'db/**'
-      - 'workers/**'
-      - 'scripts/**'
-      - 'config/d1-independence-baseline.json'
-      - '.openai/hosting.json'
-      - 'wrangler.*'
-      - '.github/workflows/**'
+    branches:
+      - 'candidate/turso-stage7-consolidated-20261202'
   push:
     paths:
       - 'app/api/**'
@@ -45,3 +37,20 @@ jobs:
         run: node scripts/d1-independence-audit.mjs
       - name: Test dependency detection and no-binding behavior
         run: node --experimental-strip-types --test scripts/d1-independence.test.mjs
+      - name: Test freeze verifier and writer gates
+        run: >-
+          node --test scripts/diagnose-d1-turso-migration.test.mjs
+          scripts/verify-d1-operational-readiness.test.mjs
+          scripts/verify-d1-writer-freeze.test.mjs
+          scripts/turso-activation-gate.test.mjs
+          scripts/d1-independence-audit-workflow.test.mjs
+          scripts/production-launch.test.mjs
+          workers/juntas-production-maintenance.test.mjs
+          workers/news-only-gateway.test.mjs
+          workers/source-import-gateway.test.mjs
+          workers/public-source-receiver.test.mjs
+          workers/fdci-receiver.test.mjs
+      - name: Build production Worker bundle
+        run: pnpm build
+      - name: Smoke test independent Worker under Workerd without D1
+        run: pnpm test:d1-independent-workerd

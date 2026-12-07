@@ -6,21 +6,28 @@
   "keep_vars": true,
   "preview_urls": false,
   "vars": {
+    "DOCENTETUC_MAINTENANCE_MODE": "false",
     "LEGACY_SYNC_PAUSED": "true",
     "AI_WEB_SEARCH_ENABLED": "0",
     "PUSH_DISPATCH_MODE": "disabled",
-    "PUBLIC_SNAPSHOT_ENABLED": "true"
+    "AI_PROVIDER": "gemini",
+    "AI_MODEL": "gemini-3.5-flash-lite",
+    "BETTER_AUTH_URL": "https://docentetuc.com.ar",
+    "GOOGLE_CLIENT_ID": "925169162467-l01hsrjtrc58ik311r7hkih6jc791gkm.apps.googleusercontent.com"
   },
   "no_bundle": true,
   "rules": [{ "type": "ESModule", "globs": ["**/*.js", "**/*.mjs"] }],
   "assets": { "directory": "dist/client" },
-  "durable_objects": { "bindings": [{ "name": "PUBLIC_SNAPSHOT", "class_name": "PublicSnapshot" }] },
-  "migrations": [{ "tag": "public-snapshot-v1", "new_sqlite_classes": ["PublicSnapshot"] }],
-  "triggers": { "crons": ["*/5 * * * *", "1 * * * *"] },
+  "triggers": { "crons": ["*/5 * * * *"] },
   "d1_databases": [{
     "binding": "DB",
     "database_name": "docentetuc-db",
-    "database_id": "baaf5886-0123-4948-96da-aa7106424549",
-    "migrations_dir": "migrations"
-  }]
+    "database_id": "baaf5886-0123-4948-96da-aa7106424549"
+  }],
+  "secrets": {
+    "required": [
+      "BETTER_AUTH_SECRET",
+      "GOOGLE_CLIENT_SECRET"
+    ]
+  }
 }
