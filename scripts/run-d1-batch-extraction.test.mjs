@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { recordD1Receipt } from "./run-d1-batch-extraction.mjs";
+import { recordD1Receipt, verifyFreshD1BatchBudget } from "./run-d1-batch-extraction.mjs";
 
 test("unknown D1 outcomes preserve observed metrics and label the remaining allowance as estimated", async () => {
   const directory = await mkdtemp(join(tmpdir(), "docentetuc-d1-receipt-"));
@@ -31,6 +31,36 @@ test("receipt writer rejects invented estimates on a metered result", async () =
     await assert.rejects(recordD1Receipt(join(directory, "receipt.json"), { runId: "123", operationId: "synthetic-operation",
       rowsRead: 1, rowsWritten: 0, responseBytes: 10, requests: 1, status: "paused", meteringComplete: true,
       estimatedRowsRead: 1 }), /D1_BATCH_RECEIPT_INVALID/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("cada página de extracción exige una atestación Cloudflare vigente y ligada a la operación", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "docentetuc-d1-budget-"));
+  const path = join(directory, "attestation.json");
+  const checkedAt = Date.parse("2026-12-07T12:00:00.000Z");
+  const operationId = "migration-budget-test";
+  const candidateSha = "a".repeat(40);
+  try {
+    await writeFile(path, JSON.stringify({
+      provider: "cloudflare", decision: "allow", d1BudgetOk: true,
+      candidateSha, sourceSha: candidateSha, operationId, repository: "possee41/docentetuc",
+      ref: "refs/heads/candidate/turso-stage7-consolidated-20261202",
+      d1Day: "2026-12-07", runRowsRead: 100_000, d1PriorRowsRead: 0, d1PriorRowsWritten: 0,
+      observedAt: new Date(checkedAt).toISOString(),
+    }));
+    const firstPage = await verifyFreshD1BatchBudget({ path, operationId, candidateSha, runRowsRead: 100_000, now: checkedAt + 30_000 });
+    assert.equal(firstPage.decision, "allow");
+    await assert.rejects(verifyFreshD1BatchBudget({
+      path, operationId, candidateSha, runRowsRead: 100_000, now: checkedAt + 10 * 60_000 + 1,
+    }), /D1_BATCH_PROOF_STALE_OR_MISMATCHED/);
+    await assert.rejects(verifyFreshD1BatchBudget({
+      path, operationId: "another-operation", candidateSha, runRowsRead: 100_000, now: checkedAt + 30_000,
+    }), /D1_BATCH_PROOF_STALE_OR_MISMATCHED/);
+    await assert.rejects(verifyFreshD1BatchBudget({
+      path, operationId, candidateSha, runRowsRead: 100_001, now: checkedAt + 30_000,
+    }), /D1_BATCH_CLOUDFLARE_BUDGET_NOT_APPROVED/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
