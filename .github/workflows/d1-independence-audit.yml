@@ -45,3 +45,17 @@ jobs:
         run: node scripts/d1-independence-audit.mjs
       - name: Test dependency detection and no-binding behavior
         run: node --experimental-strip-types --test scripts/d1-independence.test.mjs
+      - name: Test freeze verifier and writer gates
+        run: >-
+          node --test scripts/diagnose-d1-turso-migration.test.mjs
+          scripts/verify-d1-writer-freeze.test.mjs
+          scripts/turso-activation-gate.test.mjs
+          workers/juntas-production-maintenance.test.mjs
+          workers/news-only-gateway.test.mjs
+          workers/source-import-gateway.test.mjs
+          workers/public-source-receiver.test.mjs
+          workers/fdci-receiver.test.mjs
+      - name: Build production Worker bundle
+        run: pnpm build
+      - name: Smoke test independent Worker under Workerd without D1
+        run: pnpm test:d1-independent-workerd

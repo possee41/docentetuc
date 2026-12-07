@@ -13,10 +13,11 @@ await require("esbuild").build({ entryPoints: ["lib/public-app.ts"],
 await require("esbuild").build({ entryPoints: ["lib/public-snapshot.ts"],
   outfile: "dist/server/public-snapshot.mjs", bundle: true, format: "esm", platform: "browser", target: "es2022", external: ['node:buffer'],
   define: { __PUBLIC_SNAPSHOT_BUILD__: JSON.stringify(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()) } });
+await require("esbuild").build({ entryPoints: ["scripts/turso-activation-gate.mjs"],
+  outfile: "dist/server/turso-activation-gate.mjs", bundle: true, format: "esm", platform: "browser", target: "es2022" });
 
 await prepareJuntasShell();
 
 copyFileSync(fileURLToPath(new URL("./worker-entry.mjs", import.meta.url)), fileURLToPath(new URL("../dist/server/worker-entry.mjs", import.meta.url)));
 copyFileSync(fileURLToPath(new URL("./scheduled-task.mjs", import.meta.url)), fileURLToPath(new URL("../dist/server/scheduled-task.mjs", import.meta.url)));
 copyFileSync(fileURLToPath(new URL("./juntas-document.mjs", import.meta.url)), fileURLToPath(new URL("../dist/server/juntas-document.mjs", import.meta.url)));
-copyFileSync(fileURLToPath(new URL("./turso-activation-gate.mjs", import.meta.url)), fileURLToPath(new URL("../dist/server/turso-activation-gate.mjs", import.meta.url)));
