@@ -21,7 +21,8 @@ function workflowSource(file) {
   return `jobs:\n${D1_WRITER_WORKFLOW_JOBS[file].map(job => `  ${job}:\n    if: github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE != 'true'\n    steps:\n      - run: echo test`).join("\n")}`;
 }
 
-function apiFetcher({ missingJuntasGate = true, fileSize = 54_000_000, runsCount = 0, busyStatus = null, malformedStatus = null } = {}) {
+function apiFetcher({ missingJuntasGate = true, fileSize = 54_000_000, runsCount = 0, busyStatus = null,
+  malformedStatus = null, moduleVersionMismatch = null } = {}) {
   return async (url, options = {}) => {
     assert.equal(options.method, "GET", "diagnose uses only GET for Cloudflare and GitHub APIs");
     if (url.endsWith("/user/tokens/verify")) return Response.json({ success: true, result: { status: "active" } });
@@ -39,7 +40,7 @@ function apiFetcher({ missingJuntasGate = true, fileSize = 54_000_000, runsCount
       return new Response(workflowSource(file), { status: 200 });
     }
     const worker = ["docentetuc", "docentetuc-import-1-2", "docentetuc-juntas-1-2", "docentetuc-news-production-1-2", "docentetuc-notices-1-2", "docentetuc-sources-1-2", "docentetuc-fdci-receiver-1-1"]
-      .find(name => url.includes(`/workers/scripts/${name}/`));
+      .find(name => url.includes(`/workers/scripts/${name}/`) || url.includes(`/workers/workers/${name}/`));
     if (!worker) throw Error(`unexpected GET ${url}`);
     if (url.endsWith("/settings")) return Response.json({ success: true, result: { bindings: [
       { name: "DOCENTETUC_MAINTENANCE_MODE", type: "plain_text", text: "true" },
@@ -48,13 +49,27 @@ function apiFetcher({ missingJuntasGate = true, fileSize = 54_000_000, runsCount
       { id: "deployment", created_on: "2026-12-05T00:00:00.000Z", versions: [{ version_id: `version-${worker}`, percentage: 100 }] },
     ] } });
     if (url.endsWith(`/versions/version-${worker}`)) return Response.json({ success: true,
-      result: { number: 7, resources: { script: { etag: `etag-${worker}` }, bindings: [
+      result: { id: `version-${worker}`, number: 7, resources: { script: { etag: `etag-${worker}` }, bindings: [
         { name: "DOCENTETUC_MAINTENANCE_MODE", type: "plain_text", text: "true" },
       ] } } });
+    if (url.includes(`/workers/workers/${worker}/versions/`)) {
+      assert.match(url, /\?include=modules$/);
+      const versionId = moduleVersionMismatch === worker ? "version-from-another-upload" : `version-${worker}`;
+      const moduleSource = worker === "docentetuc-juntas-1-2" && missingJuntasGate ? "export default { fetch() { return new Response('ok') } }"
+        : worker === "docentetuc"
+          ? 'if(env.DOCENTETUC_MAINTENANCE_MODE==="true"&&url.pathname.startsWith("/api/"))' + gate
+          : 'if(env.DOCENTETUC_MAINTENANCE_MODE==="true")' + gate;
+      return Response.json({ success: true, result: { id: versionId, number: 7, main_module: "index.js",
+        modules: [{ name: "index.js", content_type: "application/javascript+module",
+          content_base64: Buffer.from(moduleSource).toString("base64") }],
+        bindings: [{ name: "DOCENTETUC_MAINTENANCE_MODE", type: "plain_text", text: "true" }] } });
+    }
     if (url.endsWith("/content/v2")) {
       const body = worker === "docentetuc-juntas-1-2" && missingJuntasGate ? "export default { fetch() { return new Response('ok') } }"
         : `${worker === "docentetuc" ? `if(env.DOCENTETUC_MAINTENANCE_MODE===\"true\"&&url.pathname.startsWith(\"/api/\"))` : "if(env.DOCENTETUC_MAINTENANCE_MODE===\"true\")"}${gate}`;
-      return new Response(body, { headers: { etag: `"etag-${worker}"` } });
+      const boundary = `cf-${worker}-boundary`;
+      const multipart = `--${boundary}\r\nContent-Disposition: form-data; name="${worker}.js"; filename="${worker}.js"\r\nContent-Type: application/javascript+module\r\n\r\n${body}\r\n--${boundary}--\r\n`;
+      return new Response(multipart, { headers: { "content-type": `multipart/form-data; boundary=${boundary}`, etag: `"latest-content-${worker}"` } });
     }
     throw Error(`unexpected worker GET ${url}`);
   };
@@ -84,6 +99,38 @@ test("active-worker gate detection requires the maintenance flag, 503 response, 
   assert.equal(detectMaintenanceGate(`if(env.DOCENTETUC_MAINTENANCE_MODE==="true")return reply(503,"MAINTENANCE_MODE"); if(path.startsWith("/api/")) return reply(200);`, "docentetuc").implemented, false);
   assert.equal(detectMaintenanceGate(`if(path.startsWith("/api/"))return reply(503,"MAINTENANCE_MODE"); if(env.DOCENTETUC_MAINTENANCE_MODE==="true")return reply(200);`, "docentetuc").implemented, false);
   assert.equal(detectMaintenanceGate(`// if(env.DOCENTETUC_MAINTENANCE_MODE==="true")return reply(503,"MAINTENANCE_MODE");`, "docentetuc-import-1-2").implemented, false);
+});
+
+test("syntax diagnostics identify malformed deployed Worker code", () => {
+  const malformed = detectMaintenanceGate("if (env.DOCENTETUC_MAINTENANCE_MODE === 'true') { return ;", "docentetuc-import-1-2");
+  assert.equal(malformed.syntaxValid, false);
+  assert.ok(malformed.failedChecks.includes("SOURCE_SYNTAX_INVALID"));
+});
+
+test("Cloudflare version modules verify deployed code identity without content/v2 ETag", async () => {
+  const multipart = await apiFetcher({ missingJuntasGate: false })(
+    "https://api.cloudflare.com/client/v4/accounts/account/workers/scripts/docentetuc-import-1-2/content/v2", { method: "GET" });
+  assert.match(multipart.headers.get("content-type"), /^multipart\/form-data; boundary=/);
+  assert.match(await multipart.text(), /Content-Disposition: form-data; name="docentetuc-import-1-2\.js"/);
+  assert.equal(multipart.headers.get("etag"), '"latest-content-docentetuc-import-1-2"');
+
+  const calls = [];
+  const fetcher = async (url, options) => { calls.push(url); return apiFetcher({ missingJuntasGate: false })(url, options); };
+  const report = await diagnoseD1Turso({ env, fetcher,
+    clientFactory: () => ({ execute: async () => ({ rows: [{ probe: 1 }] }), close() {} }),
+    reportReader: async path => path.includes("cloudflare") ? budgetReports().cloudflare : budgetReports().turso });
+  assert.equal(report.workers.length, 7);
+  assert.equal(report.workers.every(worker => worker.effectiveGateVerified), true);
+  assert.ok(calls.some(url => url.includes("/workers/workers/docentetuc-import-1-2/versions/version-docentetuc-import-1-2?include=modules")));
+  assert.equal(calls.some(url => url.endsWith("/content/v2")), false);
+
+  const mismatch = await diagnoseD1Turso({ env, fetcher: apiFetcher({ missingJuntasGate: false,
+    moduleVersionMismatch: "docentetuc-import-1-2" }),
+    clientFactory: () => ({ execute: async () => ({ rows: [{ probe: 1 }] }), close() {} }),
+    reportReader: async path => path.includes("cloudflare") ? budgetReports().cloudflare : budgetReports().turso });
+  const importer = mismatch.workers.find(worker => worker.name === "docentetuc-import-1-2");
+  assert.equal(importer.deploymentVersionVerified, false);
+  assert.ok(importer.failedChecks.includes("ACTIVE_VERSION_ID_MISMATCH"));
 });
 
 test("diagnose returns partial budgets and identifies a configured-but-unimplemented Worker gate", async () => {
