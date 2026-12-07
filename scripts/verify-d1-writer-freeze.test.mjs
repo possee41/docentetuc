@@ -6,7 +6,7 @@ import { ACTIVE_RUN_STATUSES, D1_WRITER_WORKFLOW_JOBS } from "./d1-writer-workfl
 const env = { GITHUB_REPOSITORY: "possee41/docentetuc", GITHUB_REF: "refs/heads/candidate/turso-stage7-consolidated-20261202",
   GITHUB_RUN_ID: "9", GITHUB_SHA: "a".repeat(40), CANDIDATE_SHA: "a".repeat(40), OPERATION_ID: "freeze-test-1",
   GH_TOKEN: "gh-test", D1_ACCOUNT_ID: "account", CLOUDFLARE_API_TOKEN: "cf-test", D1_TURSO_MIGRATION_FREEZE: "true",
-  GITHUB_DEFAULT_BRANCH: "main" };
+  GITHUB_DEFAULT_BRANCH: "fix/navigation-community-1.1" };
 
 function workflowSource(file, omitGate = false) {
   const jobs = D1_WRITER_WORKFLOW_JOBS[file];
@@ -14,7 +14,8 @@ function workflowSource(file, omitGate = false) {
 }
 
 function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = null, denyCloudflare = false,
-  denyBranchProtection = false, missingGateWorker = null, missingWorkflowGate = false, mismatchVersionWorker = null } = {}) {
+  denyBranchProtection = false, missingGateWorker = null, missingWorkflowGate = false, mismatchVersionWorker = null,
+  maintenanceEnabled = true } = {}) {
   return async (url, options = {}) => {
     assert.equal(options.method, "GET");
     if (url.includes("api.github.com")) {
@@ -31,7 +32,7 @@ function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = n
       if (url.includes("/rules/branches/")) {
         if (denyBranchProtection) return Response.json({ message: "forbidden" }, { status: 403 });
         const branch = decodeURIComponent(url.split("/rules/branches/")[1]);
-        return Response.json(branch === "main" || branch === "candidate/turso-stage7-consolidated-20261202" ? [
+        return Response.json(branch === "fix/navigation-community-1.1" || branch === "candidate/turso-stage7-consolidated-20261202" ? [
           { type: "deletion" }, { type: "non_fast_forward" },
           { type: "pull_request", parameters: { required_approving_review_count: 1 } },
         ] : []);
@@ -42,7 +43,7 @@ function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = n
     const worker = ["docentetuc", "docentetuc-import-1-2", "docentetuc-juntas-1-2", "docentetuc-news-production-1-2", "docentetuc-notices-1-2", "docentetuc-sources-1-2", "docentetuc-fdci-receiver-1-1"]
       .find(name => url.includes(`/workers/scripts/${name}/`) || url.includes(`/workers/workers/${name}/`));
     assert.ok(worker, `unexpected GET ${url}`);
-    const bindings = [{ name: "DOCENTETUC_MAINTENANCE_MODE", type: "plain_text", text: "true" }];
+    const bindings = [{ name: "DOCENTETUC_MAINTENANCE_MODE", type: "plain_text", text: maintenanceEnabled ? "true" : "false" }];
     if (url.endsWith("/settings")) return Response.json({ success: true, result: { bindings } });
     if (url.endsWith("/deployments")) return Response.json({ success: true, result: { deployments: [
       { id: "deployment", created_on: "2026-12-05T00:00:00.000Z", versions: [{ version_id: `version-${worker}`, percentage: 100 }] },
@@ -82,7 +83,8 @@ test("el freeze requiere la variable directa, ausencia de otras ejecuciones y ga
   assert.ok(result.workers.every(worker => worker.effectiveGateVerified && worker.failedChecks.length === 0));
   assert.equal(calls.some(url => url.endsWith("/content/v2")), false);
   assert.equal(result.branchProtection.verified, true);
-  assert.deepEqual(result.branchProtection.branches.map(branch => branch.branch), ["main", "candidate/turso-stage7-consolidated-20261202"]);
+  assert.deepEqual(result.branchProtection.branches.map(branch => branch.branch),
+    ["fix/navigation-community-1.1", "candidate/turso-stage7-consolidated-20261202"]);
   assert.deepEqual(result.activeWorkflowStatusesChecked, ACTIVE_RUN_STATUSES);
   await assert.rejects(verifyD1WriterFreeze({ env: { ...env, D1_TURSO_MIGRATION_FREEZE: "false" }, fetcher: fetcher() }), /GITHUB_FLAG_NOT_SET/);
   await assert.rejects(verifyD1WriterFreeze({ env: { ...env, D1_TURSO_MIGRATION_FREEZE: undefined }, fetcher: fetcher() }), /GITHUB_FLAG_NOT_SET/);
@@ -96,9 +98,11 @@ test("el freeze requiere la variable directa, ausencia de otras ejecuciones y ga
   await assert.rejects(verifyD1WriterFreeze({ env, fetcher: fetcher({ mismatchVersionWorker: "docentetuc-import-1-2" }) }),
     error => error.message.includes("docentetuc-import-1-2") && error.message.includes("ACTIVE_VERSION_ID_MISMATCH") &&
       error.evidence.workers.length === 7);
+  await assert.rejects(verifyD1WriterFreeze({ env, fetcher: fetcher({ maintenanceEnabled: false }) }),
+    /WORKER_GATE_NOT_EFFECTIVE/);
   await assert.rejects(verifyD1WriterFreeze({ env, fetcher: fetcher({ missingWorkflowGate: true }) }), /WORKFLOW_GATE_MISSING/);
   const unprotectedDefault = async (url, options) => {
-    if (url.includes("/rules/branches/main")) return Response.json([]);
+    if (url.includes("/rules/branches/fix%2Fnavigation-community-1.1")) return Response.json([]);
     return fetcher()(url, options);
   };
   await assert.rejects(verifyD1WriterFreeze({ env, fetcher: unprotectedDefault }), /BRANCH_PROTECTION_MISSING/);

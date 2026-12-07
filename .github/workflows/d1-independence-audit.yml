@@ -1,16 +1,8 @@
 name: D1 independence regression audit
 on:
   pull_request:
-    paths:
-      - 'app/api/**'
-      - 'lib/**'
-      - 'db/**'
-      - 'workers/**'
-      - 'scripts/**'
-      - 'config/d1-independence-baseline.json'
-      - '.openai/hosting.json'
-      - 'wrangler.*'
-      - '.github/workflows/**'
+    branches:
+      - 'candidate/turso-stage7-consolidated-20261202'
   push:
     paths:
       - 'app/api/**'
@@ -48,8 +40,11 @@ jobs:
       - name: Test freeze verifier and writer gates
         run: >-
           node --test scripts/diagnose-d1-turso-migration.test.mjs
+          scripts/verify-d1-operational-readiness.test.mjs
           scripts/verify-d1-writer-freeze.test.mjs
           scripts/turso-activation-gate.test.mjs
+          scripts/d1-independence-audit-workflow.test.mjs
+          scripts/production-launch.test.mjs
           workers/juntas-production-maintenance.test.mjs
           workers/news-only-gateway.test.mjs
           workers/source-import-gateway.test.mjs

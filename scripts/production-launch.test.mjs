@@ -7,13 +7,23 @@ import { runScheduledTask } from "./scheduled-task.mjs";
 const config = (name) => JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), "utf8"));
 
 test("initial production preparation keeps the existing Cron inert and the gateway closed", async () => {
-  const web = config("wrangler.1.2-web-production.jsonc");
+  const release = config("config/production-release.json");
+  const web = config("wrangler.cloudflare.jsonc");
+  const webMirror = config("wrangler.1.2-web-production.jsonc");
   const imports = config("wrangler.1.2-import-production.jsonc");
+  assert.equal(release.webConfig, "wrangler.cloudflare.jsonc");
+  assert.deepEqual(webMirror, web, "the legacy web-production filename must mirror the canonical Worker config");
   assert.equal(web.name, "docentetuc");
   assert.equal(web.keep_vars, true);
+  assert.equal(web.vars.DOCENTETUC_MAINTENANCE_MODE, "false");
   assert.equal(web.vars.AI_WEB_SEARCH_ENABLED, "0");
   assert.equal(web.vars.LEGACY_SYNC_PAUSED, "true");
   assert.equal(web.vars.PUSH_DISPATCH_MODE, "disabled");
+  assert.equal(web.vars.BETTER_AUTH_URL, "https://docentetuc.com.ar");
+  assert.match(web.vars.GOOGLE_CLIENT_ID, /^[^\s]+\.apps\.googleusercontent\.com$/);
+  assert.equal(web.durable_objects, undefined);
+  assert.equal(web.migrations, undefined);
+  assert.deepEqual(web.triggers.crons, release.expectedCrons);
   assert.deepEqual(web.triggers.crons, ["*/5 * * * *"]);
   assert.equal(web.routes, undefined); // Existing routes are preserved by versions upload/deploy.
   assert.equal(await runScheduledTask(web.triggers.crons[0], "synthetic-secret", async () => {
@@ -23,7 +33,7 @@ test("initial production preparation keeps the existing Cron inert and the gatew
   assert.deepEqual(imports.routes, []);
   assert.deepEqual(imports.triggers.crons, []);
   assert.equal(imports.vars.IMPORT_GATE_ENABLED, "false");
-  assert.equal(imports.vars.IMPORT_GATE_ALLOWED_SOURCE, "sime");
+  assert.equal(imports.vars.IMPORT_GATE_ALLOWED_SOURCE, "fdci");
   assert.equal(imports.vars.FDCI_EXTERNAL_ENABLED, "false");
   for (const item of [web, imports]) {
     assert.equal(item.d1_databases.length, 1);

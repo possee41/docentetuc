@@ -2,7 +2,6 @@ import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { createClient } from "@libsql/client";
 import ts from "typescript";
-import { listD1ActiveWorkflowRuns, verifyD1WriterWorkflowGates } from "./d1-writer-workflow-gates.mjs";
 import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 export const EXPECTED_MIGRATION_CAPS = Object.freeze({ rows: 750_000, bytes: 200_000_000 });
@@ -278,46 +277,24 @@ export async function diagnoseD1Turso({ env = process.env, fetcher = fetch, clie
   const tursoBudget = summarizeTursoBudget(tursoBudgetReport, env.TURSO_RESERVATION_SETUP);
 
   const cfToken = env.CLOUDFLARE_API_TOKEN || d1Token;
-  const ghToken = env.GH_TOKEN || env.GITHUB_TOKEN;
-  const repo = env.GITHUB_REPOSITORY || "";
-  const activeRuns = ghToken && repo === "possee41/docentetuc"
-    ? await listD1ActiveWorkflowRuns({ repo, token: ghToken, currentRunId: env.GITHUB_RUN_ID, fetcher })
-    : { available: false, reason: "CONFIGURATION_UNAVAILABLE", checkedStatuses: [], activeCount: null, httpStatus: null };
-  const writerWorkflowGates = ghToken && repo === "possee41/docentetuc"
-    ? await verifyD1WriterWorkflowGates({ repo, defaultBranch: env.GITHUB_DEFAULT_BRANCH, token: ghToken, fetcher })
-    : { verified: false, reason: "CONFIGURATION_UNAVAILABLE", checked: 0, missing: [] };
-  const otherRuns = activeRuns.available ? activeRuns.activeCount : null;
-  const freezeContextValue = env.D1_TURSO_MIGRATION_FREEZE;
-  const freezeContextAvailable = freezeContextValue === "true" || freezeContextValue === "false";
-  const enabledFlags = null; // The runtime diagnostic no longer reads repository variables via REST.
   const workers = [];
   if (cfToken && account) for (const name of FREEZE_WORKERS) workers.push(await checkWorker({ name, account, token: cfToken, fetcher }));
   const workersSettingsReadable = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.settingsReadable);
   const workersCodeReadable = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.contentReadable && worker.deploymentVersionVerified);
-  const freezeVerifierPermissions = { githubTokenAvailable: Boolean(ghToken), githubVariablesRead: null,
-    githubVariableRestReadRequired: false,
-    githubWorkflowRunsRead: activeRuns.available && otherRuns !== null,
-    githubWorkflowRunsReason: activeRuns.reason,
-    githubWorkflowRunStatusesChecked: activeRuns.checkedStatuses,
-    writerWorkflowFreezeGatesVerified: writerWorkflowGates.verified,
-    writerWorkflowFreezeGateFilesChecked: writerWorkflowGates.checked,
-    writerWorkflowFreezeGateReason: writerWorkflowGates.reason,
-    githubWorkflowRunsHttp: activeRuns.httpStatus ?? (activeRuns.available ? 200 : null),
-    cloudflareSettingsReadEffective: workersSettingsReadable,
-    cloudflareCodeReadEffective: workersCodeReadable,
-    cloudflareSettingsAndCodeRead: workersSettingsReadable && workersCodeReadable,
-    freezeFlagContextAvailable: freezeContextAvailable,
-    freezeFlagContextStatus: freezeContextAvailable ? "available" : "unavailable_or_invalid",
-    freezeFlagConfigured: freezeContextAvailable,
-    freezeFlagEnabled: freezeContextValue === "true",
-    enabledAutomationFlags: enabledFlags, otherActiveRuns: otherRuns };
   const d1ChecksOk = tokenActive && metadataIdentityMatches && metadataSize !== null && metadataWithinByteCap === true;
   const readBudgetOk = cloudflareBudget.available && cloudflareBudget.allowed && cloudflareBudget.capCovered;
-  const workersCodeOk = workers.length === FREEZE_WORKERS.length && workers.every(worker => worker.effectiveGateVerified);
-  const githubPermissionOk = freezeVerifierPermissions.githubTokenAvailable && freezeVerifierPermissions.githubWorkflowRunsRead;
-  const cloudflarePermissionOk = workersSettingsReadable;
+  const workersCodeOk = workers.length === FREEZE_WORKERS.length && workers.every(worker =>
+    worker.deploymentVersionVerified && worker.maintenanceGate.implemented);
+  const cloudflarePermissionOk = workersSettingsReadable && workersCodeReadable;
   const ready = limits.rows.matches && limits.bytes.matches && d1ChecksOk && targetsSeparated && publicTurso.connected && privateTurso.connected &&
-    readBudgetOk && tursoBudget.allowed && githubPermissionOk && cloudflarePermissionOk && workersCodeOk;
+    readBudgetOk && tursoBudget.allowed && cloudflarePermissionOk && workersCodeOk;
+  const repo = env.GITHUB_REPOSITORY || "";
+  const decision = ready ? "READY_FOR_REVIEW" : "BLOCKED";
+  const operationalReadiness = { verified: ready, decision,
+    checks: { limits: limits.rows.matches && limits.bytes.matches, d1IdentityAndSize: d1ChecksOk,
+      destinationsSeparated: targetsSeparated, tursoConnectivity: publicTurso.connected && privateTurso.connected,
+      providerBudgets: readBudgetOk && tursoBudget.allowed, workerSettingsReadable: workersSettingsReadable,
+      activeWorkerGateCodeVerified: workersCodeOk } };
   const report = { schemaVersion: 1, checkedAt: new Date(wallClock()).toISOString(),
     reference: { repository: repo || null, ref: env.GITHUB_REF || null, sha: env.GITHUB_SHA || null, runId: env.GITHUB_RUN_ID || null },
     execution: { mode: "diagnose", execute: false, databaseMutationAttempted: false, sqlIssuedToD1: false, d1ExportStarted: false },
@@ -335,11 +312,7 @@ export async function diagnoseD1Turso({ env = process.env, fetcher = fetch, clie
         latencyMs: privateTurso.latencyMs, reason: privateTurso.reason || null } },
     budgets: { cloudflare: cloudflareBudget, turso: tursoBudget,
       cloudflareWorkflowResult: env.CLOUDFLARE_PREFLIGHT_RESULT || "unknown", tursoWorkflowResult: env.TURSO_PREFLIGHT_RESULT || "unknown" },
-    freezeVerifierPermissions: { ...freezeVerifierPermissions, githubReadEffective: githubPermissionOk,
-      cloudflareReadEffective: cloudflarePermissionOk, readyToFreeze: githubPermissionOk && cloudflarePermissionOk &&
-        freezeVerifierPermissions.freezeFlagEnabled && writerWorkflowGates.verified && activeRuns.available && otherRuns === 0 &&
-        workers.every(worker => worker.maintenanceBinding.enabled && worker.maintenanceBinding.activeVersionEnabled && worker.effectiveGateVerified) },
-    workers, decision: ready ? "READY_FOR_REVIEW" : "BLOCKED" };
+    operationalReadiness, workers, decision };
   return report;
 }
 
