@@ -73,3 +73,54 @@ test("incluye recibos físicos de extracción reanudable de la migración comple
   assert.deepEqual(priorD1Usage({runId:"100",day,workflows,gh}),
     {rowsRead:98_765,rowsWritten:0,tursoRowsReserved:0,tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
 });
+
+test("conserva una lectura mínima del probe D1 aunque la métrica del proveedor informe cero",()=>{
+  const workflows=[{file:"turso-public-catalog-migrate.yml",jobs:[{
+    jobName:"d1-analytics-probe",stepName:"Issue exactly one fixed read-only D1 query",receiptKind:"probe",
+  }]}];
+  const gh=args=>{
+    if(args[0]==="api"&&args[1].includes("actions/workflows"))return JSON.stringify({total_count:2,workflow_runs:[nowRun,
+      {id:99,created_at:`${day}T10:00:00Z`,updated_at:`${day}T10:03:00Z`,run_attempt:1,status:"completed"}]});
+    if(args[0]==="api"&&args[1].includes("/jobs?"))return JSON.stringify({total_count:1,jobs:[{name:"d1-analytics-probe",
+      conclusion:"success",steps:[{name:"Issue exactly one fixed read-only D1 query",conclusion:"success"}]}]});
+    if(args[0]==="run"&&args[1]==="download"){
+      assert.equal(args[args.indexOf("--name")+1],"d1-analytics-probe-99");
+      const dir=args[args.indexOf("--dir")+1];
+      writeFileSync(join(dir,"d1-analytics-probe.json"),JSON.stringify({
+        schemaVersion:1,status:"ok",checkedAt:`${day}T10:01:00Z`,targetDatabaseId:"baaf5886-0123-4948-96da-aa7106424549",
+        query:{sql:"SELECT 1 AS analytics_probe",rowsReturned:1,value:1},
+        metering:{requests:1,rowsRead:0,rowsWritten:0,rowsReadReserved:1},
+        execution:{mode:"d1-analytics-probe",readOnly:true,d1Queries:1,tursoQueries:0,sqlStatements:1,mutationAttempted:false},
+      }));
+      return "";
+    }
+    throw Error("unexpected gh call");
+  };
+  assert.deepEqual(priorD1Usage({runId:"100",day,workflows,gh}),
+    {rowsRead:1,rowsWritten:0,tursoRowsReserved:0,tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
+});
+
+test("suma la medición real del probe si supera la reserva mínima",()=>{
+  const workflows=[{file:"turso-public-catalog-migrate.yml",jobs:[{
+    jobName:"d1-analytics-probe",stepName:"Issue exactly one fixed read-only D1 query",receiptKind:"probe",
+  }]}];
+  const gh=args=>{
+    if(args[0]==="api"&&args[1].includes("actions/workflows"))return JSON.stringify({total_count:2,workflow_runs:[nowRun,
+      {id:99,created_at:`${day}T10:00:00Z`,updated_at:`${day}T10:03:00Z`,run_attempt:1,status:"completed"}]});
+    if(args[0]==="api"&&args[1].includes("/jobs?"))return JSON.stringify({total_count:1,jobs:[{name:"d1-analytics-probe",
+      conclusion:"failure",steps:[{name:"Issue exactly one fixed read-only D1 query",conclusion:"failure"}]}]});
+    if(args[0]==="run"&&args[1]==="download"){
+      const dir=args[args.indexOf("--dir")+1];
+      writeFileSync(join(dir,"d1-analytics-probe.json"),JSON.stringify({
+        schemaVersion:1,status:"read-reservation-exceeded",checkedAt:`${day}T10:01:00Z`,
+        targetDatabaseId:"baaf5886-0123-4948-96da-aa7106424549",
+        query:{sql:"SELECT 1 AS analytics_probe",rowsReturned:1,value:1},
+        metering:{requests:1,rowsRead:2,rowsWritten:0,rowsReadReserved:1},
+        execution:{mode:"d1-analytics-probe",readOnly:true,d1Queries:1,tursoQueries:0,sqlStatements:1,mutationAttempted:false},
+      }));
+      return "";
+    }
+    throw Error("unexpected gh call");
+  };
+  assert.equal(priorD1Usage({runId:"100",day,workflows,gh}).rowsRead,2);
+});

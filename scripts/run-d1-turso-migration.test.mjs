@@ -46,10 +46,12 @@ test("D1 run allowance is counted once because preflight headroom already includ
     { maxRows: 750_000, maxBytes: 200_000_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
 });
 
-test("batch-spool mode skips only additional D1 reservation and still requires measured counters", () => {
-  assert.doesNotThrow(() => assertPairedBudget(cloudflare, turso, { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 0 }));
+test("batch-spool mode reserves one bounded D1 run while retaining full-operation Turso reservation", () => {
+  assert.doesNotThrow(() => assertPairedBudget(cloudflare, turso, { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 100_000 }));
+  assert.throws(() => assertPairedBudget({ ...cloudflare, runRowsRead: 99_999 }, turso,
+    { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 100_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
   assert.throws(() => assertPairedBudget({ ...cloudflare, readHeadroom: null }, turso,
-    { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 0 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
+    { maxRows: 1000, maxBytes: 10_000, d1RowsReserved: 100_000 }), /MIGRATION_CLOUDFLARE_RESERVATION_DENIED/);
 });
 
 test("full migration reservation adds to prior receipts while usage ingestion is delayed", () => {

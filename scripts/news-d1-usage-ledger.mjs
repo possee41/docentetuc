@@ -8,8 +8,9 @@ import { join } from "node:path";
 export function priorD1Usage({ runId, day, workflows = [
   { file: "turso-news-canary.yml", jobName: "transfer-page", stepName: "Copy one resumable public News page" },
   { file: "turso-public-catalog-migrate.yml", jobs: [
-    { jobName: "catalog-transfer", stepName: "Transfer bounded catalog batch" },
-    { jobName: "full-d1-migration", stepName: "Extract or resume bounded D1 pages" },
+    { jobName: "catalog-transfer", stepName: "Transfer bounded catalog batch", receiptKind: "resource" },
+    { jobName: "full-d1-migration", stepName: "Extract or resume bounded D1 pages", receiptKind: "resource" },
+    { jobName: "d1-analytics-probe", stepName: "Issue exactly one fixed read-only D1 query", receiptKind: "probe" },
   ] },
 ], gh = args => execFileSync("gh", args, {encoding:"utf8"}) }) {
   const repo = "possee41/docentetuc";
@@ -20,7 +21,8 @@ export function priorD1Usage({ runId, day, workflows = [
   for (const item of workflows) {
     const configs = item.jobs || [{ jobName: item.jobName, stepName: item.stepName }];
     if (!/^[a-z0-9-]+\.yml$/.test(item.file) || !Array.isArray(configs) || !configs.length || configs.some(config =>
-      !/^[a-z0-9-]+$/.test(config.jobName || "") || typeof config.stepName !== "string")) throw Error("D1_OPERATION_HISTORY_INVALID");
+      !/^[a-z0-9-]+$/.test(config.jobName || "") || typeof config.stepName !== "string" ||
+      config.receiptKind !== undefined && !["resource", "probe"].includes(config.receiptKind))) throw Error("D1_OPERATION_HISTORY_INVALID");
     configsByFile.set(item.file, [...(configsByFile.get(item.file) || []), ...configs]);
   }
   const runGroups = [...configsByFile.entries()].map(([file, configs]) => {
@@ -54,18 +56,40 @@ export function priorD1Usage({ runId, day, workflows = [
       if (apply.conclusion === "skipped") continue;
       const step = apply.steps?.find(s => s.name === config.stepName);
       if (!step || step.conclusion === "skipped") continue;
-      querySteps.push(step);
+      querySteps.push({ config, step });
     }
     if (!querySteps.length) continue;
     if (querySteps.length > 1) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
     const dir = mkdtempSync(join(tmpdir(),"news-d1-"));
     try {
       let receipt;
+      const { config } = querySteps[0];
+      const receiptKind = config.receiptKind || "resource";
+      const artifactName = receiptKind === "probe" ? `d1-analytics-probe-${r.id}` : "d1-resource-receipt";
+      const receiptFile = receiptKind === "probe" ? "d1-analytics-probe.json" : "d1-receipt.json";
       try {
-        gh(["run","download",String(r.id),"--repo",repo,"--name","d1-resource-receipt","--dir",dir]);
-        receipt = JSON.parse(readFileSync(join(dir,"d1-receipt.json"),"utf8"));
+        gh(["run","download",String(r.id),"--repo",repo,"--name",artifactName,"--dir",dir]);
+        receipt = JSON.parse(readFileSync(join(dir,receiptFile),"utf8"));
       } catch {
         throw Error("D1_OPERATION_COST_UNKNOWN");
+      }
+      if (receiptKind === "probe") {
+        const metering = receipt?.metering, execution = receipt?.execution;
+        if (receipt.schemaVersion !== 1 || !["ok", "read-reservation-exceeded"].includes(receipt.status) ||
+            !Number.isFinite(Date.parse(receipt.checkedAt || "")) || receipt.checkedAt.slice(0,10) !== day ||
+            receipt.targetDatabaseId !== "baaf5886-0123-4948-96da-aa7106424549" ||
+            receipt.query?.sql !== "SELECT 1 AS analytics_probe" || receipt.query?.rowsReturned !== 1 ||
+            receipt.query?.value !== 1 || metering?.requests !== 1 ||
+            !Number.isSafeInteger(metering.rowsRead) || metering.rowsRead < 0 ||
+            !Number.isSafeInteger(metering.rowsWritten) || metering.rowsWritten !== 0 ||
+            metering.rowsReadReserved !== 1 || execution?.mode !== "d1-analytics-probe" ||
+            execution.readOnly !== true || execution.d1Queries !== 1 || execution.tursoQueries !== 0 ||
+            execution.sqlStatements !== 1 || execution.mutationAttempted !== false) {
+          throw Error("D1_OPERATION_RECEIPT_INVALID");
+        }
+        total.rowsRead += Math.max(metering.rowsRead, metering.rowsReadReserved);
+        if (!Number.isSafeInteger(total.rowsRead)) throw Error("D1_OPERATION_RECEIPT_INVALID");
+        continue;
       }
       const meteringComplete = receipt.meteringComplete === true || receipt.meteringComplete === undefined && receipt.complete === true;
       const meteringUnknown = receipt.meteringComplete === false && receipt.unknownOutcome === true &&

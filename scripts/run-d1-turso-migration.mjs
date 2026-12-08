@@ -98,7 +98,7 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
   if (!pair.ok) fail("MIGRATION_PAIRED_PREFLIGHT_DENIED");
   const maxRows = Number(required("D1_TURSO_MAX_ROWS", env));
   const maxBytes = Number(required("D1_TURSO_MAX_BYTES", env));
-  const d1RowsReserved = sourceMode === "batch-spool" ? 0 : maxRows;
+  const d1RowsReserved = sourceMode === "batch-spool" ? 100_000 : maxRows;
   const reserved = assertPairedBudget(cloudflare, turso, { maxRows, maxBytes, d1RowsReserved });
 
   const exportToken = env.D1_EXPORT_TOKEN || null;
