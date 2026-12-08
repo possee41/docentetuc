@@ -137,7 +137,7 @@ export async function inventoryCloudflareWorkerDomains({ account, token, fetcher
     const domains = [];
     let totalPages = null;
     for (let page = 1; page <= maxDomainPages; page++) {
-      const url = new URL(`/accounts/${encodeURIComponent(account)}/workers/domains`, API);
+      const url = new URL(`accounts/${encodeURIComponent(account)}/workers/domains`, `${API}/`);
       url.searchParams.set("service", name);
       url.searchParams.set("per_page", String(domainPageSize));
       url.searchParams.set("page", String(page));
