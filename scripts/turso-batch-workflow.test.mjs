@@ -5,6 +5,7 @@ import { inventoryCloudflareWorkers } from "./inventory-cloudflare-workers.mjs";
 import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 const workflow=readFileSync(new URL("../.github/workflows/turso-public-catalog-migrate.yml",import.meta.url),"utf8");
+const diagnosticSummary=readFileSync(new URL("./summarize-d1-turso-diagnostic.mjs",import.meta.url),"utf8");
 const jobNames=[...workflow.matchAll(/^  ([a-z0-9-]+):\r?$/gm)].map(match=>({name:match[1],index:match.index}));
 const block=name=>{
   const current=jobNames.find(job=>job.name===name);
@@ -17,6 +18,8 @@ const cloudflare=block("cloudflare-preflight");
 const turso=block("turso-preflight");
 const paired=block("paired-preflight");
 const diagnose=block("diagnose");
+const cloudflareDiagnose=block("diagnose-cloudflare-readonly");
+const tursoDiagnose=block("diagnose-turso-readonly");
 const workerInventory=block("worker-inventory");
 const transfer=block("catalog-transfer");
 const migration=block("full-d1-migration");
@@ -71,49 +74,64 @@ test("full migration uses resumable, metered batch extraction as the default sou
   assert.match(migration,/name: d1-resource-receipt, path: d1-receipt\.json/);
 });
 
-test("diagnose is Apply-protected and cannot enter a write job",()=>{
+test("diagnose separates provider credentials and combines only sanitized reports outside protected environments",()=>{
   assert.match(workflow,/options: \[diagnose, worker-inventory, worker-domains, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
   assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
-  assert.match(diagnose,/if: \$\{\{ !cancelled\(\) && needs\.identity\.result == 'success'/);
-  assert.equal((diagnose.match(/if: \$\{\{ !cancelled\(\)/g) || []).length,3);
-  assert.doesNotMatch(diagnose,/if: !cancelled\(\)/);
-  assert.doesNotMatch(diagnose,/if: always\(\)/);
+  assert.match(diagnose,/if: \$\{\{ always\(\) && needs\.identity\.result == 'success'/);
+  assert.match(cloudflareDiagnose,/environment: turso-news-canary-cloudflare-read/);
+  assert.match(cloudflareDiagnose,/secrets\.CLOUDFLARE_API_TOKEN/);
+  assert.doesNotMatch(cloudflareDiagnose,/secrets\.(?:D1_EXPORT_TOKEN|D1_READ_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN)/);
+  assert.match(cloudflareDiagnose,/create-provider-preflight-attestation\.mjs/);
+  assert.match(cloudflareDiagnose,/create-provider-preflight-unavailable-attestation\.mjs/);
+  assert.match(cloudflareDiagnose,/diagnose-cloudflare-readonly\.mjs/);
+  assert.match(cloudflareDiagnose,/cloudflare-resource-analytics-report\.mjs --diagnose/);
+  assert.match(cloudflareDiagnose,/D1_ACCOUNT_ID: \$\{\{ vars\.D1_READ_ACCOUNT_ID \}\}/);
+  assert.match(cloudflareDiagnose,/D1_DATABASE_ID: \$\{\{ vars\.D1_READ_DATABASE_ID \}\}/);
+  assert.match(tursoDiagnose,/environment: turso-news-canary-turso-read/);
+  assert.match(tursoDiagnose,/secrets\.TURSO_PLATFORM_READ_TOKEN/);
+  assert.match(tursoDiagnose,/secrets\.TURSO_PUBLIC_READ_AUTH_TOKEN/);
+  assert.match(tursoDiagnose,/secrets\.TURSO_PRIVATE_READ_AUTH_TOKEN/);
+  assert.match(tursoDiagnose,/vars\.TURSO_PUBLIC_READ_DATABASE_URL/);
+  assert.match(tursoDiagnose,/vars\.TURSO_PRIVATE_READ_DATABASE_URL/);
+  assert.doesNotMatch(tursoDiagnose,/secrets\.(?:TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN|D1_EXPORT_TOKEN|D1_READ_TOKEN)/);
+  assert.match(tursoDiagnose,/probe-turso-readonly-destinations\.mjs/);
+  assert.match(tursoDiagnose,/REQUIRE_TURSO_MIGRATION_RESERVATION: 'true'/);
+  assert.match(diagnose,/summarize-d1-turso-diagnostic\.mjs/);
+  assert.match(diagnosticSummary,/verifyProviderPreflightPair/);
+  assert.doesNotMatch(diagnose,/environment:|secrets\./);
+  assert.match(diagnose,/always\(\)/);
   assert.match(diagnose,/inputs\.execute == false/);
-  assert.match(diagnose,/environment: turso-news-canary-apply/);
-  assert.match(diagnose,/D1_TURSO_EXECUTE: 'false'/);
-  assert.match(diagnose,/D1_EXPORT_TOKEN: \$\{\{ secrets\.D1_EXPORT_TOKEN \}\}/);
-  assert.match(diagnose,/TURSO_PRIVATE_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PRIVATE_AUTH_TOKEN \}\}/);
-  assert.match(diagnose,/TURSO_PUBLIC_AUTH_TOKEN: \$\{\{ secrets\.TURSO_SYNC_AUTH_TOKEN \}\}/);
-  assert.match(diagnose,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.D1_EXPORT_TOKEN \}\}/);
-  assert.match(diagnose,/diagnose-d1-turso-migration\.mjs/);
-  assert.doesNotMatch(diagnose,/wrangler d1 export|d1:migrate-to-turso|run-public-catalog-turso-transfer|executeMultiple|\.batch\(/);
+  assert.match(diagnose,/needs: \[identity, diagnose-cloudflare-readonly, diagnose-turso-readonly\]/);
+  assert.doesNotMatch(`${cloudflareDiagnose}\n${tursoDiagnose}\n${diagnose}`,/wrangler d1 export|d1:migrate-to-turso|run-public-catalog-turso-transfer|executeMultiple|\.batch\(/);
   assert.doesNotMatch(diagnose,/needs:.*paired-preflight/);
   assert.match(workflow,/inputs\.mode == 'migrate' \|\| inputs\.mode == 'rollback-before-cutover' \|\| inputs\.mode == 'rollback-after-cutover'/);
 });
 
-test("worker inventory is a separately bounded, Apply-protected read-only workflow job",()=>{
+test("worker inventory is a separately bounded Cloudflare-read-only workflow job",()=>{
   assert.match(workerInventory,/inputs\.mode == 'worker-inventory'/);
   assert.match(workerInventory,/inputs\.execute == false/);
-  assert.match(workerInventory,/environment: turso-news-canary-apply/);
-  assert.match(workerInventory,/secrets\.D1_EXPORT_TOKEN/);
+  assert.match(workerInventory,/environment: turso-news-canary-cloudflare-read/);
+  assert.match(workerInventory,/secrets\.CLOUDFLARE_API_TOKEN/);
+  assert.doesNotMatch(workerInventory,/secrets\.D1_EXPORT_TOKEN/);
   assert.match(workerInventory,/D1_TURSO_EXECUTE: 'false'/);
   assert.match(workerInventory,/node scripts\/inventory-cloudflare-workers\.mjs/);
   assert.doesNotMatch(workerInventory,/wrangler d1 export|\/d1\/database\/[^\s]+\/query|TURSO_SYNC_AUTH_TOKEN|\.batch\(/);
-  assert.match(cloudflare,/if: inputs\.mode != 'worker-inventory'/);
-  assert.match(turso,/if: \$\{\{[^\n]*inputs\.mode != 'worker-inventory'/);
+  assert.match(cloudflare,/inputs\.mode != 'diagnose' && inputs\.mode != 'worker-inventory'/);
+  assert.match(turso,/inputs\.mode != 'diagnose' && inputs\.mode != 'worker-inventory'/);
   assert.match(paired,/inputs\.mode != 'worker-inventory'/);
   assert.match(cloudflare,/inputs\.mode != 'worker-domains'/);
   assert.match(turso,/inputs\.mode != 'worker-domains'/);
   assert.match(paired,/inputs\.mode != 'worker-domains'/);
 });
 
-test("custom-domain workflow reads only the dedicated domains endpoint under Apply",()=>{
+test("custom-domain workflow reads only the dedicated domains endpoint under Cloudflare read access",()=>{
   const job=block("worker-domains");
   assert.match(job,/inputs\.mode == 'worker-domains'/);
   assert.match(job,/inputs\.execute == false/);
-  assert.match(job,/environment: turso-news-canary-apply/);
-  assert.match(job,/secrets\.D1_EXPORT_TOKEN/);
+  assert.match(job,/environment: turso-news-canary-cloudflare-read/);
+  assert.match(job,/secrets\.CLOUDFLARE_API_TOKEN/);
+  assert.doesNotMatch(job,/secrets\.D1_EXPORT_TOKEN/);
   assert.match(job,/D1_TURSO_EXECUTE: 'false'/);
   assert.match(job,/D1_TURSO_WORKER_DOMAINS_ONLY: 'true'/);
   assert.match(job,/WORKER_DOMAINS_REPORT_FILE: worker-domains\.json/);

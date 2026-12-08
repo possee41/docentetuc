@@ -75,7 +75,7 @@ jobs:
           fi
 
   cloudflare-preflight:
-    if: inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
+    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
     needs: identity
     outputs:
       d1_prior_rows_read: ${{ steps.prior-usage.outputs.d1_prior_rows_read }}
@@ -117,7 +117,7 @@ jobs:
           retention-days: 1
 
   turso-preflight:
-    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' }}
+    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' }}
     needs: [identity, cloudflare-preflight]
     outputs:
       migration_reservation_setup: ${{ steps.migration-reservation.outcome }}
@@ -192,12 +192,14 @@ jobs:
           path: provider-reports/*.json
           retention-days: 1
 
-  diagnose:
+  diagnose-cloudflare-readonly:
     if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'diagnose' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
-    needs: [identity, cloudflare-preflight, turso-preflight]
+    needs: [identity]
+    outputs:
+      prior_reservation_setup: ${{ steps.prior-usage.outcome }}
     runs-on: ubuntu-latest
-    environment: turso-news-canary-apply
-    timeout-minutes: 15
+    environment: turso-news-canary-cloudflare-read
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -206,42 +208,185 @@ jobs:
       - uses: pnpm/action-setup@v4
         with: { version: 11.19.0 }
       - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with: { pattern: preflight-*, path: provider-reports, merge-multiple: true }
-      - name: Run read-only D1 and Turso diagnostics
-        id: diagnostic
+      - name: Reserve verified same-day D1 and Turso usage from prior receipts
+        id: prior-usage
         continue-on-error: true
         env:
-          D1_TURSO_DIAGNOSE_MODE: 'true'
-          D1_TURSO_EXECUTE: 'false'
-          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
-          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
-          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
-          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
-          D1_DATABASE_NAME: ${{ vars.D1_DATABASE_NAME }}
-          D1_EXPORT_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
           GH_TOKEN: ${{ github.token }}
-          D1_TURSO_MIGRATION_FREEZE: ${{ vars.D1_TURSO_MIGRATION_FREEZE }}
+        run: node scripts/prepare-turso-catalog-reservations.mjs
+      - name: Read current Cloudflare and D1 Analytics without approving work
+        id: cloudflare-usage
+        if: ${{ always() && !cancelled() }}
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
+          D1_GUARD_RUN_ROWS_READ: ${{ vars.D1_TURSO_MAX_ROWS }}
+          OPERATION_ID: ${{ format('d1-turso-diagnose-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: node scripts/cloudflare-resource-analytics-report.mjs --diagnose
+      - name: Verify D1 identity, seven Worker gates and Custom Domains
+        id: cloudflare-resources
+        if: ${{ always() && !cancelled() }}
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_READ_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ vars.D1_READ_DATABASE_ID }}
+          D1_DATABASE_NAME: ${{ vars.D1_READ_DATABASE_NAME }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          TURSO_PUBLIC_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
-          TURSO_PUBLIC_AUTH_TOKEN: ${{ secrets.TURSO_SYNC_AUTH_TOKEN }}
-          TURSO_PRIVATE_DATABASE_URL: ${{ vars.TURSO_PRIVATE_DATABASE_URL }}
-          TURSO_PRIVATE_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_AUTH_TOKEN }}
-          CLOUDFLARE_PREFLIGHT_RESULT: ${{ needs.cloudflare-preflight.result }}
-          TURSO_PREFLIGHT_RESULT: ${{ needs.turso-preflight.result }}
-          TURSO_RESERVATION_SETUP: ${{ needs.turso-preflight.outputs.migration_reservation_setup }}
-          CLOUDFLARE_USAGE_REPORT_FILE: provider-reports/cloudflare-usage.json
-          TURSO_USAGE_REPORT_FILE: provider-reports/turso-usage.json
-          D1_TURSO_DIAGNOSTIC_REPORT_FILE: d1-turso-diagnostic.json
-        run: node scripts/diagnose-d1-turso-migration.mjs
+          CLOUDFLARE_DIAGNOSTIC_REPORT_FILE: cloudflare-diagnostic.json
+        run: node scripts/diagnose-cloudflare-readonly.mjs
+      - name: Create a sanitized Cloudflare allow/deny attestation
+        if: ${{ always() && !cancelled() }}
+        env:
+          OPERATION_ID: ${{ format('d1-turso-diagnose-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          REQUIRE_CLOUDFLARE_PRIOR_RESERVATION: 'true'
+          CLOUDFLARE_PRIOR_RESERVATION_SETUP: ${{ steps.prior-usage.outcome }}
+        run: |
+          if [[ -f cloudflare-usage.json ]]; then
+            if node scripts/create-provider-preflight-attestation.mjs --provider cloudflare --report cloudflare-usage.json --output cloudflare-attestation.json; then
+              exit 0
+            fi
+          fi
+          node scripts/create-provider-preflight-unavailable-attestation.mjs --provider cloudflare --reason CLOUDFLARE_REPORT_OR_ATTESTATION_UNAVAILABLE --output cloudflare-attestation.json
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('d1-turso-diagnostic.json') != '' }}
+        if: ${{ always() && !cancelled() }}
+        with:
+          name: diagnose-cloudflare-readonly-${{ github.run_id }}
+          path: |
+            cloudflare-usage.json
+            cloudflare-attestation.json
+            cloudflare-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  diagnose-turso-readonly:
+    if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'diagnose' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity]
+    outputs:
+      migration_reservation_setup: ${{ steps.prior-usage.outcome == 'success' && steps.migration-reservation.outcome == 'success' && 'success' || 'failure' }}
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-turso-read
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with: { version: 11.19.0 }
+      - run: pnpm install --frozen-lockfile
+      - name: Reserve verified same-day D1 and Turso usage from prior receipts
+        id: prior-usage
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-turso-catalog-reservations.mjs
+      - name: Add the full-migration Turso budget reservation
+        id: migration-reservation
+        if: ${{ always() && !cancelled() }}
+        continue-on-error: true
+        env:
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+        run: node scripts/write-d1-turso-migration-reservation.mjs
+      - name: Read current organization-wide Turso usage
+        id: turso-usage
+        if: ${{ always() && !cancelled() }}
+        continue-on-error: true
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+          TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_PLATFORM_TOKEN_NAME: docentetuc-analytics-org-readcombo-20261202
+          TURSO_USAGE_MAX_PERCENT: '75'
+          TURSO_USAGE_REPORT_FILE: turso-usage.json
+          OPERATION_ID: ${{ format('d1-turso-diagnose-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: node scripts/check-turso-free-usage.mjs
+      - name: Probe public and private databases using only DB-scoped read tokens
+        id: turso-destinations
+        if: ${{ always() && !cancelled() }}
+        continue-on-error: true
+        env:
+          TURSO_PUBLIC_DATABASE_URL: ${{ vars.TURSO_PUBLIC_READ_DATABASE_URL }}
+          TURSO_PRIVATE_DATABASE_URL: ${{ vars.TURSO_PRIVATE_READ_DATABASE_URL }}
+          TURSO_PUBLIC_READ_AUTH_TOKEN: ${{ secrets.TURSO_PUBLIC_READ_AUTH_TOKEN }}
+          TURSO_PRIVATE_READ_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_READ_AUTH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          TURSO_DESTINATIONS_REPORT_FILE: turso-destinations.json
+        run: node scripts/probe-turso-readonly-destinations.mjs
+      - name: Create a sanitized Turso allow/deny attestation
+        if: ${{ always() && !cancelled() }}
+        env:
+          OPERATION_ID: ${{ format('d1-turso-diagnose-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          REQUIRE_TURSO_MIGRATION_RESERVATION: 'true'
+          TURSO_MIGRATION_RESERVATION_SETUP: ${{ steps.prior-usage.outcome == 'success' && steps.migration-reservation.outcome == 'success' && 'success' || 'failure' }}
+        run: |
+          if [[ -f turso-usage.json ]]; then
+            if node scripts/create-provider-preflight-attestation.mjs --provider turso --report turso-usage.json --output turso-attestation.json; then
+              exit 0
+            fi
+          fi
+          node scripts/create-provider-preflight-unavailable-attestation.mjs --provider turso --reason TURSO_REPORT_OR_ATTESTATION_UNAVAILABLE --output turso-attestation.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() }}
+        with:
+          name: diagnose-turso-readonly-${{ github.run_id }}
+          path: |
+            turso-usage.json
+            turso-attestation.json
+            turso-destinations.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  diagnose:
+    if: ${{ always() && needs.identity.result == 'success' && inputs.mode == 'diagnose' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity, diagnose-cloudflare-readonly, diagnose-turso-readonly]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: actions/download-artifact@v4
+        if: ${{ always() && !cancelled() }}
+        continue-on-error: true
+        with:
+          pattern: diagnose-*-readonly-${{ github.run_id }}
+          path: provider-reports
+          merge-multiple: true
+      - name: Combine sanitized provider diagnostics and verify the same-run budget pair
+        id: diagnostic
+        if: ${{ always() && !cancelled() }}
+        continue-on-error: true
+        env:
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          D1_TURSO_MIGRATION_FREEZE: ${{ vars.D1_TURSO_MIGRATION_FREEZE }}
+          CLOUDFLARE_PRIOR_RESERVATION_SETUP: ${{ needs.diagnose-cloudflare-readonly.outputs.prior_reservation_setup }}
+          TURSO_MIGRATION_RESERVATION_SETUP: ${{ needs.diagnose-turso-readonly.outputs.migration_reservation_setup }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          OPERATION_ID: ${{ format('d1-turso-diagnose-{0}', github.run_id) }}
+          D1_TURSO_PROVIDER_REPORT_DIR: provider-reports
+          D1_TURSO_DIAGNOSTIC_REPORT_FILE: d1-turso-diagnostic.json
+        run: node scripts/summarize-d1-turso-diagnostic.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && hashFiles('d1-turso-diagnostic.json') != '' }}
         with:
           name: d1-turso-diagnostic-${{ github.run_id }}
           path: d1-turso-diagnostic.json
@@ -256,7 +401,7 @@ jobs:
     if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'worker-inventory' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
     needs: [identity]
     runs-on: ubuntu-latest
-    environment: turso-news-canary-apply
+    environment: turso-news-canary-cloudflare-read
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -265,8 +410,8 @@ jobs:
         with: { node-version: '24' }
       - name: Read and sanitize the seven Worker inventories
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
-          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_READ_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_NAME: docentetuc.com.ar
           D1_TURSO_EXECUTE: 'false'
           WORKER_INVENTORY_REPORT_FILE: worker-inventory.json
@@ -282,7 +427,7 @@ jobs:
     if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'worker-domains' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
     needs: [identity]
     runs-on: ubuntu-latest
-    environment: turso-news-canary-apply
+    environment: turso-news-canary-cloudflare-read
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -291,8 +436,8 @@ jobs:
         with: { node-version: '24' }
       - name: Read only configured Worker custom domains
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
-          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_READ_ACCOUNT_ID }}
           D1_TURSO_EXECUTE: 'false'
           D1_TURSO_WORKER_DOMAINS_ONLY: 'true'
           WORKER_DOMAINS_REPORT_FILE: worker-domains.json
