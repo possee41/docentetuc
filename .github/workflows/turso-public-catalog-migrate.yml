@@ -220,6 +220,7 @@ jobs:
         continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.D1_READ_ACCOUNT_ID }}
           CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
           D1_GUARD_RUN_ROWS_READ: ${{ vars.D1_TURSO_MAX_ROWS }}
           OPERATION_ID: ${{ format('d1-turso-diagnose-{0}', github.run_id) }}

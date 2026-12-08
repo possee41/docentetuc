@@ -86,6 +86,7 @@ test("diagnose separates provider credentials and combines only sanitized report
   assert.match(cloudflareDiagnose,/create-provider-preflight-unavailable-attestation\.mjs/);
   assert.match(cloudflareDiagnose,/diagnose-cloudflare-readonly\.mjs/);
   assert.match(cloudflareDiagnose,/cloudflare-resource-analytics-report\.mjs --diagnose/);
+  assert.match(cloudflareDiagnose,/CLOUDFLARE_ACCOUNT_ID: \$\{\{ vars\.D1_READ_ACCOUNT_ID \}\}/);
   assert.match(cloudflareDiagnose,/D1_ACCOUNT_ID: \$\{\{ vars\.D1_READ_ACCOUNT_ID \}\}/);
   assert.match(cloudflareDiagnose,/D1_DATABASE_ID: \$\{\{ vars\.D1_READ_DATABASE_ID \}\}/);
   assert.match(tursoDiagnose,/environment: turso-news-canary-turso-read/);
