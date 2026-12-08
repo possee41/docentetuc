@@ -53,6 +53,30 @@ test("la guarda suma recibos físicos de corridas previas al mismo día", () => 
   assert.equal(d1GuardPolicyFromEnv({ D1_GUARD_PRIOR_ROWS_READ: "-1" }).priorRowsRead, Number.NaN);
 });
 
+test("la brecha histórica no justifica una reducción sin margen de contingencia", () => {
+  const baseline = d1GuardPolicyFromEnv({ D1_GUARD_PRIOR_ROWS_READ: "1" });
+  const input = { rowsRead: 29_220, rowsWritten: 1, observedThrough: now - 30 * 60_000, now,
+    unobservedIntervals: 38, trailingUnobservedIntervals: 1, peakIntervalRowsRead: 0, peakIntervalRowsWritten: 0 };
+  const normal = evaluateD1Budget({ ...input, policy: baseline });
+  assert.equal(normal.projectedRead, 5_108_413);
+  assert.equal(normal.writeHeadroom, 403);
+  assert.equal(normal.ok, false);
+  const arithmeticOnly = evaluateD1Budget({ ...input, policy: {
+    ...baseline, webReserveRowsRead: baseline.webReserveRowsRead - 108_414,
+  } });
+  assert.equal(arithmeticOnly.readHeadroom, 1);
+  assert.equal(arithmeticOnly.ok, true);
+  assert.equal(arithmeticOnly.gapReserveRowsRead, normal.gapReserveRowsRead);
+  assert.equal(arithmeticOnly.gapReserveRowsWritten, normal.gapReserveRowsWritten);
+  const hypothetical = evaluateD1Budget({ ...input, policy: {
+    ...baseline, webReserveRowsRead: baseline.webReserveRowsRead - 250_000,
+  } });
+  assert.equal(hypothetical.projectedRead, 4_858_413);
+  assert.equal(hypothetical.readHeadroom, 141_587);
+  assert.equal(hypothetical.readHeadroom - 100_000, 41_587);
+  assert.equal(hypothetical.writeHeadroom, 403);
+});
+
 test("datos sin timestamp, vacíos, inválidos o demasiado numerosos fallan cerrados", () => {
   assert.throws(() => sumD1AnalyticsGroups([]), /ANALYTICS_NO_DATA/);
   assert.throws(() => sumD1AnalyticsGroups([{ sum: { rowsRead: 1, rowsWritten: 0 } }]), /ANALYTICS_INVALID/);
