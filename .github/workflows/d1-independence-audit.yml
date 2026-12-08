@@ -52,6 +52,13 @@ jobs:
           workers/source-import-gateway.test.mjs
           workers/public-source-receiver.test.mjs
           workers/fdci-receiver.test.mjs
+      - name: Test bounded Cloudflare read-only modes
+        run: >-
+          node --test scripts/inventory-cloudflare-workers.test.mjs
+          scripts/probe-d1-analytics.test.mjs
+          scripts/observe-d1-analytics.test.mjs
+          scripts/diagnose-cloudflare-readonly.test.mjs
+          scripts/turso-batch-workflow.test.mjs
       - name: Build production Worker bundle
         run: pnpm build
       - name: Smoke test independent Worker under Workerd without D1

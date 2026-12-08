@@ -5,6 +5,7 @@ import { inventoryCloudflareWorkers } from "./inventory-cloudflare-workers.mjs";
 import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 
 const workflow=readFileSync(new URL("../.github/workflows/turso-public-catalog-migrate.yml",import.meta.url),"utf8");
+const independenceAudit=readFileSync(new URL("../.github/workflows/d1-independence-audit.yml",import.meta.url),"utf8");
 const diagnosticSummary=readFileSync(new URL("./summarize-d1-turso-diagnostic.mjs",import.meta.url),"utf8");
 const jobNames=[...workflow.matchAll(/^  ([a-z0-9-]+):\r?$/gm)].map(match=>({name:match[1],index:match.index}));
 const block=name=>{
@@ -22,6 +23,7 @@ const cloudflareDiagnose=block("diagnose-cloudflare-readonly");
 const tursoDiagnose=block("diagnose-turso-readonly");
 const workerInventory=block("worker-inventory");
 const probeJob=block("d1-analytics-probe");
+const analyticsObservation=block("d1-analytics-observe");
 const transfer=block("catalog-transfer");
 const migration=block("full-d1-migration");
 
@@ -76,7 +78,7 @@ test("full migration uses resumable, metered batch extraction as the default sou
 });
 
 test("diagnose separates provider credentials and combines only sanitized reports outside protected environments",()=>{
-  assert.match(workflow,/options: \[diagnose, worker-inventory, worker-domains, d1-analytics-probe, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
+  assert.match(workflow,/options: \[diagnose, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
   assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
   assert.match(identity,/MODE" == "d1-analytics-probe"[\s\S]*?EXECUTE" == "false" && "\$ANALYTICS_PROBE_CONFIRMED" == "true"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
@@ -129,6 +131,9 @@ test("worker inventory is a separately bounded Cloudflare-read-only workflow job
   assert.match(cloudflare,/inputs\.mode != 'd1-analytics-probe'/);
   assert.match(turso,/inputs\.mode != 'd1-analytics-probe'/);
   assert.match(paired,/inputs\.mode != 'd1-analytics-probe'/);
+  assert.match(cloudflare,/inputs\.mode != 'd1-analytics-observe'/);
+  assert.match(turso,/inputs\.mode != 'd1-analytics-observe'/);
+  assert.match(paired,/inputs\.mode != 'd1-analytics-observe'/);
 });
 
 test("custom-domain workflow reads only the dedicated domains endpoint under Cloudflare read access",()=>{
@@ -158,6 +163,25 @@ test("the confirmed D1 analytics probe is isolated to one fixed SELECT and Cloud
   assert.match(probeJob,/node scripts\/probe-d1-analytics\.mjs/);
   assert.match(probeJob,/always\(\)[\s\S]*hashFiles\('d1-analytics-probe\.json'\)/);
   assert.doesNotMatch(probeJob,/turso-news-canary-apply|D1_READ_TOKEN|D1_EXPORT_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN|\.batch\(/);
+});
+
+test("the confirmed Analytics observation issues one GraphQL read only against the fixed read target",()=>{
+  assert.match(workflow,/analytics_observation_confirmed:[\s\S]*default: false[\s\S]*type: boolean/);
+  assert.match(analyticsObservation,/inputs\.mode == 'd1-analytics-observe'/);
+  assert.match(analyticsObservation,/inputs\.analytics_observation_confirmed == true/);
+  assert.match(analyticsObservation,/inputs\.execute == false/);
+  assert.match(analyticsObservation,/environment: turso-news-canary-cloudflare-read/);
+  assert.match(analyticsObservation,/secrets\.CLOUDFLARE_API_TOKEN/);
+  assert.match(analyticsObservation,/vars\.D1_READ_ACCOUNT_ID/);
+  assert.match(analyticsObservation,/vars\.D1_READ_DATABASE_ID/);
+  assert.match(analyticsObservation,/D1_ANALYTICS_OBSERVATION_CONFIRMED: 'true'/);
+  assert.match(analyticsObservation,/node scripts\/observe-d1-analytics\.mjs/);
+  assert.match(analyticsObservation,/always\(\)[\s\S]*hashFiles\('d1-analytics-observation\.json'\)/);
+  assert.doesNotMatch(analyticsObservation,/turso-news-canary-apply|D1_READ_TOKEN|D1_EXPORT_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN|\/d1\/database\/[^\s]+\/query|\.batch\(/);
+});
+
+test("the required candidate audit runs the bounded Cloudflare read-only regression tests",()=>{
+  assert.match(independenceAudit,/Test bounded Cloudflare read-only modes[\s\S]*inventory-cloudflare-workers\.test\.mjs[\s\S]*probe-d1-analytics\.test\.mjs[\s\S]*observe-d1-analytics\.test\.mjs[\s\S]*diagnose-cloudflare-readonly\.test\.mjs[\s\S]*turso-batch-workflow\.test\.mjs/);
 });
 
 test("inventory reads official zone routes, Worker settings and Cron endpoints and sanitizes secret bindings",async()=>{
