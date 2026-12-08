@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import { inventoryD1Account } from "./d1-account-inventory.mjs";
 
 const account = "a".repeat(32), token = "synthetic-token-not-for-output";
@@ -50,4 +51,14 @@ test("denied, incomplete, unrecognized bindings and split deployments fail close
     [{ split: true }, /D1_ACCOUNT_INVENTORY_WORKER_AMBIGUOUS/],
     [{ incomplete: true }, /D1_ACCOUNT_INVENTORY_DATABASES_INVALID|D1_ACCOUNT_INVENTORY_DATABASES_INCOMPLETE/],
   ]) await assert.rejects(inventoryD1Account({ account, token, fetcher: fixture(options).fetcher }), reason);
+});
+
+test("CLI refuses execution mode before reading configuration or contacting Cloudflare", () => {
+  const result = spawnSync(process.execPath, ["scripts/d1-account-inventory.mjs"], {
+    env: { ...process.env, D1_TURSO_EXECUTE: "true", CLOUDFLARE_API_TOKEN: token }, encoding: "utf8",
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /D1_ACCOUNT_INVENTORY_READ_ONLY_REQUIRED/);
+  assert.equal(result.stdout.includes(token), false);
+  assert.equal(result.stderr.includes(token), false);
 });

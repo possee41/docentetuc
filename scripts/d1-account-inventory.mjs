@@ -1,4 +1,7 @@
 import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
+import { writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const API = "https://api.cloudflare.com/client/v4";
 const uuid = value => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value || "");
@@ -83,4 +86,19 @@ export async function inventoryD1Account({ account, token, fetcher = fetch } = {
   return { schemaVersion: 1, account, checkedAt: new Date().toISOString(), databases, workers,
     exclusive: false, reason: "ACCOUNT_INVENTORY_ALONE_CANNOT_PROVE_EXCLUSIVITY",
     d1Queries: 0, mutationAttempted: false };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try {
+    if (process.env.D1_TURSO_EXECUTE !== "false") fail("D1_ACCOUNT_INVENTORY_READ_ONLY_REQUIRED");
+    const output = process.env.D1_ACCOUNT_INVENTORY_REPORT_FILE;
+    if (!output) fail("D1_ACCOUNT_INVENTORY_OUTPUT_REQUIRED");
+    const report = await inventoryD1Account({ account: process.env.D1_ACCOUNT_ID, token: process.env.CLOUDFLARE_API_TOKEN });
+    await writeFile(output, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
+    console.log(JSON.stringify({ databases: report.databases.length, workers: report.workers.length,
+      exclusive: false, d1Queries: 0, mutationAttempted: false }));
+  } catch (error) {
+    console.error(/^D1_ACCOUNT_INVENTORY_[A-Z0-9_]+$/.test(error?.message || "") ? error.message : "D1_ACCOUNT_INVENTORY_FAILED");
+    process.exitCode = 1;
+  }
 }

@@ -23,6 +23,7 @@ const diagnose=block("diagnose");
 const cloudflareDiagnose=block("diagnose-cloudflare-readonly");
 const tursoDiagnose=block("diagnose-turso-readonly");
 const workerInventory=block("worker-inventory");
+const accountInventory=block("account-inventory");
 const probeJob=block("d1-analytics-probe");
 const analyticsObservation=block("d1-analytics-observe");
 const transfer=block("catalog-transfer");
@@ -79,8 +80,8 @@ test("full migration uses resumable, metered batch extraction as the default sou
 });
 
 test("diagnose separates provider credentials and combines only sanitized reports outside protected environments",()=>{
-  assert.match(workflow,/options: \[diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
-  assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
+  assert.match(workflow,/options: \[diagnose, batch-preflight, worker-inventory, account-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
+  assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "account-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
   assert.match(identity,/MODE" == "d1-analytics-probe"[\s\S]*?EXECUTE" == "false" && "\$ANALYTICS_PROBE_CONFIRMED" == "true"[\s\S]*?GITHUB_RUN_ATTEMPT" == "1"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
   assert.match(diagnose,/if: \$\{\{ always\(\) && needs\.identity\.result == 'success'/);
@@ -159,6 +160,16 @@ test("worker inventory is a separately bounded Cloudflare-read-only workflow job
   assert.match(cloudflare,/inputs\.mode != 'd1-analytics-observe'/);
   assert.match(turso,/inputs\.mode != 'd1-analytics-observe'/);
   assert.match(paired,/inputs\.mode != 'd1-analytics-observe'/);
+});
+
+test("account inventory is read-only and never enters provider preflight or Apply",()=>{
+  assert.match(accountInventory,/inputs\.mode == 'account-inventory' && inputs\.execute == false/);
+  assert.match(accountInventory,/environment: turso-news-canary-cloudflare-read/);
+  assert.match(accountInventory,/node scripts\/d1-account-inventory\.mjs/);
+  assert.match(cloudflare,/inputs\.mode != 'account-inventory'/);
+  assert.match(turso,/inputs\.mode != 'account-inventory'/);
+  assert.match(paired,/inputs\.mode != 'account-inventory'/);
+  assert.doesNotMatch(accountInventory,/D1_READ_TOKEN|D1_EXPORT_TOKEN|TURSO_SYNC_AUTH_TOKEN|d1 export|\/query/);
 });
 
 test("custom-domain workflow reads only the dedicated domains endpoint under Cloudflare read access",()=>{
