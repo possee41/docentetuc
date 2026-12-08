@@ -7,6 +7,7 @@ import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 const workflow=readFileSync(new URL("../.github/workflows/turso-public-catalog-migrate.yml",import.meta.url),"utf8");
 const independenceAudit=readFileSync(new URL("../.github/workflows/d1-independence-audit.yml",import.meta.url),"utf8");
 const diagnosticSummary=readFileSync(new URL("./summarize-d1-turso-diagnostic.mjs",import.meta.url),"utf8");
+const reservationSetup=readFileSync(new URL("./prepare-turso-catalog-reservations.mjs",import.meta.url),"utf8");
 const jobNames=[...workflow.matchAll(/^  ([a-z0-9-]+):\r?$/gm)].map(match=>({name:match[1],index:match.index}));
 const block=name=>{
   const current=jobNames.find(job=>job.name===name);
@@ -78,9 +79,9 @@ test("full migration uses resumable, metered batch extraction as the default sou
 });
 
 test("diagnose separates provider credentials and combines only sanitized reports outside protected environments",()=>{
-  assert.match(workflow,/options: \[diagnose, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
+  assert.match(workflow,/options: \[diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
   assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
-  assert.match(identity,/MODE" == "d1-analytics-probe"[\s\S]*?EXECUTE" == "false" && "\$ANALYTICS_PROBE_CONFIRMED" == "true"/);
+  assert.match(identity,/MODE" == "d1-analytics-probe"[\s\S]*?EXECUTE" == "false" && "\$ANALYTICS_PROBE_CONFIRMED" == "true"[\s\S]*?GITHUB_RUN_ATTEMPT" == "1"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
   assert.match(diagnose,/if: \$\{\{ always\(\) && needs\.identity\.result == 'success'/);
   assert.match(cloudflareDiagnose,/environment: turso-news-canary-cloudflare-read/);
@@ -111,6 +112,27 @@ test("diagnose separates provider credentials and combines only sanitized report
   assert.doesNotMatch(`${cloudflareDiagnose}\n${tursoDiagnose}\n${diagnose}`,/wrangler d1 export|d1:migrate-to-turso|run-public-catalog-turso-transfer|executeMultiple|\.batch\(/);
   assert.doesNotMatch(diagnose,/needs:.*paired-preflight/);
   assert.match(workflow,/inputs\.mode == 'migrate' \|\| inputs\.mode == 'rollback-before-cutover' \|\| inputs\.mode == 'rollback-after-cutover'/);
+});
+
+test("batch-preflight pairs one 100k D1 batch with the full migration Turso reserve without executing it",()=>{
+  assert.match(workflow,/batch_preflight_confirmed:[\s\S]*?default: false/);
+  assert.match(identity,/MODE" == "batch-preflight"[\s\S]*?EXECUTE" == "false" && "\$SOURCE_MODE" == "batch-spool" && "\$BATCH_PREFLIGHT_CONFIRMED" == "true"[\s\S]*?OPERATION_ID" =~[\s\S]*?GITHUB_RUN_ATTEMPT" == "1"/);
+  assert.match(cloudflare,/D1_GUARD_RUN_ROWS_READ:[\s\S]*inputs\.mode == 'batch-preflight'[\s\S]*?'100000'/);
+  assert.match(cloudflare,/REQUIRE_CLOUDFLARE_PRIOR_RESERVATION: 'true'/);
+  assert.match(cloudflare,/CLOUDFLARE_PRIOR_RESERVATION_SETUP: \$\{\{ steps\.prior-usage\.outcome \}\}/);
+  assert.match(turso,/Add full-migration reservation to delayed-usage reserves/);
+  assert.match(turso,/REQUIRE_TURSO_MIGRATION_RESERVATION: \$\{\{ inputs\.mode != 'catalog' \}\}/);
+  assert.match(turso,/TURSO_MIGRATION_RESERVATION_SETUP: \$\{\{ steps\.migration-reservation\.outcome \}\}/);
+  assert.match(paired,/verify-provider-preflight-pair\.mjs/);
+  assert.match(paired,/EXPECTED_D1_RUN_ROWS_READ:[\s\S]*inputs\.mode == 'batch-preflight'[\s\S]*?'100000'/);
+  assert.match(paired,/inputs\.mode != 'd1-analytics-observe'/);
+  assert.match(transfer,/inputs\.mode == 'catalog' && inputs\.execute == true/);
+  assert.match(migration,/inputs\.mode == 'migrate'[\s\S]*?inputs\.execute == true/);
+  assert.doesNotMatch(`${cloudflare}\n${turso}\n${paired}`,/\/d1\/database\/[^\s]+\/query|d1 export|executeMultiple|\.batch\(/);
+});
+
+test("same-day reservation ledger includes the prior fixed D1 probe receipt",()=>{
+  assert.match(reservationSetup,/jobName: "d1-analytics-probe", stepName: "Issue exactly one fixed read-only D1 query", receiptKind: "probe"/);
 });
 
 test("worker inventory is a separately bounded Cloudflare-read-only workflow job",()=>{

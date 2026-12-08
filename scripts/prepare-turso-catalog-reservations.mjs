@@ -6,6 +6,7 @@ const usage = priorD1Usage({ runId: process.env.GITHUB_RUN_ID, day: new Date().t
   { file: "turso-public-catalog-migrate.yml", jobs: [
     { jobName: "catalog-transfer", stepName: "Transfer bounded catalog batch" },
     { jobName: "full-d1-migration", stepName: "Extract or resume bounded D1 pages" },
+    { jobName: "d1-analytics-probe", stepName: "Issue exactly one fixed read-only D1 query", receiptKind: "probe" },
   ] },
 ] });
 if (!process.env.GITHUB_ENV) throw new Error("GITHUB_ENV_REQUIRED");

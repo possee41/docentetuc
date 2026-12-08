@@ -10,13 +10,14 @@ const common = { operationId, candidateSha, runId: "123456", repository: "possee
 const cloudflare = { ...common, provider: "cloudflare", safeToStart: true, d1BudgetOk: true,
   d1ActivityAgeMs: 3 * 60 * 60_000, d1UnobservedIntervals: 12, d1TrailingUnobservedIntervals: 12, d1GapBudgetApplied: true,
   d1GapReserveRowsRead: 625_008, d1GapReserveRowsWritten: 12_504, d1MaximumUnobservedGapMs: 6 * 60 * 60_000,
-  d1QueryCompletedAt: new Date(now - 30_000).toISOString(), workersBudgetOk: true, storageStatus: "OK" };
+  d1QueryCompletedAt: new Date(now - 30_000).toISOString(), workersBudgetOk: true, storageStatus: "OK",
+  runRowsRead:100_000,readHeadroom:100_000 };
 const turso = { ...common, provider: "turso", organization: "possee41", scope: "organization", plan: "free", organizationBudgetEnforced: true,
   freePlanConfirmed: true, overages: false, maxPercent: 75,
   metrics: ["rows_read", "rows_written", "storage", "bytes_synced"].map(name => ({ name, percent: 10 })) };
 const verify = (cf = cloudflare, ts = turso, extra = {}) => verifyProviderPreflightPair({
   cloudflare: cf, turso: ts, operationId, candidateSha, runId: "123456", repository: "possee41/docentetuc",
-  ref: common.ref, now, ...extra,
+  ref: common.ref, now, expectedD1RunRowsRead:100_000, ...extra,
 });
 
 test("accepts two fresh allow attestations bound to one operation and workflow run", () => {
@@ -39,6 +40,12 @@ test("rejects a denied provider or a Cloudflare budget without complete gap acco
   assert.ok(verify({ ...cloudflare, d1GapReserveRowsRead: 1 }).failures.includes("CLOUDFLARE_BUDGET_INVALID"));
   assert.ok(verify({ ...cloudflare, d1QueryCompletedAt: new Date(now - 11 * 60_000).toISOString() }).failures.includes("CLOUDFLARE_BUDGET_INVALID"));
   assert.ok(verify({ ...cloudflare, safeToStart: false }).failures.includes("CLOUDFLARE_BUDGET_INVALID"));
+});
+
+test("rejects a paired report that does not reserve the exact physical D1 run allowance",()=>{
+  assert.ok(verify({...cloudflare,runRowsRead:99_999}).failures.includes("CLOUDFLARE_RUN_RESERVATION_INVALID"));
+  assert.ok(verify(cloudflare,turso,{expectedD1RunRowsRead:750_000}).failures.includes("CLOUDFLARE_RUN_RESERVATION_INVALID"));
+  assert.ok(verify({...cloudflare,readHeadroom:0}).failures.includes("CLOUDFLARE_BUDGET_INVALID"));
 });
 
 test("rejects non-free Turso budget, missing metrics, and invalid run identity", () => {

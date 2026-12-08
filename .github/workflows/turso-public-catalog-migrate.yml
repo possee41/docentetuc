@@ -15,11 +15,11 @@ on:
         default: false
         type: boolean
       mode:
-        description: Read-only diagnosis/inventory, one fixed D1 SELECT probe, one Analytics observation, catalog transfer, migration, or rollback
+        description: Read-only batch budget preflight/diagnosis/inventory, fixed D1 probe, Analytics observation, catalog transfer, migration, or rollback
         required: true
         default: catalog
         type: choice
-        options: [diagnose, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
+        options: [diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
       analytics_probe_confirmed:
         description: Explicitly confirm exactly one production read-only SELECT 1 to the configured D1 database
         required: true
@@ -27,6 +27,11 @@ on:
         type: boolean
       analytics_observation_confirmed:
         description: Explicitly confirm one read-only Cloudflare GraphQL D1 Analytics observation
+        required: true
+        default: false
+        type: boolean
+      batch_preflight_confirmed:
+        description: Confirm a read-only paired Cloudflare Analytics/Turso usage preflight; use only after Analytics coverage advances
         required: true
         default: false
         type: boolean
@@ -66,6 +71,7 @@ jobs:
           EXECUTE: ${{ inputs.execute }}
           ANALYTICS_PROBE_CONFIRMED: ${{ inputs.analytics_probe_confirmed }}
           ANALYTICS_OBSERVATION_CONFIRMED: ${{ inputs.analytics_observation_confirmed }}
+          BATCH_PREFLIGHT_CONFIRMED: ${{ inputs.batch_preflight_confirmed }}
           OPERATION_ID: ${{ inputs.operation_id }}
           CATALOG: ${{ inputs.catalog }}
           SOURCE_MODE: ${{ inputs.source_mode }}
@@ -79,10 +85,15 @@ jobs:
           fi
           if [[ "$MODE" == "d1-analytics-probe" ]]; then
             [[ "$EXECUTE" == "false" && "$ANALYTICS_PROBE_CONFIRMED" == "true" ]]
+            [[ "$GITHUB_RUN_ATTEMPT" == "1" ]]
           elif [[ "$MODE" == "d1-analytics-observe" ]]; then
             [[ "$EXECUTE" == "false" && "$ANALYTICS_OBSERVATION_CONFIRMED" == "true" ]]
           elif [[ "$MODE" == "diagnose" || "$MODE" == "worker-inventory" || "$MODE" == "worker-domains" ]]; then
             [[ "$EXECUTE" == "false" ]]
+          elif [[ "$MODE" == "batch-preflight" ]]; then
+            [[ "$EXECUTE" == "false" && "$SOURCE_MODE" == "batch-spool" && "$BATCH_PREFLIGHT_CONFIRMED" == "true" ]]
+            [[ "$OPERATION_ID" =~ ^[A-Za-z0-9:_-]{6,100}$ ]]
+            [[ "$GITHUB_RUN_ATTEMPT" == "1" ]]
           elif [[ "$MODE" == "catalog" ]]; then
             [[ "$CATALOG" =~ ^(designaciones|capacitaciones|padrones|comunicados)$ ]]
           else
@@ -117,7 +128,9 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
-          D1_GUARD_RUN_ROWS_READ: ${{ (inputs.mode == 'catalog' || (inputs.mode == 'migrate' && inputs.source_mode == 'batch-spool')) && '100000' || vars.D1_TURSO_MAX_ROWS }}
+          D1_GUARD_RUN_ROWS_READ: ${{ (inputs.mode == 'catalog' || ((inputs.mode == 'migrate' || inputs.mode == 'batch-preflight') && inputs.source_mode == 'batch-spool')) && '100000' || vars.D1_TURSO_MAX_ROWS }}
+          REQUIRE_CLOUDFLARE_PRIOR_RESERVATION: 'true'
+          CLOUDFLARE_PRIOR_RESERVATION_SETUP: ${{ steps.prior-usage.outcome }}
           OPERATION_ID: ${{ inputs.mode == 'catalog' && format('public-catalog-{0}-v1', inputs.catalog) || (inputs.mode == 'diagnose' && format('d1-turso-diagnose-{0}', github.run_id)) || inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
         run: |
@@ -170,6 +183,8 @@ jobs:
           TURSO_USAGE_RESERVED_STORAGE_BYTES: ${{ inputs.mode == 'catalog' && needs.cloudflare-preflight.outputs.turso_storage_reserved || steps.migration-reservation.outputs.storage_bytes || '0' }}
           TURSO_USAGE_RESERVED_BYTES_SYNCED: ${{ inputs.mode == 'catalog' && needs.cloudflare-preflight.outputs.turso_sync_reserved || steps.migration-reservation.outputs.bytes_synced || '0' }}
           TURSO_USAGE_REPORT_FILE: turso-usage.json
+          REQUIRE_TURSO_MIGRATION_RESERVATION: ${{ inputs.mode != 'catalog' }}
+          TURSO_MIGRATION_RESERVATION_SETUP: ${{ steps.migration-reservation.outcome }}
           OPERATION_ID: ${{ inputs.mode == 'catalog' && format('public-catalog-{0}-v1', inputs.catalog) || (inputs.mode == 'diagnose' && format('d1-turso-diagnose-{0}', github.run_id)) || inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
         run: |
@@ -199,6 +214,7 @@ jobs:
         env:
           OPERATION_ID: ${{ inputs.mode == 'catalog' && format('public-catalog-{0}-v1', inputs.catalog) || inputs.operation_id }}
           CANDIDATE_SHA: ${{ github.sha }}
+          EXPECTED_D1_RUN_ROWS_READ: ${{ (inputs.mode == 'catalog' || ((inputs.mode == 'migrate' || inputs.mode == 'batch-preflight') && inputs.source_mode == 'batch-spool')) && '100000' || vars.D1_TURSO_MAX_ROWS }}
           PREFLIGHT_CLOUDFLARE: provider-reports/cloudflare-attestation.json
           PREFLIGHT_TURSO: provider-reports/turso-attestation.json
         run: node scripts/verify-provider-preflight-pair.mjs --cloudflare "$PREFLIGHT_CLOUDFLARE" --turso "$PREFLIGHT_TURSO"
