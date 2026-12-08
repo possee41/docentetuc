@@ -13,7 +13,10 @@ const common={provider,operationId,candidateSha,runId:process.env.GITHUB_RUN_ID|
   repository:process.env.GITHUB_REPOSITORY||"",ref:process.env.GITHUB_REF||"",observedAt:new Date(generatedAt).toISOString()};
 let attestation;
 if(provider==="cloudflare"){
-  attestation={...common,decision:report.safeToStart===true?"allow":"deny",safeToStart:report.safeToStart===true,
+  const priorUsageReservationPrepared=process.env.REQUIRE_CLOUDFLARE_PRIOR_RESERVATION!=="true"||
+    process.env.CLOUDFLARE_PRIOR_RESERVATION_SETUP==="success";
+  attestation={...common,decision:report.safeToStart===true&&priorUsageReservationPrepared?"allow":"deny",
+    safeToStart:report.safeToStart===true,priorUsageReservationPrepared,
     d1Reason:report.d1?.reason||null,d1BudgetOk:report.d1?.ok===true,
     d1LatestActivityAt:report.d1?.latestActivityAt||null,d1ActivityAgeMs:report.d1?.activityAgeMs??null,
     d1UnobservedIntervals:report.d1?.unobservedIntervals??null,
@@ -26,10 +29,28 @@ if(provider==="cloudflare"){
     runRowsRead:report.d1?.policy?.runRowsRead, runRowsWritten:report.d1?.policy?.runRowsWritten,
     workersBudgetOk:report.workers?.budget?.ok===true,storageStatus:report.d1?.storage?.status||null,sourceSha:report.sourceSha||process.env.GITHUB_SHA||""};
 }else{
-  const allowed=tursoUsageAllowsPreflight(report);
+  const requireMigrationReservation=process.env.REQUIRE_TURSO_MIGRATION_RESERVATION==="true";
+  const maxRows=Number(process.env.D1_TURSO_MAX_ROWS),maxBytes=Number(process.env.D1_TURSO_MAX_BYTES);
+  const safeReserve=(value,multiplier,add)=> {
+    const amount=value*multiplier+add;
+    return Number.isSafeInteger(value)&&value>0&&Number.isSafeInteger(amount)?amount:null;
+  };
+  const expectedReservation={
+    rows_read:safeReserve(maxRows,4,1000),
+    rows_written:safeReserve(maxRows,2,1000),
+    storage_bytes:safeReserve(maxBytes,4,1_000_000),
+    bytes_synced:safeReserve(maxBytes,4,1_000_000),
+  };
+  const migrationReservationPrepared=!requireMigrationReservation||
+    process.env.TURSO_MIGRATION_RESERVATION_SETUP==="success";
+  const migrationReservationCovered=!requireMigrationReservation||
+    Object.entries(expectedReservation).every(([name,minimum])=>minimum!==null&&
+      report.metrics?.some(metric=>metric.name===name&&Number.isSafeInteger(metric.reserved)&&metric.reserved>=minimum));
+  const allowed=tursoUsageAllowsPreflight(report)&&migrationReservationPrepared&&migrationReservationCovered;
   attestation={...common,decision:allowed?"allow":"deny",organization:report.organization||"",scope:report.scope||"unavailable",
     organizationBudgetEnforced:report.organizationBudgetEnforced===true,plan:report.subscription?.plan||"unknown",
     freePlanConfirmed:report.subscription?.freePlanConfirmed===true,overages:report.subscription?.overages??null,maxPercent:report.maxPercent??null,
+    migrationReservationPrepared,migrationReservationCovered,
     metrics:allowed?report.metrics.map(({name,used,reserved,projectedUsed,limit,remaining,percent,projectedPercent})=>
       ({name,used,reserved:reserved??0,projectedUsed:projectedUsed??used,limit,remaining,percent,projectedPercent:projectedPercent??percent})):[]};
 }
