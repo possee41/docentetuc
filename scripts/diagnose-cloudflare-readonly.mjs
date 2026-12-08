@@ -95,17 +95,18 @@ export async function diagnoseCloudflareReadOnly({
           complete: worker.complete,
           status: worker.status,
           pagesRead: worker.pagesRead,
+          failureCode: worker.failureCode,
           domains: worker.domains,
         })),
       };
     } catch {
       domains = { complete: false, workers: FREEZE_WORKERS.map(name => ({
-        name, complete: false, status: null, pagesRead: 0, domains: null,
+        name, complete: false, status: null, pagesRead: 0, failureCode: "INVENTORY_UNAVAILABLE", domains: null,
       })) };
     }
   } else {
     domains = { complete: false, workers: FREEZE_WORKERS.map(name => ({
-      name, complete: false, status: null, pagesRead: 0, domains: null,
+      name, complete: false, status: null, pagesRead: 0, failureCode: "READ_CONFIGURATION_UNAVAILABLE", domains: null,
     })) };
   }
 

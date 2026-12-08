@@ -135,6 +135,7 @@ export async function inventoryCloudflareWorkerDomains({ account, token, fetcher
 
   const inventory = await Promise.all(workers.map(async name => {
     const domains = [];
+    const seenDomains = new Set();
     let totalPages = null;
     for (let page = 1; page <= maxDomainPages; page++) {
       const url = new URL(`accounts/${encodeURIComponent(account)}/workers/domains`, `${API}/`);
@@ -145,26 +146,43 @@ export async function inventoryCloudflareWorkerDomains({ account, token, fetcher
       const result = reply.payload?.result;
       const info = reply.payload?.result_info;
       const pages = info?.total_pages;
-      if (reply.status !== 200 || reply.payload?.success !== true || !Array.isArray(result) || pages === null ||
-          !Number.isSafeInteger(pages) || pages < 0 ||
-          pages > maxDomainPages || (Number.isSafeInteger(info?.page) && info.page !== page) ||
-          (pages === 0 && result.length > 0) || (totalPages !== null && totalPages !== pages)) {
-        return { name, status: reply.status, complete: false, pagesRead: page, domains: null };
+      const pageSize = info?.per_page;
+      const pageMetadataInvalid = (pages !== undefined &&
+          (!Number.isSafeInteger(pages) || pages < 0 || pages > maxDomainPages)) ||
+        (info?.page !== undefined && (!Number.isSafeInteger(info.page) || info.page !== page)) ||
+        (pageSize !== undefined && (!Number.isSafeInteger(pageSize) || pageSize < 1)) ||
+        (Number.isSafeInteger(pages) && totalPages !== null && totalPages !== pages) ||
+        (pages === 0 && result?.length > 0);
+      if (reply.status !== 200) {
+        return { name, status: reply.status, complete: false, pagesRead: page, failureCode: "HTTP_STATUS_NOT_OK", domains: null };
       }
-      totalPages ??= pages;
+      if (reply.payload?.success !== true || !Array.isArray(result)) {
+        return { name, status: reply.status, complete: false, pagesRead: page, failureCode: "API_ENVELOPE_INVALID", domains: null };
+      }
+      if (pageMetadataInvalid) {
+        return { name, status: reply.status, complete: false, pagesRead: page, failureCode: "PAGINATION_METADATA_INVALID", domains: null };
+      }
+      if (Number.isSafeInteger(pages)) totalPages ??= pages;
       for (const domain of result) {
         if (domain?.service !== name || typeof domain.zone_name !== "string" || typeof domain.hostname !== "string" ||
             typeof domain.enabled !== "boolean" || typeof domain.previews_enabled !== "boolean") {
-          return { name, status: reply.status, complete: false, pagesRead: page, domains: null };
+          return { name, status: reply.status, complete: false, pagesRead: page, failureCode: "DOMAIN_RECORD_INVALID", domains: null };
         }
+        const key = `${domain.zone_name}\u0000${domain.hostname}`;
+        if (seenDomains.has(key)) {
+          return { name, status: reply.status, complete: false, pagesRead: page, failureCode: "DUPLICATE_DOMAIN_ON_PAGE", domains: null };
+        }
+        seenDomains.add(key);
         domains.push({ hostname: domain.hostname, zoneName: domain.zone_name,
           enabled: domain.enabled, previewsEnabled: domain.previews_enabled });
       }
-      if (totalPages === 0 || page >= totalPages) {
-        return { name, status: 200, complete: true, pagesRead: page, domains };
+      if (totalPages === 0 || (totalPages !== null && page >= totalPages) || result.length === 0 ||
+          (Number.isSafeInteger(pageSize) && result.length < pageSize)) {
+        return { name, status: reply.status, complete: true, pagesRead: page, domains };
       }
     }
-    return { name, status: 200, complete: false, pagesRead: maxDomainPages, domains: null };
+    return { name, status: 200, complete: false, pagesRead: maxDomainPages,
+      failureCode: "PAGINATION_PAGE_LIMIT_REACHED", domains: null };
   }));
 
   return {

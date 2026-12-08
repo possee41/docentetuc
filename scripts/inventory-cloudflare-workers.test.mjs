@@ -112,7 +112,7 @@ test("Custom Domains paginates successfully and fails closed on denied pages", a
   assert.deepEqual(report.workers[0].domains.map(domain => domain.zoneName), ["docentetuc.com.ar", "example.org"]);
 });
 
-test("Custom Domains fails closed on denied pages and absent pagination metadata", async () => {
+test("Custom Domains paginates when metadata is absent and fails closed on denied or repeated pages", async () => {
   const denied = await inventoryCloudflareWorkerDomains({ account, token: "synthetic-cloudflare-token-long-enough",
     workers: ["docentetuc"], fetcher: async input => new URL(input).searchParams.get("page") === "2"
       ? new Response("forbidden", { status: 403 })
@@ -121,10 +121,27 @@ test("Custom Domains fails closed on denied pages and absent pagination metadata
       result_info: { page: 1, total_pages: 2 } }) });
   assert.equal(denied.complete, false);
   assert.equal(denied.workers[0].status, 403);
+  assert.equal(denied.workers[0].failureCode, "HTTP_STATUS_NOT_OK");
   assert.equal(denied.workers[0].domains, null);
 
-  const incomplete = await inventoryCloudflareWorkerDomains({ account, token: "synthetic-cloudflare-token-long-enough",
-    workers: ["docentetuc"], fetcher: async () => Response.json({ success: true, result: [] }) });
-  assert.equal(incomplete.complete, false);
-  assert.equal(incomplete.workers[0].domains, null);
+  const withoutMetadata = await inventoryCloudflareWorkerDomains({ account, token: "synthetic-cloudflare-token-long-enough",
+    workers: ["docentetuc"], fetcher: async input => {
+      const page = Number(new URL(input).searchParams.get("page"));
+      return Response.json({ success: true, result: page === 1 ? [{
+        hostname: "app.docentetuc.com.ar", service: "docentetuc", zone_name: "docentetuc.com.ar",
+        enabled: true, previews_enabled: false,
+      }] : [] });
+    } });
+  assert.equal(withoutMetadata.complete, true);
+  assert.equal(withoutMetadata.workers[0].pagesRead, 2);
+  assert.deepEqual(withoutMetadata.workers[0].domains.map(domain => domain.hostname), ["app.docentetuc.com.ar"]);
+
+  const repeatedPage = await inventoryCloudflareWorkerDomains({ account, token: "synthetic-cloudflare-token-long-enough",
+    workers: ["docentetuc"], fetcher: async () => Response.json({ success: true, result: [{
+      hostname: "app.docentetuc.com.ar", service: "docentetuc", zone_name: "docentetuc.com.ar",
+      enabled: true, previews_enabled: false,
+    }] }) });
+  assert.equal(repeatedPage.complete, false);
+  assert.equal(repeatedPage.workers[0].failureCode, "DUPLICATE_DOMAIN_ON_PAGE");
+  assert.equal(repeatedPage.workers[0].domains, null);
 });
