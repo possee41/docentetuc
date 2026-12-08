@@ -52,6 +52,10 @@ export function priorD1Usage({ runId, day, workflows = [
     const querySteps = [];
     for (const config of configs) {
       const apply = jobs.jobs.find(j => j.name === config.jobName);
+      // The dedicated Analytics probe job was added after older workflow runs.
+      // A complete jobs listing without that job proves it could not have issued
+      // the probe; keep those historical runs from blocking receipt accounting.
+      if (!apply && config.receiptKind === "probe") continue;
       if (!apply) throw Error("D1_OPERATION_HISTORY_INCOMPLETE");
       if (apply.conclusion === "skipped") continue;
       const step = apply.steps?.find(s => s.name === config.stepName);

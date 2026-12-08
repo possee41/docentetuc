@@ -28,6 +28,18 @@ test("sigue bloqueando un historial positivo que omite el job Apply esperado",()
     /D1_OPERATION_HISTORY_INCOMPLETE/);
 });
 
+test("acepta runs históricos completos anteriores al job dedicado del probe D1",()=>{
+  const workflows=[{file:"turso-public-catalog-migrate.yml",jobs:[{
+    jobName:"d1-analytics-probe",stepName:"Issue exactly one fixed read-only D1 query",receiptKind:"probe",
+  }]}];
+  const jobs={total_count:2,jobs:[
+    {name:"identity",conclusion:"success",steps:[]},
+    {name:"full-d1-migration",conclusion:"skipped",steps:[]},
+  ]};
+  assert.deepEqual(priorD1Usage({runId:"100",day,workflows,gh:ghFor(null,{jobs})}),
+    {rowsRead:0,rowsWritten:0,tursoRowsReserved:0,tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
+});
+
 test("bloquea una respuesta de jobs inconsistente aunque su lista esté vacía",()=>{
   assert.throws(()=>priorD1Usage({runId:"100",day,gh:ghFor(null,{jobs:{total_count:1,jobs:[]}})}),
     /D1_OPERATION_HISTORY_INCOMPLETE/);
