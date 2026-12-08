@@ -87,6 +87,8 @@ test("consulta Custom Domains por Worker en todas las zonas y sanitiza la respue
   assert.equal(requests.length, D1_TRANSITION_WORKERS.length);
   assert.ok(requests.every(({ url, method }) => method === "GET" && url.pathname.endsWith("/workers/domains") &&
     url.searchParams.get("service") && url.searchParams.get("page") === "1"));
+  assert.ok(requests.every(({ url }) => url.origin === "https://api.cloudflare.com" &&
+    url.pathname === `/client/v4/accounts/${account}/workers/domains`));
   assert.equal(JSON.stringify(report).includes("must-not-leak"), false);
   assert.equal(JSON.stringify(report).includes("synthetic-cloudflare-token-long-enough"), false);
 });

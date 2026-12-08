@@ -10,16 +10,21 @@ on:
         type: choice
         options: [designaciones, capacitaciones, padrones, comunicados]
       execute:
-        description: Execute after paired live quota checks and protected Apply approval
+        description: Authorize mutation modes; leave false for read-only diagnoses and probes
         required: true
         default: false
         type: boolean
       mode:
-        description: Read-only diagnosis, targeted Worker inventory, catalog transfer, full D1 migration, or rollback
+        description: Read-only diagnosis/inventory, one fixed D1 SELECT probe, catalog transfer, migration, or rollback
         required: true
         default: catalog
         type: choice
-        options: [diagnose, worker-inventory, worker-domains, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
+        options: [diagnose, worker-inventory, worker-domains, d1-analytics-probe, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
+      analytics_probe_confirmed:
+        description: Explicitly confirm exactly one production read-only SELECT 1 to the configured D1 database
+        required: true
+        default: false
+        type: boolean
       source_mode:
         description: Primary resumable batch extraction; official export is retained as an explicit fallback
         required: false
@@ -54,6 +59,7 @@ jobs:
           CANDIDATE_SHA: ${{ github.sha }}
           MODE: ${{ inputs.mode }}
           EXECUTE: ${{ inputs.execute }}
+          ANALYTICS_PROBE_CONFIRMED: ${{ inputs.analytics_probe_confirmed }}
           OPERATION_ID: ${{ inputs.operation_id }}
           CATALOG: ${{ inputs.catalog }}
           SOURCE_MODE: ${{ inputs.source_mode }}
@@ -65,7 +71,9 @@ jobs:
           if [[ "$RESOLVE_UNKNOWN" == "true" ]]; then
             [[ "$MODE" == "migrate" && "$SOURCE_MODE" == "batch-spool" && "$EXECUTE" == "true" ]]
           fi
-          if [[ "$MODE" == "diagnose" || "$MODE" == "worker-inventory" || "$MODE" == "worker-domains" ]]; then
+          if [[ "$MODE" == "d1-analytics-probe" ]]; then
+            [[ "$EXECUTE" == "false" && "$ANALYTICS_PROBE_CONFIRMED" == "true" ]]
+          elif [[ "$MODE" == "diagnose" || "$MODE" == "worker-inventory" || "$MODE" == "worker-domains" ]]; then
             [[ "$EXECUTE" == "false" ]]
           elif [[ "$MODE" == "catalog" ]]; then
             [[ "$CATALOG" =~ ^(designaciones|capacitaciones|padrones|comunicados)$ ]]
@@ -75,7 +83,7 @@ jobs:
           fi
 
   cloudflare-preflight:
-    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
+    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe'
     needs: identity
     outputs:
       d1_prior_rows_read: ${{ steps.prior-usage.outputs.d1_prior_rows_read }}
@@ -117,7 +125,7 @@ jobs:
           retention-days: 1
 
   turso-preflight:
-    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' }}
+    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' }}
     needs: [identity, cloudflare-preflight]
     outputs:
       migration_reservation_setup: ${{ steps.migration-reservation.outcome }}
@@ -169,7 +177,7 @@ jobs:
           retention-days: 1
 
   paired-preflight:
-    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains'
+    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe'
     needs: [identity, cloudflare-preflight, turso-preflight]
     runs-on: ubuntu-latest
     steps:
@@ -448,6 +456,33 @@ jobs:
         with:
           name: worker-domains-${{ github.run_id }}
           path: worker-domains.json
+          retention-days: 30
+
+  d1-analytics-probe:
+    if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'd1-analytics-probe' && inputs.execute == false && inputs.analytics_probe_confirmed == true && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-cloudflare-read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Issue exactly one fixed read-only D1 query
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_READ_ACCOUNT_ID: ${{ vars.D1_READ_ACCOUNT_ID }}
+          D1_READ_DATABASE_ID: ${{ vars.D1_READ_DATABASE_ID }}
+          D1_TURSO_EXECUTE: 'false'
+          D1_ANALYTICS_PROBE_CONFIRMED: 'true'
+          D1_ANALYTICS_PROBE_REPORT_FILE: d1-analytics-probe.json
+        run: node scripts/probe-d1-analytics.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && hashFiles('d1-analytics-probe.json') != '' }}
+        with:
+          name: d1-analytics-probe-${{ github.run_id }}
+          path: d1-analytics-probe.json
           retention-days: 30
 
   catalog-transfer:
