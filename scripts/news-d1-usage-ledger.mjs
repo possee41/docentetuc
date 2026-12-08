@@ -60,8 +60,13 @@ export function priorD1Usage({ runId, day, workflows = [
     if (querySteps.length > 1) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
     const dir = mkdtempSync(join(tmpdir(),"news-d1-"));
     try {
-      gh(["run","download",String(r.id),"--repo",repo,"--name","d1-resource-receipt","--dir",dir]);
-      const receipt = JSON.parse(readFileSync(join(dir,"d1-receipt.json"),"utf8"));
+      let receipt;
+      try {
+        gh(["run","download",String(r.id),"--repo",repo,"--name","d1-resource-receipt","--dir",dir]);
+        receipt = JSON.parse(readFileSync(join(dir,"d1-receipt.json"),"utf8"));
+      } catch {
+        throw Error("D1_OPERATION_COST_UNKNOWN");
+      }
       const meteringComplete = receipt.meteringComplete === true || receipt.meteringComplete === undefined && receipt.complete === true;
       const meteringUnknown = receipt.meteringComplete === false && receipt.unknownOutcome === true &&
         Number.isSafeInteger(receipt.estimatedRowsRead) && receipt.estimatedRowsRead >= 0 &&
