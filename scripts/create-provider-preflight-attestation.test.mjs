@@ -82,6 +82,15 @@ test("Turso attestation requires all four full-migration reserves", async t => {
   });
   assert.equal(denied.decision, "deny");
   assert.equal(denied.migrationReservationCovered, false);
+
+  const missingCaps = await runCreator(t, "turso", report, {
+    REQUIRE_TURSO_MIGRATION_RESERVATION: "true",
+    TURSO_MIGRATION_RESERVATION_SETUP: "success",
+    D1_TURSO_MAX_ROWS: "",
+    D1_TURSO_MAX_BYTES: "",
+  });
+  assert.equal(missingCaps.decision, "deny");
+  assert.equal(missingCaps.migrationReservationCovered, false);
 });
 
 test("missing provider reports still produce identity-bound deny attestations without secrets", async t => {
