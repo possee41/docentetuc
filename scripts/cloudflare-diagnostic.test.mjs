@@ -15,6 +15,9 @@ for (const [label, data, expected] of [
   const clock = label === "delayed" ? now + 7*3600000 : now;
   const report = await createCloudflareUsageReport({token:"synthetic", now:clock, diagnostic:true, fetcher:async (_url,init) => {
     const {query,variables} = JSON.parse(init.body);
+    assert.equal(init.method,"POST");
+    assert.match(query,/^\s*query\b/);
+    assert.doesNotMatch(query,/\bmutation\b/i);
     let root;
     if (query.includes("workersInvocationsAdaptive")) root = {workersInvocationsAdaptive:[{dimensions:{datetime:new Date(clock).toISOString(),scriptName:"fixture"},sum:{requests:1,errors:0,subrequests:0}}]};
     else if (query.includes("d1StorageAdaptiveGroups")) root = {d1StorageAdaptiveGroups:[{dimensions:{databaseId:"prod",date:"2026-12-04"},max:{databaseSizeBytes:100}}]};
@@ -44,7 +47,7 @@ test("successful prior transfers charge actual physical rows and missing receipt
   assert.deepEqual(priorD1Usage({day,runId:"3",gh}),{rowsRead:1400,rowsWritten:40,tursoRowsReserved:0,
     tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});
   lost=true;
-  assert.throws(()=>priorD1Usage({day,runId:"3",gh}),/receipt missing/);
+  assert.throws(()=>priorD1Usage({day,runId:"3",gh}),/D1_OPERATION_COST_UNKNOWN/);
 });
 
 test("cancelled rerun with no copy step does not block prior D1 usage", () => {
