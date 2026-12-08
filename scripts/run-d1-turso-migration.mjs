@@ -89,6 +89,7 @@ export async function runOfficialD1ExportMigration({ env = process.env, spawnExp
   const sourceMode = env.D1_TURSO_SOURCE_MODE || "official-export";
   if (!new Set(["official-export", "batch-spool"]).has(sourceMode)) fail("D1_TURSO_SOURCE_MODE_INVALID");
   assertMigrationExecutionAuthorized({ mode, execute: env.D1_TURSO_EXECUTE === "true" });
+  if (env.GITHUB_RUN_ATTEMPT !== "1") fail("D1_TURSO_FIRST_ATTEMPT_REQUIRED");
   const identity = { operationId, candidateSha: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, repository: env.GITHUB_REPOSITORY, ref: env.GITHUB_REF };
   const [cloudflare, turso] = await Promise.all([env.CLOUDFLARE_PREFLIGHT_REPORT, env.TURSO_PREFLIGHT_REPORT].map(async path => {
     if (!path) fail("MIGRATION_PAIRED_PREFLIGHT_REQUIRED");

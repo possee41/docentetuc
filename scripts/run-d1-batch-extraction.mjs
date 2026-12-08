@@ -59,6 +59,7 @@ async function main() {
       process.env.D1_BATCH_EXTRACTION_APPROVED !== "true" || process.env.D1_TURSO_MIGRATION_FREEZE !== "true") {
     fail("D1_BATCH_EXPLICIT_APPROVAL_REQUIRED");
   }
+  if (process.env.GITHUB_RUN_ATTEMPT !== "1") fail("D1_BATCH_FIRST_ATTEMPT_REQUIRED");
   const operationId = required("OPERATION_ID"), candidateSha = required("CANDIDATE_SHA");
   if (!/^[A-Za-z0-9:_-]{6,100}$/.test(operationId) || !/^[a-f0-9]{40}$/.test(candidateSha)) fail("D1_BATCH_IDENTITY_INVALID");
   const freezePath = required("D1_WRITER_FREEZE_REPORT_FILE"), budgetPath = required("D1_BATCH_CLOUDFLARE_ATTESTATION_FILE");

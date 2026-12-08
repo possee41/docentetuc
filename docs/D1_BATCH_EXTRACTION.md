@@ -27,6 +27,8 @@ La extracción verifica tablas permitidas, esquema, claves primarias, paginació
 
 El importador se ejecuta solo cuando el snapshot está `complete`, asociado al mismo `D1_DATABASE_ID` y SHA. Publicaciones públicas van a Turso público; cuentas, sesiones y demás tablas privadas van a Turso privado. Noticias/fuentes ya existentes se concilian y los conflictos detienen la operación. La extracción sola nunca cambia lectores, autoridad ni sincronizadores.
 
+Al completar la extracción se conserva el checkpoint cifrado, pero no se inicia la importación en esa misma corrida: se requiere otra corrida con el mismo SHA y operación, una preflight posterior al snapshot, aprobación Apply y freeze continuo. Las atestaciones vencen a los diez minutos y se verifican también durante la importación. No usar «Re-run jobs»: iniciar una corrida nueva; si el historial del workflow de migración contiene reintentos en el período considerado, el ledger falla cerrado por posible consumo histórico no contabilizado.
+
 ## Evidencia de esta preparación
 
 Las pruebas sintéticas cubren interrupción/reanudación, paginación compuesta, métricas físicas, respuestas desconocidas, cifrado/autenticación del checkpoint, reconciliación, separación pública/privada, control acumulado y el workflow. No se ejecutó Analytics, SQL D1 productivo, exportación, importación real, migración remota, mantenimiento, despliegue ni cron.

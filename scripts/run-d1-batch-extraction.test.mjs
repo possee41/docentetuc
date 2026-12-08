@@ -3,7 +3,19 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 import { recordD1Receipt, verifyFreshD1BatchBudget } from "./run-d1-batch-extraction.mjs";
+
+test("batch execution and unknown recovery reject reruns before accessing D1", () => {
+  for (const command of ["--execute", "--resolve-unknown"]) {
+    const result = spawnSync(process.execPath, ["scripts/run-d1-batch-extraction.mjs", command], {
+      env: { ...process.env, D1_TURSO_EXECUTE: "true", D1_BATCH_EXTRACTION_APPROVED: "true",
+        D1_TURSO_MIGRATION_FREEZE: "true", GITHUB_RUN_ATTEMPT: "2" }, encoding: "utf8",
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /D1_BATCH_FIRST_ATTEMPT_REQUIRED/);
+  }
+});
 
 test("unknown D1 outcomes preserve observed metrics and label the remaining allowance as estimated", async () => {
   const directory = await mkdtemp(join(tmpdir(), "docentetuc-d1-receipt-"));
