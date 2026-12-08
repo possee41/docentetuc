@@ -80,6 +80,9 @@ jobs:
           [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
           [[ "$SOURCE_MODE" == "batch-spool" || "$SOURCE_MODE" == "official-export" ]]
+          if [[ "$MODE" == "migrate" || "$MODE" == "rollback-before-cutover" || "$MODE" == "rollback-after-cutover" ]]; then
+            [[ "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          fi
           if [[ "$RESOLVE_UNKNOWN" == "true" ]]; then
             [[ "$MODE" == "migrate" && "$SOURCE_MODE" == "batch-spool" && "$EXECUTE" == "true" ]]
           fi
@@ -773,7 +776,7 @@ jobs:
           echo "D1 extraction paused ($BATCH_REASON); encrypted checkpoint saved. No import or authority change occurred." >> "$GITHUB_STEP_SUMMARY"
           echo "::notice::Batch checkpoint saved; resume with the same operation ID after a new paired preflight."
       - name: Export or import the completed snapshot and reconcile
-        if: ${{ inputs.resolve_unknown_outcome != true && (inputs.source_mode == 'official-export' || inputs.mode != 'migrate' || steps.restore-checkpoint.outputs.restored_state == 'complete' || steps.batch-extract.outputs.status == 'complete') }}
+        if: ${{ inputs.resolve_unknown_outcome != true && (inputs.source_mode == 'official-export' || steps.restore-checkpoint.outputs.restored_state == 'complete') }}
         env:
           D1_TURSO_APPLY_APPROVED: 'true'
           D1_TURSO_EXECUTE: ${{ inputs.execute }}
@@ -791,6 +794,7 @@ jobs:
           D1_TURSO_MIGRATION_FREEZE: ${{ vars.D1_TURSO_MIGRATION_FREEZE }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.D1_EXPORT_TOKEN }}
           D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
           D1_WRITER_FREEZE_REPORT_FILE: writer-freeze-evidence.json
           D1_EXPORT_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
           D1_DATABASE_NAME: ${{ vars.D1_DATABASE_NAME }}

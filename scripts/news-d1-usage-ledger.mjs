@@ -28,20 +28,23 @@ export function priorD1Usage({ runId, day, workflows = [
   const runGroups = [...configsByFile.entries()].map(([file, configs]) => {
     const runs = api(`actions/workflows/${file}/runs?created=%3E%3D${since}&per_page=100`);
     if (runs.total_count !== runs.workflow_runs.length || runs.total_count >= 100) throw Error("D1_OPERATION_HISTORY_INCOMPLETE");
-    return { configs, workflowRuns: runs.workflow_runs };
+    return { file, configs, workflowRuns: runs.workflow_runs };
   });
   const current = runGroups.flatMap(group => group.workflowRuns).find(r => String(r.id) === runId);
   if (current?.created_at?.slice(0,10) !== day || current.run_attempt !== 1) throw Error("D1_OPERATION_DAY_INVALID");
   const total = {rowsRead:0, rowsWritten:0, tursoRowsReserved:0, tursoRowsReadReserved:0,
     tursoStorageBytesReserved:0, tursoBytesSyncedReserved:0};
   const seen = new Set();
-  for (const { configs, workflowRuns } of runGroups) for (const r of workflowRuns) {
+  for (const { file, configs, workflowRuns } of runGroups) for (const r of workflowRuns) {
     if (seen.has(String(r.id))) continue;
     seen.add(String(r.id));
     if (String(r.id) === runId || r.status === "queued" || r.status === "pending") continue;
     if (r.status !== "completed" || !Number.isFinite(Date.parse(r.updated_at))) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
     if (r.updated_at.slice(0,10) < day) continue;
     if (!Number.isSafeInteger(r.run_attempt) || r.run_attempt < 1) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
+    // Older versions of the full-migration executor did not reject reruns.
+    // Their later attempts cannot safely be inferred from attempt 1 receipts.
+    if (file === "turso-public-catalog-migrate.yml" && r.run_attempt !== 1) throw Error("D1_OPERATION_HISTORY_AMBIGUOUS");
     // The runner rejects GITHUB_RUN_ATTEMPT !== 1 before constructing D1 REST.
     // Account only for attempt 1; later retries cannot consume D1.
     const jobs = api(`actions/runs/${r.id}/attempts/1/jobs?per_page=100`);

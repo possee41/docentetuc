@@ -18,6 +18,13 @@ function ghFor(receipt,{jobs={total_count:1,jobs:[{name:"transfer-page",conclusi
   };
 }
 
+test("bloquea reintentos históricos del workflow de migración cuya medición puede ser incompleta",()=>{
+  const workflows=[{file:"turso-public-catalog-migrate.yml",jobName:"full-d1-migration",stepName:"Extract or resume bounded D1 pages"}];
+  const gh=()=>JSON.stringify({total_count:2,workflow_runs:[nowRun,
+    {id:99,created_at:`${day}T10:00:00Z`,updated_at:`${day}T10:03:00Z`,run_attempt:2,status:"completed"}]});
+  assert.throws(()=>priorD1Usage({runId:"100",day,workflows,gh}),/D1_OPERATION_HISTORY_AMBIGUOUS/);
+});
+
 test("ignora un run confirmado con cero jobs sin descontar uso D1",()=>{
   assert.deepEqual(priorD1Usage({runId:"100",day,gh:ghFor(null,{jobs:{total_count:0,jobs:[]}})}),
     {rowsRead:0,rowsWritten:0,tursoRowsReserved:0,tursoRowsReadReserved:0,tursoStorageBytesReserved:0,tursoBytesSyncedReserved:0});

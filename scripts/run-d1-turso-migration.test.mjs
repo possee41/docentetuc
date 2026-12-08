@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertMigrationExecutionAuthorized, assertPairedBudget, initializePrivateMigrationLedger, migrationReservation, verifyCloudflareExportToken } from "./run-d1-turso-migration.mjs";
+import { assertMigrationExecutionAuthorized, assertPairedBudget, initializePrivateMigrationLedger, migrationReservation, verifyCloudflareExportToken, runOfficialD1ExportMigration } from "./run-d1-turso-migration.mjs";
 import { addTursoMigrationReservation } from "./write-d1-turso-migration-reservation.mjs";
+
+test("migration and recovery reject reruns before reading attestations or connecting", async () => {
+  const sha = "a".repeat(40);
+  for (const mode of ["migrate", "rollback-before-cutover", "rollback-after-cutover"]) {
+    await assert.rejects(runOfficialD1ExportMigration({ env: {
+      D1_TURSO_APPLY_APPROVED: "true", D1_TURSO_EXECUTE: "true", D1_TURSO_MODE: mode,
+      GITHUB_REPOSITORY: "possee41/docentetuc", GITHUB_REF: "refs/heads/candidate/turso-stage7-consolidated-20261202",
+      GITHUB_SHA: sha, CANDIDATE_SHA: sha, OPERATION_ID: "synthetic-operation", GITHUB_RUN_ATTEMPT: "2",
+    } }), /D1_TURSO_FIRST_ATTEMPT_REQUIRED/);
+  }
+});
 
 test("toda migración y rollback exige execute=true explícito", () => {
   for (const mode of ["migrate", "rollback-before-cutover", "rollback-after-cutover"]) {

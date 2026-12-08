@@ -71,7 +71,11 @@ test("full migration uses resumable, metered batch extraction as the default sou
   assert.match(migration,/status == 'error'/);
   assert.match(migration,/TURSO_PRIVATE_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PRIVATE_AUTH_TOKEN \}\}/);
   assert.match(migration,/path: \$\{\{ runner\.temp \}\}\/d1-batch-checkpoint\/upload\//);
-  assert.match(migration,/name: Export or import the completed snapshot and reconcile[\s\S]*?steps\.batch-extract\.outputs\.status == 'complete'/);
+  const importStep=migration.split("- name: Export or import the completed snapshot and reconcile")[1]?.split("- uses: actions/upload-artifact")[0]||"";
+  assert.match(importStep,/steps\.restore-checkpoint\.outputs\.restored_state == 'complete'/);
+  assert.doesNotMatch(importStep,/steps\.batch-extract\.outputs\.status == 'complete'/);
+  assert.match(importStep,/D1_DATABASE_ID: \$\{\{ vars\.D1_DATABASE_ID \}\}/);
+  assert.match(identity,/MODE" == "migrate" \|\| "\$MODE" == "rollback-before-cutover" \|\| "\$MODE" == "rollback-after-cutover"[\s\S]*?GITHUB_RUN_ATTEMPT" == "1"/);
   assert.match(migration,/name: Resolve unknown D1 outcome and charge remaining operation allowance/);
   assert.match(workflow,/resolve_unknown_outcome:[\s\S]*default: false[\s\S]*type: boolean/);
   assert.match(migration,/name: Extract or resume bounded D1 pages/);
