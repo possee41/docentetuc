@@ -121,6 +121,9 @@ test("batch-preflight pairs one 100k D1 batch with the full migration Turso rese
   assert.match(cloudflare,/REQUIRE_CLOUDFLARE_PRIOR_RESERVATION: 'true'/);
   assert.match(cloudflare,/CLOUDFLARE_PRIOR_RESERVATION_SETUP: \$\{\{ steps\.prior-usage\.outcome \}\}/);
   assert.match(turso,/Add full-migration reservation to delayed-usage reserves/);
+  const tursoAttestationStep=turso.split("- name: Read and attest live organization-wide Turso resources")[1]?.split("- uses: actions/upload-artifact")[0]||"";
+  assert.match(tursoAttestationStep,/D1_TURSO_MAX_ROWS: \$\{\{ vars\.D1_TURSO_MAX_ROWS \}\}/);
+  assert.match(tursoAttestationStep,/D1_TURSO_MAX_BYTES: \$\{\{ vars\.D1_TURSO_MAX_BYTES \}\}/);
   assert.match(turso,/REQUIRE_TURSO_MIGRATION_RESERVATION: \$\{\{ inputs\.mode != 'catalog' \}\}/);
   assert.match(turso,/TURSO_MIGRATION_RESERVATION_SETUP: \$\{\{ steps\.migration-reservation\.outcome \}\}/);
   assert.match(paired,/verify-provider-preflight-pair\.mjs/);
