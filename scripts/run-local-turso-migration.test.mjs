@@ -99,3 +99,19 @@ test("migration diagnostics report stages and allowed codes without provider mes
     return true;
   });
 });
+
+test("private initialization reports the failing step without exposing provider details", async () => {
+  const secret = "synthetic-credential-must-not-appear";
+  const client = {
+    execute: async () => ({ rows: [] }),
+    executeMultiple: async () => { throw Object.assign(new Error(`provider payload ${secret}`), { code: "SQLITE_BUSY" }); },
+  };
+  await assert.rejects(initializePrivateMigrationLedger(client), error => {
+    const report = safeMigrationErrorReport(error);
+    assert.equal(report.stage, "private_schema_migrations");
+    assert.equal(report.category, "provider");
+    assert.equal(report.code, "SQLITE_BUSY");
+    assert.equal(JSON.stringify(report).includes(secret), false);
+    return true;
+  });
+});
