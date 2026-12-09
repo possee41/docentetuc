@@ -11,6 +11,7 @@ import { verifyProviderPreflightPair } from "./verify-provider-preflight-pair.mj
 import { markD1TursoCutover, readD1MigrationState, rollbackAfterCutover, rollbackBeforeCutover, runD1TursoMigration } from "./d1-turso-migration-runner.mjs";
 import { createD1Rest } from "./d1-rest.mjs";
 import { verifyD1WriterFreeze } from "./verify-d1-writer-freeze.mjs";
+import { PRIVATE_SOURCE_ARCHIVE_SCHEMA } from "./private-source-archive-schema.mjs";
 
 const fail = code => { throw new Error(code); };
 const required = (name, env = process.env) => { const value = env[name]; if (!value) fail(`MIGRATION_CONFIG_MISSING_${name}`); return value; };
@@ -62,12 +63,17 @@ export async function initializePrivateMigrationLedger(client, readMigration = p
     const triggers = await client.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_private_news_%'");
     if (!core.every(name => names.has(name)) || !names.has("d1_migration_receipts") || !triggers.rows.length ||
       triggers.rows.some(row => !String(row.sql || "").includes("d1_migration_runs WHERE status='importing'"))) fail("D1_MIGRATION_PRIVATE_SCHEMA_PARTIAL");
+    if (!names.has("juntas_document_revisions") || !names.has("sync_state")) {
+      await client.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA);
+      return { initialized: true, mode: "additive-archive-upgrade" };
+    }
     return { initialized: false, mode: "already-ready" };
   }
   const migrations = names.size === 0 ? ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql"]
     : core.every(name => names.has(name)) ? ["0005_d1_migration_control.sql"] : null;
   if (!migrations) fail("D1_MIGRATION_PRIVATE_SCHEMA_PARTIAL");
   for (const file of migrations) await client.executeMultiple(await readMigration(file));
+  await client.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA);
   if (names.size === 0) {
     // These rows are migration defaults, not imported account state. Removing
     // them only on a newly empty destination lets the source snapshot supply

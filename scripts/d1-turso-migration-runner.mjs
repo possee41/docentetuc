@@ -131,6 +131,9 @@ export async function runD1TursoMigration({ source, targets, ledger, operationId
     await beforeReconcile?.({ operationId, sourceSha256, cumulativeRows, cumulativeBytes });
     const reconciliation = await reconcileD1Export(source, targets);
     if (!reconciliation.ok) fail("D1_MIGRATION_RECONCILIATION_FAILED");
+    for (const target of [targets.public, targets.private]) {
+      if ((await query(target, "PRAGMA foreign_key_check")).length) fail("D1_MIGRATION_TARGET_FOREIGN_KEYS_INVALID");
+    }
     const timestamp = new Date(now()).toISOString();
     await execute(ledger, `UPDATE d1_migration_runs SET status='reconciled',cursor=NULL,lease_owner=NULL,lease_until=NULL,updated_at=?
       WHERE operation_id=? AND status='importing' AND lease_owner=?`, [timestamp, operationId, owner]);

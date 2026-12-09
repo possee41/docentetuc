@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createClient } from "@libsql/client";
 import { runD1TursoMigration } from "./d1-turso-migration-runner.mjs";
+import { PRIVATE_SOURCE_ARCHIVE_SCHEMA } from "./private-source-archive-schema.mjs";
 import { buildD1BatchPageQuery, createD1BatchQuerySource, createSqliteD1BatchSpool, openCompletedD1BatchSnapshot, runD1BatchExtraction } from "./d1-batch-extraction.mjs";
 
 const limits = { maxRows: 20, maxBytes: 100_000, maxRowsRead: 500, maxRowsThisRun: 20, maxBytesThisRun: 100_000,
@@ -192,6 +193,7 @@ test("batch extraction feeds the reanudable importer for both stores without cop
     await rm(folder, { recursive: true, force: true });
   });
   for (const file of privateMigrations) await privateDb.executeMultiple(await readFile(new URL(`turso/private-migrations/${file}`, root), "utf8"));
+  await privateDb.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA);
   for (const file of publicMigrations) await publicDb.executeMultiple(await readFile(new URL(`turso/migrations/${file}`, root), "utf8"));
 
   const sourceRows = {
@@ -241,7 +243,7 @@ test("batch extraction feeds the reanudable importer for both stores without cop
       assert.equal(migrated.status, "reconciled");
       assert.equal(migrated.reconciliation.ok, true);
       assert.equal(Number((await privateDb.execute('SELECT count(*) AS n FROM "user"')).rows[0].n), 1);
-      assert.equal(Number((await privateDb.execute("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='sync_state'")).rows[0].n), 0);
+      assert.equal(Number((await privateDb.execute("SELECT count(*) AS n FROM sync_state")).rows[0].n), 1);
       assert.equal(Number((await publicDb.execute("SELECT count(*) AS n FROM sync_state")).rows[0].n), 1);
       assert.equal((await publicDb.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='user'")).rows.length, 0);
       assert.equal(JSON.stringify((await publicDb.execute("SELECT * FROM sync_state")).rows).includes("private@example.invalid"), false);

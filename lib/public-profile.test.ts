@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -47,7 +48,7 @@ test("los 24 assets son WebP compactos y el fallback genérico se usa si una ima
   assert.equal(files.length, 24);
   for (const avatarId of PUBLIC_AVATAR_IDS) {
     const file = `${avatarId}.webp`;
-    const path = `${avatarDirectory}\\${file}`;
+    const path = join(avatarDirectory, file);
     const header = readFileSync(path).subarray(0, 12);
     assert.equal(header.subarray(0, 4).toString("ascii"), "RIFF");
     assert.equal(header.subarray(8, 12).toString("ascii"), "WEBP");

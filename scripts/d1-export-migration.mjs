@@ -35,8 +35,8 @@ const PRIVATE_TABLES = [...new Set([
   ...Object.entries(D1_TABLE_GROUPS)
     .filter(([group]) => !["public_and_mixed_catalogs"].includes(group))
     .flatMap(([, tables]) => tables),
-  "news_items", "news_sources",
-])].filter(name => !DERIVED_TABLES.has(name) && !["sync_state", "turso_catalog_transfer_state"].includes(name));
+  "news_items", "news_sources", "juntas_document_revisions",
+])].filter(name => !DERIVED_TABLES.has(name) && name !== "turso_catalog_transfer_state");
 const PUBLIC_NEWS_FIELDS = new Set(["id", "news_item_id", "publication_id", "origin_publication_id", "status", "editorial_title", "editorial_summary", "editorial_body", "topic", "relevance", "featured", "valid_from", "valid_until", "published_at", "replaced_by_news_id", "hero_image_url", "hero_image_alt", "hero_image_credit", "hero_image_source_url", "hero_image_rights_note", "hero_image_rights_url", "created_at", "updated_at", "source_name", "source_title", "url", "normalized_url", "source_type", "is_primary", "position", "source_published_at"]);
 const SENSITIVE_KEY = /(user|account|profile|email|phone|dni|password|token|cookie|session|saved|agenda|notification|reminder|designation|private|teacher|person|actor|approved_by|created_by)/i;
 const SENSITIVE_TEXT = /\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b|\b(?:dni|cuil|cuit|tel(?:éfono)?|celular)\s*(?:n[º°o]?\s*)?[:#-]?\s*\d{7,}\b/i;
@@ -207,8 +207,14 @@ function projectionRows(source, target, table, owner, privateSourceRows = null) 
 }
 
 function compareRows(sourceRows, targetRows, columns) {
+  // Ordering by just the first column is not deterministic when it repeats
+  // (for example, a user's multiple saved publications). Compare complete
+  // canonical rows, retaining duplicate rows and their value types.
   const sort = rows => rows.map(row => Object.fromEntries(columns.map(column => [column, row[column] ?? null])))
-    .sort((a, b) => String(Object.values(a)[0]).localeCompare(String(Object.values(b)[0])));
+    .sort((a, b) => {
+      const left = stableJson(a), right = stableJson(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
   return hashRows(sort(sourceRows)) === hashRows(sort(targetRows));
 }
 
@@ -430,6 +436,17 @@ export async function reconcileTursoWritesToD1(source, targets, d1, { authorizeB
   await authorizeBudget({ phase: "turso-to-d1-scan", rowsReadMax: maxRowsScanned });
   let rowsScanned = 0;
   for (const [table, { owner, item }] of canonical) {
+    // The private archive preserves the complete source, but it is not a
+    // reverse-sync of subsequent public writes. Never silently prefer the
+    // archived copy over changed public state during post-cutover rollback.
+    if (owner === "private" && ["juntas_document_revisions", "sync_state"].includes(table)) {
+      const publicProjection = projectionRows(source, targets.public, table, "public");
+      const currentPublic = await queryRows(targets.public, `SELECT ${publicProjection.columns.map(quote).join(",")} FROM ${quote(table)}`);
+      rowsScanned += publicProjection.rows.length + currentPublic.length;
+      if (rowsScanned > maxRowsScanned) fail("D1_ROLLBACK_READ_CAP_EXCEEDED");
+      if (!compareRows(publicProjection.rows, currentPublic, publicProjection.columns))
+        fail(`D1_ROLLBACK_PUBLIC_ARCHIVE_RECONCILIATION_REQUIRED_${table.toUpperCase()}`);
+    }
     const baselineFull = source.prepare(`SELECT * FROM ${quote(table)}`).all();
     const projection = projectionRows(source, targets[owner], item.table, owner, baselineFull);
     const columns = projection.columns;
