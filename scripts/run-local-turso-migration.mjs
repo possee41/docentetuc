@@ -12,6 +12,7 @@ import { initializePrivateMigrationLedger, migrationReservation } from "./run-d1
 import { verifyD1WriterFreeze } from "./verify-d1-writer-freeze.mjs";
 import { tursoUsageAllowsPreflight } from "./turso-plan.mjs";
 import { D1_TABLE_GROUPS } from "./audit-d1-sql-export.mjs";
+import { migrationStage, safeMigrationErrorReport } from "./migration-safe-error.mjs";
 
 const execFile = promisify(execFileCallback);
 const fail = code => { throw new Error(code); };
@@ -96,44 +97,47 @@ export async function runLocalTursoMigration(env = process.env, dependencies = {
       publicHost.hostname === privateHost.hostname) fail("LOCAL_MIGRATION_TARGETS_INVALID");
   const publicToken = required(env, "TURSO_PUBLIC_AUTH_TOKEN"), privateToken = required(env, "TURSO_PRIVATE_AUTH_TOKEN");
   if (publicToken === privateToken) fail("LOCAL_MIGRATION_TARGET_CREDENTIALS_NOT_SEPARATE");
-  const source = await openVerifiedLocalExport(file, sha, Number(maxBytes));
+  const source = await migrationStage("source_open", () => openVerifiedLocalExport(file, sha, Number(maxBytes)));
   let publicClient, privateClient;
   try {
-    await (dependencies.verifyRepository || verifyRepository)(env);
+    await migrationStage("repository", () => (dependencies.verifyRepository || verifyRepository)(env));
     const reservation = migrationReservation({ maxRows: Number(maxRows), maxBytes: Number(maxBytes) });
     const freezeEnv = { ...env, GITHUB_REPOSITORY: "possee41/docentetuc",
       GITHUB_REF: "refs/heads/candidate/turso-stage7-consolidated-20261202",
       GITHUB_SHA: env.CANDIDATE_SHA, GITHUB_RUN_ID: "0" };
     const freeze = () => (dependencies.verifyFreeze || verifyD1WriterFreeze)({ env: freezeEnv });
     const budget = () => (dependencies.checkBudget || checkBudget)(env, reservation);
-    await budget();
-    await freeze();
+    await migrationStage("turso_budget", budget);
+    await migrationStage("writer_freeze", freeze);
     const client = dependencies.createClient || createClient;
     publicClient = client({ url: publicUrl, authToken: publicToken });
     privateClient = client({ url: privateUrl, authToken: privateToken });
-    await publicClient.execute("SELECT 1");
-    await privateClient.execute("SELECT 1");
-    const publicNames = new Set((await publicClient.execute("SELECT name FROM sqlite_master WHERE type='table'")).rows.map(row => String(row.name)));
+    await migrationStage("public_connection", () => publicClient.execute("SELECT 1"));
+    await migrationStage("private_connection", () => privateClient.execute("SELECT 1"));
+    const publicNames = new Set((await migrationStage("public_schema", () => publicClient.execute("SELECT name FROM sqlite_master WHERE type='table'"))).rows.map(row => String(row.name)));
     const privateOnly = new Set([...D1_TABLE_GROUPS.identity, ...D1_TABLE_GROUPS.personal,
       ...D1_TABLE_GROUPS.community, ...D1_TABLE_GROUPS.editorial_private.filter(name => name !== "news_sync_status"),
       ...D1_TABLE_GROUPS.operational.filter(name => !["sync_state", "turso_catalog_transfer_state", "juntas_import_checkpoint"].includes(name)),
       "d1_migration_runs", "d1_migration_receipts"]);
     if ([...privateOnly].some(name => publicNames.has(name))) fail("LOCAL_MIGRATION_PUBLIC_PRIVATE_SCHEMA_COLLISION");
-    const schema = await publicClient.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('news_items','news_sources')");
+    const schema = await migrationStage("public_schema", () => publicClient.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('news_items','news_sources')"));
     if (schema.rows.length !== 2) fail("LOCAL_MIGRATION_PUBLIC_SCHEMA_NOT_INITIALIZED");
-    await initializePrivateMigrationLedger(privateClient);
+    await migrationStage("private_initialization", () => initializePrivateMigrationLedger(privateClient));
     let lastCheck = Date.now();
     const guard = async () => {
       if (Date.now() - lastCheck >= 5 * 60_000) {
-        await budget();
-        await freeze();
+        await migrationStage("turso_budget", budget);
+        await migrationStage("writer_freeze", freeze);
         lastCheck = Date.now();
       }
     };
-    const result = await runD1TursoMigration({ source, targets: { public: publicClient, private: privateClient },
+    const result = await migrationStage("migration", () => runD1TursoMigration({ source, targets: { public: publicClient, private: privateClient },
       ledger: privateClient, operationId, owner: `local-${randomUUID()}`, authorized: true,
       maxCumulativeRows: Number(maxRows), maxCumulativeBytes: Number(maxBytes),
-      authorizeBatch: guard, beforeReconcile: async () => { await budget(); await freeze(); } });
+      authorizeBatch: guard, beforeReconcile: async () => {
+        await migrationStage("turso_budget", budget);
+        await migrationStage("writer_freeze", freeze);
+      } }));
     return { status: result.status, rows: result.rows, bytes: result.bytes, pages: result.pages,
       sourceSha256: result.sourceSha256, credentialValuesIncluded: false };
   } finally { source.close(); publicClient?.close(); privateClient?.close(); }
@@ -142,7 +146,7 @@ export async function runLocalTursoMigration(env = process.env, dependencies = {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try { console.log(JSON.stringify(await runLocalTursoMigration())); }
   catch (error) {
-    console.error(/^[A-Z0-9_:+-]{1,160}$/.test(error?.message || "") ? error.message : "LOCAL_MIGRATION_FAILED");
+    console.error(JSON.stringify(safeMigrationErrorReport(error)));
     process.exitCode = 1;
   }
 }

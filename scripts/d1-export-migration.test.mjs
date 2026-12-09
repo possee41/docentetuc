@@ -8,6 +8,7 @@ import { appendD1MigrationReceipt, fingerprintD1Export, importD1ExportPage, open
 import { markD1TursoCutover, readD1MigrationState, rollbackAfterCutover, rollbackBeforeCutover, runD1TursoMigration } from "./d1-turso-migration-runner.mjs";
 import { D1_TABLE_GROUPS } from "./audit-d1-sql-export.mjs";
 import { PRIVATE_SOURCE_ARCHIVE_SCHEMA } from "./private-source-archive-schema.mjs";
+import { initializePrivateMigrationLedger } from "./run-d1-turso-migration.mjs";
 
 const root = new URL("../", import.meta.url);
 const privateMigrations = ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql"];
@@ -21,7 +22,9 @@ async function target(files, folder) {
 }
 
 async function completeVersionedSchemaDump(targets) {
-  const publicOnly = new Set(["publications", "sync_state", "juntas_document_revisions", "turso_catalog_transfer_state"]);
+  // D1 contains the full private archive shape, not the narrower public copy
+  // (which also has projection-only columns such as projection_hash).
+  const publicOnly = new Set(["publications", "turso_catalog_transfer_state"]);
   const names = [...new Set(Object.values(D1_TABLE_GROUPS).flat())].sort();
   const sql = ["PRAGMA foreign_keys=OFF;"];
   for (const name of names) {
@@ -86,6 +89,27 @@ test("full synthetic D1 table inventory is generated from versioned Turso schema
   source.close();
   await privateDb.close();
   await publicDb.close();
+});
+
+test("full synthetic inventory imports and reconciles against an initialized empty private target", async () => {
+  const privateDb = createClient({ url: "file::memory:" });
+  const publicDb = await target(publicMigrations, "migrations");
+  const targets = { private: privateDb, public: publicDb };
+  try {
+    await initializePrivateMigrationLedger(privateDb);
+    assert.equal((await initializePrivateMigrationLedger(privateDb)).mode, "already-ready");
+    const source = openD1SqlExport(`${await completeVersionedSchemaDump(targets)}\n${dump.slice(dump.indexOf("INSERT INTO"))}`);
+    try {
+      const result = await runD1TursoMigration({ source, targets, ledger: privateDb,
+        operationId: "synthetic-full-inventory", owner: "synthetic", authorized: true,
+        maxCumulativeRows: 1000, maxCumulativeBytes: 10_000_000, authorizeBatch: async () => {} });
+      assert.equal(result.status, "reconciled");
+      assert.equal(result.reconciliation.tables, 64);
+      assert.ok(result.rows > 0);
+      assert.equal((await privateDb.execute("PRAGMA foreign_key_check")).rows.length, 0);
+      assert.equal((await publicDb.execute("PRAGMA foreign_key_check")).rows.length, 0);
+    } finally { source.close(); }
+  } finally { privateDb.close(); publicDb.close(); }
 });
 
 test("official D1 dump imports resumably with private records and safe public projections", async () => {

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { createClient } from "@libsql/client";
 import { openVerifiedLocalExport, assertLocalTursoBudget, runLocalTursoMigration } from "./run-local-turso-migration.mjs";
+import { initializePrivateMigrationLedger } from "./run-d1-turso-migration.mjs";
+import { migrationStage, safeMigrationErrorReport } from "./migration-safe-error.mjs";
 
 test("local source requires private regular file, correct hash and audit", async () => {
   const dir = await mkdtemp(join(tmpdir(), "local-export-test-"));
@@ -65,6 +67,8 @@ test("local source uses the durable importer and fails closed on a denied freeze
     for (const file of ["0001_public_catalog.sql", "0002_full_public_catalog.sql", "0002_public_news_sync_status.sql",
       "0003_public_catalog_source_health.sql", "0004_catalog_transfer_state.sql"])
       await publicDb.executeMultiple(await readFile(new URL(`../turso/migrations/${file}`, import.meta.url), "utf8"));
+    assert.equal((await initializePrivateMigrationLedger(privateDb)).mode, "new-private-target");
+    assert.equal((await initializePrivateMigrationLedger(privateDb)).mode, "already-ready");
     let freezes = 0, budgets = 0;
     const result = await runLocalTursoMigration(env, { verifyRepository: async () => {},
       checkBudget: async () => { budgets++; }, verifyFreeze: async () => { freezes++; },
@@ -74,4 +78,24 @@ test("local source uses the durable importer and fails closed on a denied freeze
     assert.equal(freezes, 2);
     assert.equal(budgets, 2);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("migration diagnostics report stages and allowed codes without provider messages or values", async () => {
+  const secret = "private-token-abc";
+  const provider = Object.assign(new Error(`SQL ${secret}`), { code: "SQLITE_CONSTRAINT" });
+  await assert.rejects(migrationStage("ledger_claim", async () => { throw provider; }), error => {
+    const report = safeMigrationErrorReport(error);
+    assert.deepEqual(report, { status: "failed", stage: "ledger_claim", category: "provider",
+      code: "SQLITE_CONSTRAINT", providerCode: "SQLITE_CONSTRAINT", credentialValuesIncluded: false });
+    assert.equal(JSON.stringify(report).includes(secret), false);
+    return true;
+  });
+  await assert.rejects(migrationStage("import_page", async () => {
+    throw new Error(`D1_EXPORT_TARGET_COLUMN_MISSING_${secret}`);
+  }), error => {
+    const report = safeMigrationErrorReport(error);
+    assert.equal(report.code, "D1_EXPORT_TARGET_COLUMN_MISSING");
+    assert.equal(JSON.stringify(report).includes(secret), false);
+    return true;
+  });
 });
