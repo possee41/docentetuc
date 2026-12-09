@@ -7,7 +7,7 @@ const blocked = (code) => Response.json({ error: code }, {
 
 export function tursoActivationResponse(request, environment) {
   const path = new URL(request.url).pathname;
-  if (environment.DOCENTETUC_MAINTENANCE_MODE === "true" && path.startsWith("/api/")) return blocked("MAINTENANCE_MODE");
+  if (environment.DOCENTETUC_MAINTENANCE_MODE === "true") return blocked("MAINTENANCE_MODE");
   let backend;
   try { backend = configuredDatabaseBackend(environment); } catch { return blocked("DATABASE_UNAVAILABLE"); }
   if (backend !== "turso" || environment.TURSO_PRODUCTION_ENABLED === "true") return null;

@@ -55,6 +55,7 @@ jobs:
       - name: Test bounded Cloudflare read-only modes
         run: >-
           node --test scripts/inventory-cloudflare-workers.test.mjs
+          scripts/d1-account-inventory.test.mjs
           scripts/probe-d1-analytics.test.mjs
           scripts/observe-d1-analytics.test.mjs
           scripts/diagnose-cloudflare-readonly.test.mjs

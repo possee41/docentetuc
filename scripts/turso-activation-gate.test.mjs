@@ -21,9 +21,13 @@ test("cierra autenticación, datos privados y todas las mutaciones hasta la acti
   assert.equal(tursoScheduledActivationClosed(env), true);
 });
 
-test("el mantenimiento bloquea las API incluso con Turso ya habilitado y pausa cron", async () => {
+test("el mantenimiento bloquea API y rutas no API antes de ejecutar la aplicación y pausa cron", async () => {
   const frozen = { ...env, TURSO_PRODUCTION_ENABLED: "true", DOCENTETUC_MAINTENANCE_MODE: "true" };
-  assert.deepEqual(await tursoActivationResponse(request("/api/public-app"), frozen)?.json(), { error: "MAINTENANCE_MODE" });
+  for (const path of ["/api/public-app", "/", "/noticias", "/_next/data/example.json"]) {
+    const response = tursoActivationResponse(request(path), frozen);
+    assert.equal(response?.status, 503, path);
+    assert.deepEqual(await response?.json(), { error: "MAINTENANCE_MODE" });
+  }
   assert.equal(tursoScheduledActivationClosed(frozen), true);
 });
 

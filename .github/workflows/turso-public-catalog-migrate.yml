@@ -19,7 +19,7 @@ on:
         required: true
         default: catalog
         type: choice
-        options: [diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
+        options: [diagnose, batch-preflight, worker-inventory, account-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
       analytics_probe_confirmed:
         description: Explicitly confirm exactly one production read-only SELECT 1 to the configured D1 database
         required: true
@@ -91,7 +91,7 @@ jobs:
             [[ "$GITHUB_RUN_ATTEMPT" == "1" ]]
           elif [[ "$MODE" == "d1-analytics-observe" ]]; then
             [[ "$EXECUTE" == "false" && "$ANALYTICS_OBSERVATION_CONFIRMED" == "true" ]]
-          elif [[ "$MODE" == "diagnose" || "$MODE" == "worker-inventory" || "$MODE" == "worker-domains" ]]; then
+          elif [[ "$MODE" == "diagnose" || "$MODE" == "worker-inventory" || "$MODE" == "account-inventory" || "$MODE" == "worker-domains" ]]; then
             [[ "$EXECUTE" == "false" ]]
           elif [[ "$MODE" == "batch-preflight" ]]; then
             [[ "$EXECUTE" == "false" && "$SOURCE_MODE" == "batch-spool" && "$BATCH_PREFLIGHT_CONFIRMED" == "true" ]]
@@ -105,7 +105,7 @@ jobs:
           fi
 
   cloudflare-preflight:
-    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe'
+    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'account-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe'
     needs: identity
     outputs:
       d1_prior_rows_read: ${{ steps.prior-usage.outputs.d1_prior_rows_read }}
@@ -149,7 +149,7 @@ jobs:
           retention-days: 1
 
   turso-preflight:
-    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe' }}
+    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'account-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe' }}
     needs: [identity, cloudflare-preflight]
     outputs:
       migration_reservation_setup: ${{ steps.migration-reservation.outcome }}
@@ -205,7 +205,7 @@ jobs:
           retention-days: 1
 
   paired-preflight:
-    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe'
+    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'account-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe'
     needs: [identity, cloudflare-preflight, turso-preflight]
     runs-on: ubuntu-latest
     steps:
@@ -434,6 +434,31 @@ jobs:
         env:
           DIAGNOSTIC_OUTCOME: ${{ steps.diagnostic.outcome }}
         run: test "$DIAGNOSTIC_OUTCOME" = success
+
+  account-inventory:
+    if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'account-inventory' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-cloudflare-read
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Read account D1 and Worker metadata
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_READ_ACCOUNT_ID }}
+          D1_TURSO_EXECUTE: 'false'
+          D1_ACCOUNT_INVENTORY_REPORT_FILE: account-inventory.json
+        run: node scripts/d1-account-inventory.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('account-inventory.json') != '' }}
+        with:
+          name: account-inventory-${{ github.run_id }}
+          path: account-inventory.json
+          retention-days: 30
 
   worker-inventory:
     if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'worker-inventory' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}

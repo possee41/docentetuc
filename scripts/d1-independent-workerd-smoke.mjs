@@ -355,7 +355,7 @@ try {
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
   });
   const frozenHome = await fetchWithTimeout(frozenWorker, "https://docentetuc.local/");
-  assert.equal(frozenHome.status, 200, "the maintenance gate leaves the static public shell available");
+  assert.equal(frozenHome.status, 503, "maintenance blocks the public shell before the application can access a database");
   const frozenNews = await fetchWithTimeout(frozenWorker, "https://docentetuc.local/api/news");
   assert.equal(frozenNews.status, 503, "maintenance rejects API reads before accessing either database");
   const frozenWrite = await fetchWithTimeout(frozenWorker, "https://docentetuc.local/api/app", {
