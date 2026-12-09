@@ -59,6 +59,8 @@ jobs:
           scripts/observe-d1-analytics.test.mjs
           scripts/diagnose-cloudflare-readonly.test.mjs
           scripts/turso-batch-workflow.test.mjs
+      - name: Test local export migration and recovery
+        run: pnpm test:d1-export-migration
       - name: Build production Worker bundle
         run: pnpm build
       - name: Smoke test independent Worker under Workerd without D1

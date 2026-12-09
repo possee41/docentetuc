@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createClient } from "@libsql/client";
-import { appendD1MigrationReceipt, fingerprintD1Export, importD1ExportPage, openD1SqlExport, prepareD1ExportMigration, reconcileD1Export, rollbackD1ExportImport } from "./d1-export-migration.mjs";
+import { appendD1MigrationReceipt, fingerprintD1Export, importD1ExportPage, openD1SqlExport, prepareD1ExportMigration, reconcileD1Export, reconcileTursoWritesToD1, rollbackD1ExportImport } from "./d1-export-migration.mjs";
 import { markD1TursoCutover, readD1MigrationState, rollbackAfterCutover, rollbackBeforeCutover, runD1TursoMigration } from "./d1-turso-migration-runner.mjs";
 import { D1_TABLE_GROUPS } from "./audit-d1-sql-export.mjs";
+import { PRIVATE_SOURCE_ARCHIVE_SCHEMA } from "./private-source-archive-schema.mjs";
 
 const root = new URL("../", import.meta.url);
 const privateMigrations = ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql"];
@@ -15,6 +16,7 @@ const publicMigrations = ["0001_public_catalog.sql", "0002_full_public_catalog.s
 async function target(files, folder) {
   const client = createClient({ url: "file::memory:" });
   for (const file of files) await client.executeMultiple(await readFile(new URL(`turso/${folder}/${file}`, root), "utf8"));
+  if (folder === "private-migrations") await client.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA);
   return client;
 }
 
@@ -75,7 +77,7 @@ test("full synthetic D1 table inventory is generated from versioned Turso schema
   const source = openD1SqlExport(await completeVersionedSchemaDump(targets));
   const prepared = await prepareD1ExportMigration(source, targets);
   const sourceTables = new Set(Object.values(D1_TABLE_GROUPS).flat());
-  assert.equal(prepared.plan.length, sourceTables.size - 1 + 5, "one derived table is omitted and five ownership projections are duplicated");
+  assert.equal(prepared.plan.length, sourceTables.size - 1 + 7, "one derived table is omitted and seven ownership projections are duplicated");
   assert.ok(prepared.plan.some(item => item.owner === "private" && item.table === "external_publication_events"));
   assert.ok(prepared.plan.some(item => item.owner === "public" && item.table === "sync_state"));
   assert.ok(prepared.plan.some(item => item.owner === "public" && item.table === "turso_catalog_transfer_state"));
@@ -143,6 +145,57 @@ test("official D1 dump imports resumably with private records and safe public pr
   await privateDb.close();
   await publicDb.close();
   await rm(receiptDir, { recursive: true, force: true });
+});
+
+test("reconciliation is independent of ordering when composite keys share their first column", async () => {
+  const source = openD1SqlExport(`${dump}
+    CREATE TABLE saved_publications (user_id TEXT NOT NULL, publication_id TEXT NOT NULL, in_agenda INTEGER NOT NULL DEFAULT 0, followed INTEGER NOT NULL DEFAULT 0, saved_at TEXT NOT NULL, agenda_at TEXT, agenda_notes TEXT NOT NULL DEFAULT '', agenda_reminder_at TEXT, agenda_reminder_notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, publication_id));
+    INSERT INTO saved_publications (user_id,publication_id,saved_at) VALUES ('u1','z','2026-01-01'),('u1','a','2026-01-01');
+  `);
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  await privateDb.execute("DELETE FROM fdci_import_checkpoint");
+  const targets = { private: privateDb, public: publicDb };
+  let cursor = null;
+  do {
+    const page = await importD1ExportPage(source, targets, { cursor, rowLimit: 100, beforeWrite: async () => {} });
+    cursor = page.cursor;
+  } while (cursor);
+  assert.equal((await reconcileD1Export(source, targets)).ok, true);
+  await privateDb.execute("UPDATE saved_publications SET followed=1 WHERE publication_id='a'");
+  await assert.rejects(reconcileD1Export(source, targets), /D1_EXPORT_RECONCILIATION_MISMATCH_SAVED_PUBLICATIONS/);
+  source.close();
+  await privateDb.close();
+  await publicDb.close();
+});
+
+test("unsafe junta snapshots and full sync state are retained privately, not leaked publicly", async () => {
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  const ddl = async (db, name) => (await db.execute({ sql: "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", args: [name] })).rows[0].sql;
+  const source = openD1SqlExport(`${await ddl(publicDb, "publications")};
+    ${await ddl(privateDb, "juntas_document_revisions")};
+    ${await ddl(privateDb, "sync_state")};
+    INSERT INTO publications(id,source,external_id,kind,category,title,official_url,content_hash)
+      VALUES('synthetic','Padrones y Comunicados','synthetic','junta','synthetic','Synthetic','https://example.invalid','hash');
+    INSERT INTO juntas_document_revisions VALUES(1,'synthetic','hash','2026-01-01','{"email":"synthetic@example.invalid"}');
+    INSERT INTO sync_state(source,synced_at,error) VALUES('synthetic','2026-01-01','synthetic private error');`);
+  const targets = { private: privateDb, public: publicDb };
+  let cursor = null;
+  do {
+    const page = await importD1ExportPage(source, targets, { cursor, rowLimit: 100, beforeWrite: async () => {} });
+    cursor = page.cursor;
+  } while (cursor);
+  assert.equal((await privateDb.execute("SELECT count(*) AS n FROM juntas_document_revisions")).rows[0].n, 1);
+  assert.equal((await publicDb.execute("SELECT count(*) AS n FROM juntas_document_revisions")).rows[0].n, 0);
+  assert.equal((await privateDb.execute("SELECT error FROM sync_state")).rows[0].error, "synthetic private error");
+  assert.equal((await reconcileD1Export(source, targets)).ok, true);
+  await publicDb.execute("UPDATE sync_state SET sync_status='changed'");
+  await assert.rejects(reconcileTursoWritesToD1(source, targets, {}, { authorizeBudget: async () => {}, maxRowsScanned: 1000 }),
+    /D1_ROLLBACK_PUBLIC_ARCHIVE_RECONCILIATION_REQUIRED_SYNC_STATE/);
+  source.close();
+  await privateDb.close();
+  await publicDb.close();
 });
 
 test("refuses cumulative budget overflow and broken source foreign keys", async () => {
