@@ -112,6 +112,37 @@ test("full synthetic inventory imports and reconciles against an initialized emp
   } finally { privateDb.close(); publicDb.close(); }
 });
 
+test("reconciliation retries a closed HTTP socket once, but not other errors", async () => {
+  const source = openD1SqlExport(`CREATE TABLE "user" (id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,
+    emailVerified INTEGER NOT NULL DEFAULT 0,image TEXT,createdAt DATE NOT NULL,updatedAt DATE NOT NULL);
+    INSERT INTO "user" (id,name,email,createdAt,updatedAt) VALUES ('synthetic','Synthetic','synthetic@example.invalid','2026-01-01','2026-01-01');`);
+  const privateDb = await target(privateMigrations, "private-migrations");
+  const publicDb = await target(publicMigrations, "migrations");
+  try {
+    await privateDb.execute({ sql: `INSERT INTO "user"(id,name,email,createdAt,updatedAt) VALUES(?,?,?,?,?)`,
+      args: ["synthetic", "Synthetic", "synthetic@example.invalid", "2026-01-01", "2026-01-01"] });
+    const socket = () => Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_SOCKET" } });
+    const wrap = (failure, count) => new Proxy(privateDb, { get(db, property) {
+      if (property === "execute") return async statement => {
+        if (typeof statement === "object" && statement.sql.startsWith('SELECT "id"') && count.calls++ < count.failures)
+          throw failure();
+        return db.execute(statement);
+      };
+      const value = Reflect.get(db, property, db);
+      return typeof value === "function" ? value.bind(db) : value;
+    } });
+    const once = { calls: 0, failures: 1 };
+    assert.equal((await reconcileD1Export(source, { public: publicDb, private: wrap(socket, once) })).ok, true);
+    assert.equal(once.calls, 2);
+    const persistent = { calls: 0, failures: 3 };
+    await assert.rejects(reconcileD1Export(source, { public: publicDb, private: wrap(socket, persistent) }), /fetch failed/);
+    assert.equal(persistent.calls, 2);
+    const other = { calls: 0, failures: 1 };
+    await assert.rejects(reconcileD1Export(source, { public: publicDb, private: wrap(() => new Error("OTHER_FAILURE"), other) }), /OTHER_FAILURE/);
+    assert.equal(other.calls, 1);
+  } finally { source.close(); privateDb.close(); publicDb.close(); }
+});
+
 test("official D1 dump imports resumably with private records and safe public projections", async () => {
   const source = openD1SqlExport(dump);
   const privateDb = await target(privateMigrations, "private-migrations");
