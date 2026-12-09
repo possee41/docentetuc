@@ -100,7 +100,17 @@ function tableNamesSqlite(db) {
 }
 
 async function queryRows(db, sql, args = []) {
-  if (typeof db.execute === "function") return rowsOf(await db.execute({ sql, args }));
+  if (typeof db.execute === "function") {
+    // A stale HTTP keep-alive can be closed by Turso between read queries.
+    // Retry only a fully specified read, only this transport error, and only
+    // once. Never replay a batch, receipt, ledger mutation, or other write.
+    try { return rowsOf(await db.execute({ sql, args })); }
+    catch (error) {
+      if (!/^\s*SELECT\b/i.test(sql) && !/^\s*PRAGMA\s+table_info\s*\(/i.test(sql)) throw error;
+      if (error?.cause?.code !== "UND_ERR_SOCKET") throw error;
+      return rowsOf(await db.execute({ sql, args }));
+    }
+  }
   return rowsOf(await db.prepare(sql).bind(...args).all());
 }
 

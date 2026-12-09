@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fingerprintD1Export, importD1ExportPage, measureD1ExportPlan, prepareD1ExportMigration, reconcileD1Export, reconcileTursoWritesToD1, rollbackD1ExportImport } from "./d1-export-migration.mjs";
+import { migrationStage } from "./migration-safe-error.mjs";
 
 const fail = code => { throw new Error(code); };
 const RECONCILE_CURSOR = "__D1_MIGRATION_RECONCILE__";
@@ -36,9 +37,9 @@ async function claim(db, { operationId, sourceSha256, owner, leaseMs, now }) {
     try {
       await execute(db, `INSERT INTO d1_migration_runs(operation_id,source_sha256,status,cursor,cumulative_rows,cumulative_bytes,lease_owner,lease_until,created_at,updated_at)
         VALUES(?,?,'importing',NULL,0,0,NULL,NULL,?,?)`, [operationId, sourceSha256, timestamp, timestamp]);
-    } catch {
+    } catch (error) {
       state = (await query(db, "SELECT * FROM d1_migration_runs WHERE operation_id=?", [operationId]))[0];
-      if (!state) fail("D1_MIGRATION_STATE_CREATE_FAILED");
+      if (!state) throw new Error("D1_MIGRATION_STATE_CREATE_FAILED", { cause: error });
     }
   }
   state ||= (await query(db, "SELECT * FROM d1_migration_runs WHERE operation_id=?", [operationId]))[0];
@@ -103,11 +104,11 @@ export async function runD1TursoMigration({ source, targets, ledger, operationId
   if (!Number.isSafeInteger(rowLimit) || rowLimit < 1 || rowLimit > 100 || !Number.isSafeInteger(byteLimit) || byteLimit < 1 || byteLimit > 10 * 1024 * 1024 ||
     !Number.isSafeInteger(maxCumulativeRows) || maxCumulativeRows < 1 || !Number.isSafeInteger(maxCumulativeBytes) || maxCumulativeBytes < 1) fail("D1_MIGRATION_LIMITS_INVALID");
 
-  const sourceSha256 = fingerprintD1Export(source);
-  const preparedPlan = await prepareD1ExportMigration(source, targets);
-  const measuredPlan = await measureD1ExportPlan(source, targets, preparedPlan);
+  const sourceSha256 = await migrationStage("source_fingerprint", () => fingerprintD1Export(source));
+  const preparedPlan = await migrationStage("target_plan", () => prepareD1ExportMigration(source, targets));
+  const measuredPlan = await migrationStage("target_measure", () => measureD1ExportPlan(source, targets, preparedPlan));
   if (measuredPlan.rows > maxCumulativeRows || measuredPlan.bytes > maxCumulativeBytes) fail("D1_MIGRATION_CUMULATIVE_BUDGET_EXHAUSTED");
-  const state = await claim(ledger, { operationId, sourceSha256, owner, leaseMs, now: now() });
+  const state = await migrationStage("ledger_claim", () => claim(ledger, { operationId, sourceSha256, owner, leaseMs, now: now() }));
   let cursor = state.cursor || null;
   let cumulativeRows = Number(state.cumulative_rows), cumulativeBytes = Number(state.cumulative_bytes);
   if (![cumulativeRows, cumulativeBytes].every(Number.isSafeInteger) || cumulativeRows > maxCumulativeRows || cumulativeBytes > maxCumulativeBytes) fail("D1_MIGRATION_STATE_INVALID");
@@ -117,19 +118,19 @@ export async function runD1TursoMigration({ source, targets, ledger, operationId
       const stamp = now();
       await authorizeBatch({ operationId, sourceSha256, nextRowsMax: Math.min(rowLimit, maxCumulativeRows - cumulativeRows),
         nextBytesMax: Math.min(byteLimit, maxCumulativeBytes - cumulativeBytes), cumulativeRows, cumulativeBytes });
-      const page = await importD1ExportPage(source, targets, { cursor, rowLimit, byteLimit, cumulativeRows, cumulativeBytes,
-        maxCumulativeRows, maxCumulativeBytes, preparedPlan, beforeWrite: rows => saveReceipts(ledger, operationId, rows, stamp) });
+      const page = await migrationStage("import_page", () => importD1ExportPage(source, targets, { cursor, rowLimit, byteLimit, cumulativeRows, cumulativeBytes,
+        maxCumulativeRows, maxCumulativeBytes, preparedPlan, beforeWrite: rows => saveReceipts(ledger, operationId, rows, stamp) }));
       cursor = page.complete ? RECONCILE_CURSOR : page.cursor;
       cumulativeRows = page.cumulativeRows;
       cumulativeBytes = page.cumulativeBytes;
-      await checkpoint(ledger, { operationId, owner, cursor, cumulativeRows, cumulativeBytes, now: now(), leaseMs });
+      await migrationStage("ledger_checkpoint", () => checkpoint(ledger, { operationId, owner, cursor, cumulativeRows, cumulativeBytes, now: now(), leaseMs }));
       pages++;
       await afterPage?.({ page: pages, importedRows: page.importedRows, cumulativeRows, cumulativeBytes, complete: page.complete });
       if (page.complete) break;
       if (cumulativeRows >= maxCumulativeRows || cumulativeBytes >= maxCumulativeBytes) fail("D1_MIGRATION_CUMULATIVE_BUDGET_EXHAUSTED");
     }
     await beforeReconcile?.({ operationId, sourceSha256, cumulativeRows, cumulativeBytes });
-    const reconciliation = await reconcileD1Export(source, targets);
+    const reconciliation = await migrationStage("reconciliation", () => reconcileD1Export(source, targets));
     if (!reconciliation.ok) fail("D1_MIGRATION_RECONCILIATION_FAILED");
     for (const target of [targets.public, targets.private]) {
       if ((await query(target, "PRAGMA foreign_key_check")).length) fail("D1_MIGRATION_TARGET_FOREIGN_KEYS_INVALID");

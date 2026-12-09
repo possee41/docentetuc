@@ -12,6 +12,7 @@ import { markD1TursoCutover, readD1MigrationState, rollbackAfterCutover, rollbac
 import { createD1Rest } from "./d1-rest.mjs";
 import { verifyD1WriterFreeze } from "./verify-d1-writer-freeze.mjs";
 import { PRIVATE_SOURCE_ARCHIVE_SCHEMA } from "./private-source-archive-schema.mjs";
+import { migrationStage } from "./migration-safe-error.mjs";
 
 const fail = code => { throw new Error(code); };
 const required = (name, env = process.env) => { const value = env[name]; if (!value) fail(`MIGRATION_CONFIG_MISSING_${name}`); return value; };
@@ -64,7 +65,7 @@ export async function initializePrivateMigrationLedger(client, readMigration = p
     if (!core.every(name => names.has(name)) || !names.has("d1_migration_receipts") || !triggers.rows.length ||
       triggers.rows.some(row => !String(row.sql || "").includes("d1_migration_runs WHERE status='importing'"))) fail("D1_MIGRATION_PRIVATE_SCHEMA_PARTIAL");
     if (!names.has("juntas_document_revisions") || !names.has("sync_state")) {
-      await client.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA);
+      await migrationStage("private_archive_schema", () => client.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA));
       return { initialized: true, mode: "additive-archive-upgrade" };
     }
     return { initialized: false, mode: "already-ready" };
@@ -72,14 +73,15 @@ export async function initializePrivateMigrationLedger(client, readMigration = p
   const migrations = names.size === 0 ? ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql"]
     : core.every(name => names.has(name)) ? ["0005_d1_migration_control.sql"] : null;
   if (!migrations) fail("D1_MIGRATION_PRIVATE_SCHEMA_PARTIAL");
-  for (const file of migrations) await client.executeMultiple(await readMigration(file));
-  await client.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA);
+  for (const file of migrations) await migrationStage("private_schema_migrations",
+    async () => client.executeMultiple(await readMigration(file)));
+  await migrationStage("private_archive_schema", () => client.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA));
   if (names.size === 0) {
     // These rows are migration defaults, not imported account state. Removing
     // them only on a newly empty destination lets the source snapshot supply
     // the exact singleton state and keeps reconciliation exact.
     for (const table of ["news_automation_control", "fdci_import_checkpoint", "fdci_automation_control", "fdci_delta_state", "external_notice_cycle"])
-      await client.execute(`DELETE FROM "${table}" WHERE id=1`);
+      await migrationStage("private_default_cleanup", () => client.execute(`DELETE FROM "${table}" WHERE id=1`));
   }
   const after = new Set((await client.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")).rows.map(row => String(row.name)));
   if (!core.every(name => after.has(name)) || !after.has("d1_migration_runs") || !after.has("d1_migration_receipts")) fail("D1_MIGRATION_PRIVATE_SCHEMA_INIT_FAILED");
