@@ -20,19 +20,23 @@ const required = (env, name) => {
   return env[name];
 };
 const safeEqual = (left, right) => typeof left === "string" && left === right;
+const tableSetHash = tables => createHash("sha256").update(JSON.stringify(tables)).digest("hex");
 
 function assertIdentity(env) {
   const runId = required(env, "GITHUB_RUN_ID");
   const sha = required(env, "GITHUB_SHA");
   const operationId = required(env, "OPERATION_ID");
+  const ledgerOperationId = required(env, "LEDGER_OPERATION_ID");
   if (env.GITHUB_REPOSITORY !== "possee41/docentetuc" ||
       env.GITHUB_REF !== "refs/heads/candidate/turso-stage7-consolidated-20261202" ||
       !/^\d+$/.test(runId) || !/^[a-f0-9]{40}$/.test(sha) ||
       !safeEqual(sha, env.CANDIDATE_SHA) ||
       !new RegExp(`^d1-turso-export-verify-${runId}$`).test(operationId) ||
+      ledgerOperationId !== "second-migration-20261209-e5a26dc4d1525a9d" ||
       env.GITHUB_RUN_ATTEMPT !== "1" ||
       env.D1_EXPORT_VERIFICATION_CONFIRMED !== "true") fail("D1_EXPORT_VERIFICATION_IDENTITY_OR_CONFIRMATION_INVALID");
-  return { runId, candidateSha: sha, operationId, repository: env.GITHUB_REPOSITORY, ref: env.GITHUB_REF };
+  return { runId, candidateSha: sha, operationId, ledgerOperationId,
+    repository: env.GITHUB_REPOSITORY, ref: env.GITHUB_REF };
 }
 
 function assertFresh(report, { identity, now, provider }) {
@@ -87,6 +91,33 @@ function assertTursoAttestation(attestation, identity, now, env) {
           metric.limit - metric.projectedUsed < 0 || !Number.isFinite(metric.projectedPercent) ||
           metric.projectedPercent > 75;
       })) fail("D1_EXPORT_VERIFICATION_TURSO_ATTESTATION_DENIED");
+}
+
+function assertSourceSchema(schema, identity) {
+  const tables = schema?.tables;
+  if (schema?.schemaVersion !== 1 || schema.repository !== identity.repository ||
+      schema.ref !== identity.ref || String(schema.runId) !== identity.runId ||
+      schema.runAttempt !== 1 || schema.candidateSha !== identity.candidateSha ||
+      schema.operationId !== identity.operationId ||
+      schema.ledgerOperationId !== identity.ledgerOperationId ||
+      schema.tableCount !== tables?.length || schema.queryCount !== 1 ||
+      !Number.isSafeInteger(schema.rowsRead) || schema.rowsRead < 0 ||
+      schema.rowsWritten !== 0 || schema.metricsComplete !== true ||
+      schema.readOnlyQueryVerified !== true || schema.mutationAttempted !== false ||
+      schema.exportStarted !== false || !Array.isArray(tables) || !tables.length ||
+      tables.some(table => typeof table !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) ||
+      JSON.stringify(tables) !== JSON.stringify([...new Set(tables)].sort()) ||
+      tableSetHash(tables) !== schema.tablesSha256 ||
+      !Array.isArray(schema.unknownTables) || schema.unknownTables.length) {
+    fail("D1_EXPORT_VERIFICATION_SOURCE_SCHEMA_INVALID");
+  }
+  return schema;
+}
+
+function assertExportSchemaMatches(audit, sourceSchema) {
+  const exportedTables = (audit.tables || []).map(table => table.name).sort();
+  if (JSON.stringify(exportedTables) !== JSON.stringify(sourceSchema.tables))
+    fail("D1_EXPORT_VERIFICATION_SOURCE_SCHEMA_CHANGED");
 }
 
 async function jsonResponse(response, code) {
@@ -195,19 +226,22 @@ export async function runD1ExportEquivalence({
   const databaseName = required(env, "D1_DATABASE_NAME");
   const freezePath = required(env, "D1_WRITER_FREEZE_REPORT_FILE");
   const tursoAttestationPath = required(env, "TURSO_ATTESTATION_FILE");
+  const sourceSchemaPath = required(env, "D1_EXPORT_SOURCE_SCHEMA_REPORT_FILE");
   const manifestPath = required(env, "D1_EXPORT_VERIFICATION_MANIFEST_FILE");
   if (!/^[a-f0-9]{32}$/i.test(accountId) || !/^[a-f0-9-]{36}$/i.test(databaseId))
     fail("D1_EXPORT_VERIFICATION_DATABASE_CONFIGURATION_INVALID");
 
-  let freeze, turso;
+  let freeze, turso, sourceSchema;
   try {
-    [freeze, turso] = await Promise.all([
+    [freeze, turso, sourceSchema] = await Promise.all([
       readFile(freezePath, "utf8").then(JSON.parse),
       readFile(tursoAttestationPath, "utf8").then(JSON.parse),
+      readFile(sourceSchemaPath, "utf8").then(JSON.parse),
     ]);
   } catch { fail("D1_EXPORT_VERIFICATION_PREFLIGHT_ARTIFACTS_UNAVAILABLE"); }
   assertFreezeEvidence(freeze, identity, now());
   assertTursoAttestation(turso, identity, now(), env);
+  assertSourceSchema(sourceSchema, identity);
   await verifyExportToken(exportToken, fetcher);
   await verifyDatabaseIdentity({ accountId, databaseId, databaseName, token: exportToken, fetcher });
 
@@ -221,6 +255,7 @@ export async function runD1ExportEquivalence({
     const sql = downloaded.bytes.toString("utf8");
     const audit = auditD1SqlExport(sql);
     if (!audit.readyForReview || audit.foreignKeyViolations !== 0) fail("D1_EXPORT_AUDIT_REJECTED");
+    assertExportSchemaMatches(audit, sourceSchema);
     const source = openD1SqlExport(sql);
     try {
       const manifest = {
@@ -247,6 +282,13 @@ export async function runD1ExportEquivalence({
           localSqliteBytes: audit.localSqliteBytes,
           schemaSha256: audit.schemaSha256,
           foreignKeyViolations: audit.foreignKeyViolations,
+        },
+        sourceSchema: {
+          tableCount: sourceSchema.tableCount,
+          tablesSha256: sourceSchema.tablesSha256,
+          queryCount: sourceSchema.queryCount,
+          rowsRead: sourceSchema.rowsRead,
+          rowsWritten: sourceSchema.rowsWritten,
         },
         sourceFingerprint: fingerprintD1Export(source),
         projectionManifest: fingerprintD1ExportProjections(source),

@@ -26,6 +26,7 @@ const workerInventory=block("worker-inventory");
 const probeJob=block("d1-analytics-probe");
 const analyticsObservation=block("d1-analytics-observe");
 const exportFreeze=block("export-verification-freeze");
+const exportSourceSchema=block("export-verification-source-schema");
 const exportTurso=block("export-verification-turso");
 const exportJob=block("export-verification");
 const exportCompare=block("export-equivalence");
@@ -87,7 +88,7 @@ test("full migration uses resumable, metered batch extraction as the default sou
 });
 
 test("diagnose separates provider credentials and combines only sanitized reports outside protected environments",()=>{
-  assert.match(workflow,/options: \[diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, verify-export, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
+  assert.match(workflow,/options: \[diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, verify-export-preflight, verify-export, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
   assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
   assert.match(identity,/MODE" == "d1-analytics-probe"[\s\S]*?EXECUTE" == "false" && "\$ANALYTICS_PROBE_CONFIRMED" == "true"[\s\S]*?GITHUB_RUN_ATTEMPT" == "1"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
@@ -129,10 +130,22 @@ test("single export verification is separate from migrate and requires a fresh f
     assert.match(job,/inputs\.mode != 'verify-export'/);
   }
   assert.match(exportFreeze,/environment: turso-news-canary-cloudflare-read/);
+  assert.match(exportFreeze,/pnpm install --frozen-lockfile/);
   assert.match(exportFreeze,/node scripts\/verify-d1-writer-freeze\.mjs/);
   assert.match(exportFreeze,/GITHUB_RUN_ATTEMPT: \$\{\{ github\.run_attempt \}\}/);
   assert.doesNotMatch(exportFreeze,/secrets\.(?:D1_EXPORT_TOKEN|D1_READ_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN)/);
+  assert.match(exportSourceSchema,/environment: turso-news-canary-apply/);
+  assert.match(exportSourceSchema,/secrets\.D1_READ_TOKEN/);
+  assert.doesNotMatch(exportSourceSchema,/secrets\.(?:D1_EXPORT_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN)/);
+  assert.match(exportSourceSchema,/node scripts\/probe-d1-export-source-schema\.mjs/);
+  assert.match(exportSourceSchema,/D1_EXPORT_SOURCE_SCHEMA_REPORT_FILE/);
+  assert.match(exportSourceSchema,/d1-export-source-schema-\$\{\{ github\.run_id \}\}/);
+  assert.doesNotMatch(exportSourceSchema,/wrangler d1 export|\/d1\/database\/[^\s]+\/export|d1:migrate-to-turso|\.batch\(/);
   assert.match(exportTurso,/environment: turso-news-canary-turso-read/);
+  assert.match(exportTurso,/needs: \[identity, export-verification-source-schema\]/);
+  assert.match(exportTurso,/D1_EXPORT_SOURCE_SCHEMA_REPORT_FILE: provider-reports\/source\/source-schema\.json/);
+  assert.match(exportTurso,/if: \$\{\{ always\(\) && !cancelled\(\) \}\}/);
+  assert.match(exportTurso,/if-no-files-found: warn/);
   assert.match(exportTurso,/REQUIRE_TURSO_MIGRATION_RESERVATION: 'true'/);
   assert.match(exportTurso,/create-provider-preflight-attestation\.mjs --provider turso/);
   assert.match(exportTurso,/probe-turso-readonly-destinations\.mjs/);
@@ -140,11 +153,12 @@ test("single export verification is separate from migrate and requires a fresh f
   assert.match(exportTurso,/TURSO_PUBLIC_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PUBLIC_READ_AUTH_TOKEN \}\}/);
   assert.match(exportTurso,/TURSO_PRIVATE_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PRIVATE_READ_AUTH_TOKEN \}\}/);
   assert.doesNotMatch(exportTurso,/secrets\.(?:D1_EXPORT_TOKEN|D1_READ_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN)/);
-  assert.match(exportJob,/needs: \[identity, export-verification-freeze, export-verification-turso\]/);
+  assert.match(exportJob,/needs: \[identity, export-verification-freeze, export-verification-source-schema, export-verification-turso\]/);
   assert.match(exportJob,/environment: turso-news-canary-apply/);
   assert.match(exportJob,/secrets\.D1_EXPORT_TOKEN/);
   assert.doesNotMatch(exportJob,/secrets\.(?:D1_READ_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN|TURSO_PUBLIC_READ_AUTH_TOKEN|TURSO_PRIVATE_READ_AUTH_TOKEN)/);
   assert.match(exportJob,/node scripts\/run-d1-export-equivalence\.mjs/);
+  assert.match(exportJob,/D1_EXPORT_SOURCE_SCHEMA_REPORT_FILE: provider-reports\/source\/source-schema\.json/);
   assert.doesNotMatch(exportJob,/d1:migrate-to-turso|runD1TursoMigration|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN/);
   assert.match(exportCompare,/environment: turso-news-canary-turso-read/);
   assert.match(exportCompare,/TURSO_PUBLIC_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PUBLIC_READ_AUTH_TOKEN \}\}/);
@@ -153,6 +167,21 @@ test("single export verification is separate from migrate and requires a fresh f
   assert.doesNotMatch(exportCompare,/D1_EXPORT_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN/);
   assert.match(exportCompare,/continue-on-error: true[\s\S]*?name: d1-turso-equivalence-report/);
   assert.match(exportCompare,/Return the comparison result after preserving its sanitized report/);
+});
+
+test("verify-export-preflight validates freeze and source/target schemas without reaching the export job",()=>{
+  assert.match(workflow,/export_preflight_confirmed:[\s\S]*default: false[\s\S]*type: boolean/);
+  assert.match(identity,/MODE" == "verify-export-preflight"[\s\S]*EXECUTE" == "false" && "\$EXPORT_PREFLIGHT_CONFIRMED" == "true"[\s\S]*second-migration-20261209-e5a26dc4d1525a9d[\s\S]*GITHUB_RUN_ATTEMPT" == "1"/);
+  for(const job of [cloudflare,turso,paired]){
+    assert.match(job,/inputs\.mode != 'verify-export-preflight'/);
+  }
+  assert.match(exportFreeze,/inputs\.mode == 'verify-export-preflight'/);
+  assert.match(exportSourceSchema,/inputs\.mode == 'verify-export-preflight'/);
+  assert.match(exportTurso,/inputs\.mode == 'verify-export-preflight'/);
+  assert.doesNotMatch(exportJob,/inputs\.mode == 'verify-export-preflight'/);
+  assert.match(exportJob,/inputs\.mode == 'verify-export'/);
+  assert.match(exportSourceSchema,/D1_READ_TOKEN: \$\{\{ secrets\.D1_READ_TOKEN \}\}/);
+  assert.doesNotMatch(exportSourceSchema,/D1_EXPORT_TOKEN/);
 });
 
 test("batch-preflight pairs one 100k D1 batch with the full migration Turso reserve without executing it",()=>{
