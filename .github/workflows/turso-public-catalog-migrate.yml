@@ -15,11 +15,11 @@ on:
         default: false
         type: boolean
       mode:
-        description: Read-only batch budget preflight/diagnosis/inventory, fixed D1 probe, Analytics observation, catalog transfer, migration, or rollback
+        description: Read-only diagnosis/inventory/export verification, catalog transfer, migration, or rollback
         required: true
         default: catalog
         type: choice
-        options: [diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
+        options: [diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, verify-export, catalog, migrate, rollback-before-cutover, rollback-after-cutover]
       analytics_probe_confirmed:
         description: Explicitly confirm exactly one production read-only SELECT 1 to the configured D1 database
         required: true
@@ -35,6 +35,11 @@ on:
         required: true
         default: false
         type: boolean
+      export_verification_confirmed:
+        description: Confirm exactly one official read-only D1 export for current equivalence verification; never use migrate for this check
+        required: true
+        default: false
+        type: boolean
       source_mode:
         description: Primary resumable batch extraction; official export is retained as an explicit fallback
         required: false
@@ -47,7 +52,7 @@ on:
         default: false
         type: boolean
       operation_id:
-        description: Stable operation identifier required for full migration and resumptions
+        description: Stable migration ledger operation ID; verify-export requires the existing reconciled operation ID
         required: false
         type: string
 
@@ -72,6 +77,7 @@ jobs:
           ANALYTICS_PROBE_CONFIRMED: ${{ inputs.analytics_probe_confirmed }}
           ANALYTICS_OBSERVATION_CONFIRMED: ${{ inputs.analytics_observation_confirmed }}
           BATCH_PREFLIGHT_CONFIRMED: ${{ inputs.batch_preflight_confirmed }}
+          EXPORT_VERIFICATION_CONFIRMED: ${{ inputs.export_verification_confirmed }}
           OPERATION_ID: ${{ inputs.operation_id }}
           CATALOG: ${{ inputs.catalog }}
           SOURCE_MODE: ${{ inputs.source_mode }}
@@ -86,7 +92,11 @@ jobs:
           if [[ "$RESOLVE_UNKNOWN" == "true" ]]; then
             [[ "$MODE" == "migrate" && "$SOURCE_MODE" == "batch-spool" && "$EXECUTE" == "true" ]]
           fi
-          if [[ "$MODE" == "d1-analytics-probe" ]]; then
+          if [[ "$MODE" == "verify-export" ]]; then
+            [[ "$EXECUTE" == "false" && "$EXPORT_VERIFICATION_CONFIRMED" == "true" ]]
+            [[ "$OPERATION_ID" == "second-migration-20261209-e5a26dc4d1525a9d" ]]
+            [[ "$GITHUB_RUN_ATTEMPT" == "1" ]]
+          elif [[ "$MODE" == "d1-analytics-probe" ]]; then
             [[ "$EXECUTE" == "false" && "$ANALYTICS_PROBE_CONFIRMED" == "true" ]]
             [[ "$GITHUB_RUN_ATTEMPT" == "1" ]]
           elif [[ "$MODE" == "d1-analytics-observe" ]]; then
@@ -105,7 +115,7 @@ jobs:
           fi
 
   cloudflare-preflight:
-    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe'
+    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe' && inputs.mode != 'verify-export'
     needs: identity
     outputs:
       d1_prior_rows_read: ${{ steps.prior-usage.outputs.d1_prior_rows_read }}
@@ -149,7 +159,7 @@ jobs:
           retention-days: 1
 
   turso-preflight:
-    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe' }}
+    if: ${{ always() && !cancelled() && needs.identity.result == 'success' && inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe' && inputs.mode != 'verify-export' }}
     needs: [identity, cloudflare-preflight]
     outputs:
       migration_reservation_setup: ${{ steps.migration-reservation.outcome }}
@@ -205,7 +215,7 @@ jobs:
           retention-days: 1
 
   paired-preflight:
-    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe'
+    if: inputs.mode != 'diagnose' && inputs.mode != 'worker-inventory' && inputs.mode != 'worker-domains' && inputs.mode != 'd1-analytics-probe' && inputs.mode != 'd1-analytics-observe' && inputs.mode != 'verify-export'
     needs: [identity, cloudflare-preflight, turso-preflight]
     runs-on: ubuntu-latest
     steps:
@@ -434,6 +444,234 @@ jobs:
         env:
           DIAGNOSTIC_OUTCOME: ${{ steps.diagnostic.outcome }}
         run: test "$DIAGNOSTIC_OUTCOME" = success
+
+  export-verification-freeze:
+    if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'verify-export' && inputs.execute == false && inputs.export_verification_confirmed == true && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-cloudflare-read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Verify current writer freeze, effective Worker gates, and inactive writer runs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_READ_ACCOUNT_ID }}
+          D1_TURSO_MIGRATION_FREEZE: ${{ vars.D1_TURSO_MIGRATION_FREEZE }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          OPERATION_ID: ${{ format('d1-turso-export-verify-{0}', github.run_id) }}
+        run: node scripts/verify-d1-writer-freeze.mjs > writer-freeze-evidence.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && hashFiles('writer-freeze-evidence.json') != '' }}
+        with:
+          name: d1-export-verification-freeze-${{ github.run_id }}
+          path: writer-freeze-evidence.json
+          retention-days: 30
+
+  export-verification-turso:
+    if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'verify-export' && inputs.execute == false && inputs.export_verification_confirmed == true && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-turso-read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with: { version: 11.19.0 }
+      - run: pnpm install --frozen-lockfile
+      - name: Reserve prior same-day Turso usage receipts
+        id: prior-usage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-turso-catalog-reservations.mjs
+      - name: Prepare the existing full-operation Turso reserve
+        id: migration-reservation
+        env:
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          TURSO_USAGE_RESERVED_ROWS_READ: ${{ steps.prior-usage.outputs.turso_rows_read_reserved }}
+          TURSO_USAGE_RESERVED_ROWS_WRITTEN: ${{ steps.prior-usage.outputs.turso_rows_written_reserved }}
+          TURSO_USAGE_RESERVED_STORAGE_BYTES: ${{ steps.prior-usage.outputs.turso_storage_reserved }}
+          TURSO_USAGE_RESERVED_BYTES_SYNCED: ${{ steps.prior-usage.outputs.turso_sync_reserved }}
+        run: node scripts/write-d1-turso-migration-reservation.mjs
+      - name: Read and attest current organization-wide Turso budget
+        env:
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+          TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_PLATFORM_TOKEN_NAME: docentetuc-analytics-org-readcombo-20261202
+          TURSO_USAGE_MAX_PERCENT: '75'
+          TURSO_USAGE_RESERVED_ROWS_READ: ${{ steps.migration-reservation.outputs.rows_read || '0' }}
+          TURSO_USAGE_RESERVED_ROWS_WRITTEN: ${{ steps.migration-reservation.outputs.rows_written || '0' }}
+          TURSO_USAGE_RESERVED_STORAGE_BYTES: ${{ steps.migration-reservation.outputs.storage_bytes || '0' }}
+          TURSO_USAGE_RESERVED_BYTES_SYNCED: ${{ steps.migration-reservation.outputs.bytes_synced || '0' }}
+          TURSO_USAGE_REPORT_FILE: turso-usage.json
+          REQUIRE_TURSO_MIGRATION_RESERVATION: 'true'
+          TURSO_MIGRATION_RESERVATION_SETUP: ${{ steps.migration-reservation.outcome }}
+          OPERATION_ID: ${{ format('d1-turso-export-verify-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: node scripts/check-turso-free-usage.mjs
+      - name: Probe both destinations with read-only credentials
+        env:
+          TURSO_PUBLIC_DATABASE_URL: ${{ vars.TURSO_PUBLIC_READ_DATABASE_URL }}
+          TURSO_PRIVATE_DATABASE_URL: ${{ vars.TURSO_PRIVATE_READ_DATABASE_URL }}
+          TURSO_PUBLIC_READ_AUTH_TOKEN: ${{ secrets.TURSO_PUBLIC_READ_AUTH_TOKEN }}
+          TURSO_PRIVATE_READ_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_READ_AUTH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          TURSO_DESTINATIONS_REPORT_FILE: turso-destinations.json
+        run: node scripts/probe-turso-readonly-destinations.mjs
+      - name: Verify read-only schema and ledger access before the one D1 export
+        env:
+          TURSO_PUBLIC_READ_DATABASE_URL: ${{ vars.TURSO_PUBLIC_READ_DATABASE_URL }}
+          TURSO_PRIVATE_READ_DATABASE_URL: ${{ vars.TURSO_PRIVATE_READ_DATABASE_URL }}
+          TURSO_PUBLIC_READ_AUTH_TOKEN: ${{ secrets.TURSO_PUBLIC_READ_AUTH_TOKEN }}
+          TURSO_PRIVATE_READ_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_READ_AUTH_TOKEN }}
+          D1_TURSO_TARGET_PROBE_REPORT_FILE: turso-target-probe.json
+          LEDGER_OPERATION_ID: ${{ inputs.operation_id }}
+          OPERATION_ID: ${{ format('d1-turso-export-verify-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/probe-d1-turso-export-targets.mjs
+      - name: Create same-run Turso allow/deny attestation
+        env:
+          OPERATION_ID: ${{ format('d1-turso-export-verify-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          REQUIRE_TURSO_MIGRATION_RESERVATION: 'true'
+          TURSO_MIGRATION_RESERVATION_SETUP: ${{ steps.migration-reservation.outcome }}
+        run: node scripts/create-provider-preflight-attestation.mjs --provider turso --report turso-usage.json --output turso-attestation.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && hashFiles('turso-attestation.json') != '' }}
+        with:
+          name: d1-export-verification-turso-${{ github.run_id }}
+          path: |
+            turso-attestation.json
+            turso-destinations.json
+            turso-target-probe.json
+          retention-days: 30
+
+  export-verification:
+    if: ${{ !cancelled() && needs.identity.result == 'success' && needs.export-verification-freeze.result == 'success' && needs.export-verification-turso.result == 'success' && inputs.mode == 'verify-export' && inputs.execute == false && inputs.export_verification_confirmed == true && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity, export-verification-freeze, export-verification-turso]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-apply
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with: { version: 11.19.0 }
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: d1-export-verification-freeze-${{ github.run_id }}
+          path: provider-reports/freeze
+      - uses: actions/download-artifact@v4
+        with:
+          name: d1-export-verification-turso-${{ github.run_id }}
+          path: provider-reports/turso
+      - name: Prepare only the sanitized manifest output path
+        run: mkdir -p d1-export-verification
+      - name: Start exactly one official D1 export and create a sanitized fingerprint manifest
+        env:
+          D1_EXPORT_VERIFICATION_CONFIRMED: ${{ inputs.export_verification_confirmed }}
+          D1_EXPORT_TOKEN: ${{ secrets.D1_EXPORT_TOKEN }}
+          D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          D1_DATABASE_NAME: ${{ vars.D1_DATABASE_NAME }}
+          D1_TURSO_MAX_ROWS: ${{ vars.D1_TURSO_MAX_ROWS }}
+          D1_TURSO_MAX_BYTES: ${{ vars.D1_TURSO_MAX_BYTES }}
+          D1_WRITER_FREEZE_REPORT_FILE: provider-reports/freeze/writer-freeze-evidence.json
+          TURSO_ATTESTATION_FILE: provider-reports/turso/turso-attestation.json
+          D1_EXPORT_VERIFICATION_MANIFEST_FILE: d1-export-verification/manifest.json
+          LEDGER_OPERATION_ID: ${{ inputs.operation_id }}
+          OPERATION_ID: ${{ format('d1-turso-export-verify-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/run-d1-export-equivalence.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && hashFiles('d1-export-verification/manifest.json') != '' }}
+        with:
+          name: d1-export-equivalence-manifest-${{ github.run_id }}
+          path: d1-export-verification/manifest.json
+          retention-days: 90
+
+  export-equivalence:
+    if: ${{ !cancelled() && needs.identity.result == 'success' && needs.export-verification.result == 'success' && inputs.mode == 'verify-export' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}
+    needs: [identity, export-verification]
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-turso-read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with: { version: 11.19.0 }
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: d1-export-equivalence-manifest-${{ github.run_id }}
+          path: d1-export-verification
+      - name: Compare the exact export to the reconciled ledger and both Turso destinations using SELECT only
+        id: compare
+        continue-on-error: true
+        env:
+          TURSO_PUBLIC_READ_DATABASE_URL: ${{ vars.TURSO_PUBLIC_READ_DATABASE_URL }}
+          TURSO_PRIVATE_READ_DATABASE_URL: ${{ vars.TURSO_PRIVATE_READ_DATABASE_URL }}
+          TURSO_PUBLIC_READ_AUTH_TOKEN: ${{ secrets.TURSO_PUBLIC_READ_AUTH_TOKEN }}
+          TURSO_PRIVATE_READ_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_READ_AUTH_TOKEN }}
+          D1_EXPORT_VERIFICATION_MANIFEST_FILE: d1-export-verification/manifest.json
+          D1_TURSO_EQUIVALENCE_REPORT_FILE: d1-export-verification/comparison.json
+          LEDGER_OPERATION_ID: ${{ inputs.operation_id }}
+          OPERATION_ID: ${{ format('d1-turso-export-verify-{0}', github.run_id) }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/verify-d1-turso-export-equivalence.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !cancelled() && hashFiles('d1-export-verification/comparison.json') != '' }}
+        with:
+          name: d1-turso-equivalence-report-${{ github.run_id }}
+          path: d1-export-verification/comparison.json
+          retention-days: 90
+      - name: Return the comparison result after preserving its sanitized report
+        if: ${{ !cancelled() }}
+        env:
+          COMPARE_OUTCOME: ${{ steps.compare.outcome }}
+        run: test "$COMPARE_OUTCOME" = success
 
   worker-inventory:
     if: ${{ !cancelled() && needs.identity.result == 'success' && inputs.mode == 'worker-inventory' && inputs.execute == false && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' }}

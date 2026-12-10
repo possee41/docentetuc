@@ -12,7 +12,7 @@ test("migration reservation step receives the scoped workflow token used by gh",
 });
 
 test("read-only diagnosis uses separate provider-read jobs and never uses Apply credentials", () => {
-  const job = workflow.match(/^  diagnose:[\s\S]*?(?=^  catalog-transfer:)/m)?.[0];
+  const job = workflow.match(/^  diagnose:[\s\S]*?(?=^  export-verification-freeze:)/m)?.[0];
   assert.ok(job, "diagnose job exists");
   const cloudflare = workflow.match(/^  diagnose-cloudflare-readonly:[\s\S]*?(?=^  diagnose-turso-readonly:)/m)?.[0];
   const turso = workflow.match(/^  diagnose-turso-readonly:[\s\S]*?(?=^  diagnose:)/m)?.[0];

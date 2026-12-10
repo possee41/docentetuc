@@ -30,7 +30,7 @@ El test preexistente `scripts/d1-independent-migration.test.mjs` además crea un
 
 ## Gate GO/NO-GO
 
-`scripts/d1-cutover-go-no-go.mjs` consume evidencia JSON agregada y saneada. No realiza conexiones ni migraciones. Requiere identidad y preflight pareados vigentes, plan Free y sobrecuotas apagadas, reserva de presupuesto, aprobación humana, aprobación independiente para cambiar autoridad, dos atestaciones frescas del freeze, importación completa, igualdad de recuentos/hashes/FK, validación de sesión activa y aislamiento de almacenes.
+`scripts/d1-cutover-go-no-go.mjs` consume evidencia JSON agregada y saneada. No realiza conexiones ni migraciones. Para `d1-to-turso`, exige una attestation Turso `allow` reciente (máximo 10 minutos), ligada al mismo run, SHA y operation ID que el freeze; valida plan Free, sobrecuotas apagadas, presupuesto organizacional y las cuatro métricas. No exige el presupuesto ni el preflight D1 pareado para un cambio de autoridad que no ejecuta operaciones D1. El retorno `turso-to-d1` conserva el preflight pareado fresco y su reserva D1. En ambas direcciones exige aprobación humana, aprobación independiente para cambiar autoridad, dos atestaciones del freeze, importación completa y dos fingerprints SHA-256 de 64 dígitos hexadecimales idénticos (ledger fuente y snapshot exacto), además de igualdad de recuentos/hashes/FK, validación de sesión activa y aislamiento de almacenes.
 
 Para retorno `turso-to-d1`, exige un contador conocido de escrituras posteriores. Si el valor es mayor que cero, requiere reverse-sync completo, sin conflictos, con hashes y sesiones conciliadas. Rechaza claves que sugieran credenciales, PII o dumps y solo imprime decisión/códigos:
 

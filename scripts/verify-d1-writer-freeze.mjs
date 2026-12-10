@@ -14,7 +14,7 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
   const defaultBranch = required(env, "GITHUB_DEFAULT_BRANCH");
   if (repo !== "possee41/docentetuc" || env.GITHUB_REF !== "refs/heads/candidate/turso-stage7-consolidated-20261202" ||
       env.GITHUB_SHA !== candidateSha || !/^[a-f0-9]{40}$/.test(candidateSha) || !/^[A-Za-z0-9:_-]{6,100}$/.test(operationId) ||
-      !/^[A-Za-z0-9._/-]{1,100}$/.test(defaultBranch) || defaultBranch.includes(".."))
+      env.GITHUB_RUN_ATTEMPT !== "1" || !/^[A-Za-z0-9._/-]{1,100}$/.test(defaultBranch) || defaultBranch.includes(".."))
     fail("WRITER_FREEZE_IDENTITY_INVALID");
   if (env.D1_TURSO_MIGRATION_FREEZE !== "true") fail("WRITER_FREEZE_GITHUB_FLAG_NOT_SET");
   const ghToken = required(env, "GH_TOKEN");
@@ -49,6 +49,7 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
   const failedWorkers = checkedWorkers.filter(worker => worker.failedChecks.length);
   if (failedWorkers.length) {
     const evidence = { freezeVerified: false, checkedAt: new Date(now()).toISOString(), githubFreeze: true,
+      repository: repo, ref: env.GITHUB_REF, runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
       runId, candidateSha, operationId, otherActiveRuns: activeRuns.activeCount,
       activeWorkflowStatusesChecked: activeRuns.checkedStatuses,
       writerWorkflowGates: { checked: workflowGates.checked, verified: workflowGates.verified },
@@ -60,6 +61,7 @@ export async function verifyD1WriterFreeze({ env = process.env, fetcher = fetch,
     throw error;
   }
   return { freezeVerified: true, checkedAt: new Date(now()).toISOString(), githubFreeze: true,
+    repository: repo, ref: env.GITHUB_REF, runAttempt: Number(env.GITHUB_RUN_ATTEMPT),
     runId, candidateSha, operationId, otherActiveRuns: activeRuns.activeCount,
     activeWorkflowStatusesChecked: activeRuns.checkedStatuses, branchProtection,
     writerWorkflowGates: { checked: workflowGates.checked, verified: workflowGates.verified }, workers: checkedWorkers };

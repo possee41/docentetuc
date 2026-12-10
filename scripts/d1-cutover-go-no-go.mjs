@@ -2,13 +2,9 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
+import { isTursoFreePlan } from "./turso-plan.mjs";
 
 const required = [
-  ["preflight.pairVerified", true],
-  ["preflight.fresh", true],
-  ["preflight.freePlanConfirmed", true],
-  ["preflight.overagesDisabled", true],
-  ["preflight.withinReservedBudget", true],
   ["approval.humanApproved", true],
   ["approval.authorityChangeApproved", true],
   ["migration.complete", true],
@@ -32,6 +28,46 @@ function containsSensitiveEvidence(value) {
       || containsSensitiveEvidence(child));
 }
 
+function tursoAttestationReasons(attestation, freeze, now) {
+  const reasons = [];
+  if (!attestation || attestation.provider !== "turso") return ["TURSO_ATTESTATION_MISSING"];
+  const identity = freeze?.[0];
+  if (!identity || attestation.operationId !== identity.operationId ||
+      attestation.candidateSha !== identity.candidateSha || String(attestation.runId) !== String(identity.runId) ||
+      Number(attestation.runAttempt) !== Number(identity.runAttempt) ||
+      attestation.repository !== identity.repository || attestation.ref !== identity.ref) {
+    reasons.push("TURSO_ATTESTATION_IDENTITY_MISMATCH");
+  }
+  const observedAt = Date.parse(attestation.observedAt || "");
+  if (!Number.isFinite(observedAt) || observedAt > now + 30_000 || now - observedAt > 10 * 60_000) {
+    reasons.push("TURSO_ATTESTATION_STALE");
+  }
+  if (attestation.decision !== "allow") reasons.push("TURSO_GUARD_DENIED");
+
+  const maxPercent = Number(attestation.maxPercent);
+  const metricNames = ["rows_read", "rows_written", "storage_bytes", "bytes_synced"];
+  const metrics = attestation.metrics;
+  const metricsValid = Array.isArray(metrics) && metrics.length === metricNames.length &&
+    new Set(metrics.map(metric => metric?.name)).size === metricNames.length &&
+    metricNames.every(name => metrics.some(metric => metric?.name === name)) &&
+    metrics.every(metric => {
+      const { used, reserved, projectedUsed, limit, remaining } = metric || {};
+      const projectedPercent = Number(metric?.projectedPercent ?? metric?.percent);
+      return [used, reserved, projectedUsed, limit, remaining].every(Number.isSafeInteger) &&
+        used >= 0 && reserved >= 0 && limit > 0 && projectedUsed === used + reserved &&
+        remaining === limit - projectedUsed && Number.isFinite(projectedPercent) &&
+        projectedPercent >= 0 && projectedPercent < maxPercent;
+    });
+  if (attestation.organization !== "possee41" || attestation.scope !== "organization" ||
+      attestation.organizationBudgetEnforced !== true || attestation.freePlanConfirmed !== true ||
+      !isTursoFreePlan(attestation.plan) || attestation.overages !== false ||
+      !Number.isFinite(maxPercent) || maxPercent <= 0 || maxPercent > 75 || !metricsValid ||
+      attestation.migrationReservationPrepared !== true || attestation.migrationReservationCovered !== true) {
+    reasons.push("TURSO_BUDGET_NOT_VERIFIED");
+  }
+  return reasons;
+}
+
 export function evaluateD1TursoCutover(evidence) {
   const reasons = [];
   if (!evidence || evidence.schemaVersion !== 1) reasons.push("EVIDENCE_SCHEMA_UNSUPPORTED");
@@ -41,8 +77,25 @@ export function evaluateD1TursoCutover(evidence) {
     ? ["d1", "turso"] : ["turso", "d1"];
   if (evidence?.authorityBefore !== expected[0] || evidence?.authorityAfter !== expected[1]) reasons.push("AUTHORITY_SEQUENCE_INVALID");
   for (const [path, value] of required) if (at(evidence, path) !== value) reasons.push(`CHECK_FAILED_${path.replaceAll(".", "_").toUpperCase()}`);
-
+  const sourceFingerprint = evidence?.migration?.sourceFingerprintSha256;
+  const snapshotFingerprint = evidence?.migration?.snapshotFingerprintSha256;
+  if (!/^[a-f0-9]{64}$/.test(sourceFingerprint || "") ||
+      !/^[a-f0-9]{64}$/.test(snapshotFingerprint || "") || sourceFingerprint !== snapshotFingerprint) {
+    reasons.push("SNAPSHOT_SOURCE_FINGERPRINT_MISMATCH");
+  }
   const freeze = evidence?.writers?.freezeAttestations;
+  const budgetRequirements = evidence?.direction === "d1-to-turso"
+    ? [["preflight.tursoAttestation", null]]
+    : [["preflight.pairVerified", true], ["preflight.fresh", true], ["preflight.freePlanConfirmed", true],
+      ["preflight.overagesDisabled", true], ["preflight.withinReservedBudget", true]];
+  for (const [path, value] of budgetRequirements) {
+    if (path === "preflight.tursoAttestation") {
+      reasons.push(...tursoAttestationReasons(at(evidence, path), freeze, Date.now()));
+      continue;
+    }
+    if (at(evidence, path) !== value) reasons.push(`CHECK_FAILED_${path.replaceAll(".", "_").toUpperCase()}`);
+  }
+
   const stages = evidence?.direction === "turso-to-d1"
     ? ["before-export", "before-reverse-reconciliation"] : ["before-export", "before-reconciliation"];
   const expectedWorkers = D1_TRANSITION_WORKERS;

@@ -4,7 +4,7 @@ import { verifyD1WriterFreeze } from "./verify-d1-writer-freeze.mjs";
 import { ACTIVE_RUN_STATUSES, D1_WRITER_WORKFLOW_JOBS, verifyD1WriterBranchProtection } from "./d1-writer-workflow-gates.mjs";
 
 const env = { GITHUB_REPOSITORY: "possee41/docentetuc", GITHUB_REF: "refs/heads/candidate/turso-stage7-consolidated-20261202",
-  GITHUB_RUN_ID: "9", GITHUB_SHA: "a".repeat(40), CANDIDATE_SHA: "a".repeat(40), OPERATION_ID: "freeze-test-1",
+  GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1", GITHUB_SHA: "a".repeat(40), CANDIDATE_SHA: "a".repeat(40), OPERATION_ID: "freeze-test-1",
   GH_TOKEN: "gh-test", D1_ACCOUNT_ID: "account", CLOUDFLARE_API_TOKEN: "cf-test", D1_TURSO_MIGRATION_FREEZE: "true",
   GITHUB_DEFAULT_BRANCH: "fix/navigation-community-1.1" };
 

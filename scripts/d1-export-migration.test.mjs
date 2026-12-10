@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createClient } from "@libsql/client";
-import { appendD1MigrationReceipt, fingerprintD1Export, importD1ExportPage, openD1SqlExport, prepareD1ExportMigration, reconcileD1Export, reconcileTursoWritesToD1, rollbackD1ExportImport } from "./d1-export-migration.mjs";
+import { appendD1MigrationReceipt, fingerprintD1Export, fingerprintD1ExportProjections, importD1ExportPage, openD1SqlExport,
+  prepareD1ExportMigration, reconcileD1Export, reconcileTursoWritesToD1, rollbackD1ExportImport,
+  verifyD1ExportProjectionManifest } from "./d1-export-migration.mjs";
 import { markD1TursoCutover, readD1MigrationState, rollbackAfterCutover, rollbackBeforeCutover, runD1TursoMigration } from "./d1-turso-migration-runner.mjs";
 import { D1_TABLE_GROUPS } from "./audit-d1-sql-export.mjs";
 import { PRIVATE_SOURCE_ARCHIVE_SCHEMA } from "./private-source-archive-schema.mjs";
@@ -108,6 +110,32 @@ test("full synthetic inventory imports and reconciles against an initialized emp
       assert.ok(result.rows > 0);
       assert.equal((await privateDb.execute("PRAGMA foreign_key_check")).rows.length, 0);
       assert.equal((await publicDb.execute("PRAGMA foreign_key_check")).rows.length, 0);
+      const manifest = fingerprintD1ExportProjections(source);
+      assert.equal(manifest.sourceFingerprint, fingerprintD1Export(source));
+      assert.equal(JSON.stringify(manifest).includes("teacher@example.invalid"), false);
+      const compared = await verifyD1ExportProjectionManifest(targets, manifest);
+      assert.equal(compared.ok, true);
+      assert.equal(compared.tables, manifest.tables.length);
+      assert.ok(compared.rows > 0);
+    } finally { source.close(); }
+  } finally { privateDb.close(); publicDb.close(); }
+});
+
+test("projection manifest comparison detects deleted rows without returning row values", async () => {
+  const privateDb = createClient({ url: "file::memory:" });
+  const publicDb = await target(publicMigrations, "migrations");
+  const targets = { private: privateDb, public: publicDb };
+  try {
+    await initializePrivateMigrationLedger(privateDb);
+    const source = openD1SqlExport(`${await completeVersionedSchemaDump(targets)}\n${dump.slice(dump.indexOf("INSERT INTO"))}`);
+    try {
+      await runD1TursoMigration({ source, targets, ledger: privateDb,
+        operationId: "synthetic-projection-manifest", owner: "synthetic", authorized: true,
+        maxCumulativeRows: 1000, maxCumulativeBytes: 10_000_000, authorizeBatch: async () => {} });
+      const manifest = fingerprintD1ExportProjections(source);
+      await privateDb.execute({ sql: 'DELETE FROM "user" WHERE id=?', args: ["u1"] });
+      await assert.rejects(verifyD1ExportProjectionManifest(targets, manifest),
+        /D1_EXPORT_RECONCILIATION_MISMATCH_USER/);
     } finally { source.close(); }
   } finally { privateDb.close(); publicDb.close(); }
 });
