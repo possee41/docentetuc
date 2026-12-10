@@ -37,6 +37,8 @@ const PRIVATE_TABLES = [...new Set([
     .flatMap(([, tables]) => tables),
   "news_items", "news_sources", "juntas_document_revisions",
 ])].filter(name => !DERIVED_TABLES.has(name) && name !== "turso_catalog_transfer_state");
+export const D1_EXPORT_PRIVATE_TABLES = Object.freeze([...PRIVATE_TABLES]);
+export const D1_EXPORT_PUBLIC_TABLES = Object.freeze(Object.keys(PUBLIC_COLUMNS));
 const PUBLIC_NEWS_FIELDS = new Set(["id", "news_item_id", "publication_id", "origin_publication_id", "status", "editorial_title", "editorial_summary", "editorial_body", "topic", "relevance", "featured", "valid_from", "valid_until", "published_at", "replaced_by_news_id", "hero_image_url", "hero_image_alt", "hero_image_credit", "hero_image_source_url", "hero_image_rights_note", "hero_image_rights_url", "created_at", "updated_at", "source_name", "source_title", "url", "normalized_url", "source_type", "is_primary", "position", "source_published_at"]);
 const SENSITIVE_KEY = /(user|account|profile|email|phone|dni|password|token|cookie|session|saved|agenda|notification|reminder|designation|private|teacher|person|actor|approved_by|created_by)/i;
 const SENSITIVE_TEXT = /\b[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b|\b(?:dni|cuil|cuit|tel(?:éfono)?|celular)\s*(?:n[º°o]?\s*)?[:#-]?\s*\d{7,}\b/i;
@@ -220,28 +222,24 @@ function compareRows(sourceRows, targetRows, columns) {
   // Ordering by just the first column is not deterministic when it repeats
   // (for example, a user's multiple saved publications). Compare complete
   // canonical rows, retaining duplicate rows and their value types.
-  const sort = rows => rows.map(row => Object.fromEntries(columns.map(column => [column, row[column] ?? null])))
+  return fingerprintD1ProjectionRows(sourceRows, columns).sha256 === fingerprintD1ProjectionRows(targetRows, columns).sha256;
+}
+
+export function fingerprintD1ProjectionRows(rows, columns) {
+  if (!Array.isArray(rows) || !Array.isArray(columns) || columns.some(column => typeof column !== "string"))
+    fail("D1_EXPORT_PROJECTION_INVALID");
+  const normalized = rows.map(row => Object.fromEntries(columns.map(column => [column, row[column] ?? null])))
     .sort((a, b) => {
       const left = stableJson(a), right = stableJson(b);
       return left < right ? -1 : left > right ? 1 : 0;
     });
-  return hashRows(sort(sourceRows)) === hashRows(sort(targetRows));
+  return { rowCount: normalized.length, sha256: hashRows(normalized) };
 }
 
-export async function prepareD1ExportMigration(source, targets) {
+function createD1ExportPlan(source) {
   const tables = tableNamesSqlite(source);
   const classified = new Set(Object.values(D1_TABLE_GROUPS).flat());
   for (const table of tables) if (!classified.has(table) && !DERIVED_TABLES.has(table) && !MIGRATION_METADATA_TABLES.has(table)) fail(`D1_EXPORT_TABLE_UNCLASSIFIED_${table.toUpperCase()}`);
-  const publicTargetTables = await targetTables(targets.public);
-  const privateTargetTables = await targetTables(targets.private);
-  const missing = [];
-  for (const table of tables) {
-    if (DERIVED_TABLES.has(table) || MIGRATION_METADATA_TABLES.has(table)) continue;
-    if (PRIVATE_TABLES.includes(table) && !privateTargetTables.has(table)) missing.push(`private:${table}`);
-    if (PUBLIC_COLUMNS[table] && !publicTargetTables.has(table)) missing.push(`public:${table}`);
-    if (table === "fdci_import_checkpoint" && !publicTargetTables.has("fdci_import_checkpoint_public")) missing.push("public:fdci_import_checkpoint_public");
-  }
-  if (missing.length) fail(`D1_EXPORT_TARGET_SCHEMA_MISSING:${missing.sort().join(",")}`);
   const plan = [];
   for (const table of PRIVATE_ORDER) if (tables.has(table)) plan.push({ owner: "private", table });
   for (const table of [...tables].sort()) if (PRIVATE_TABLES.includes(table) && !plan.some(item => item.table === table)) plan.push({ owner: "private", table });
@@ -250,8 +248,72 @@ export async function prepareD1ExportMigration(source, targets) {
       if (tables.has("fdci_import_checkpoint")) plan.push({ owner: "public", table });
     } else if (tables.has(table)) plan.push({ owner: "public", table });
   }
-  return { plan, derivedTablesOmitted: [...tables].filter(table => DERIVED_TABLES.has(table)).sort(),
+  return { tables, plan, derivedTablesOmitted: [...tables].filter(table => DERIVED_TABLES.has(table)).sort(),
     migrationMetadataOmitted: [...tables].filter(table => MIGRATION_METADATA_TABLES.has(table)).sort() };
+}
+
+export function fingerprintD1ExportProjections(source) {
+  const prepared = createD1ExportPlan(source);
+  const tables = prepared.plan.map(item => {
+    const projection = projectionRows(source, null, item.table, item.owner);
+    const sourceTable = item.table === "fdci_import_checkpoint_public" ? "fdci_import_checkpoint" : item.table;
+    return {
+      owner: item.owner,
+      table: item.table,
+      columns: projection.columns,
+      primaryKey: primaryKey(source, sourceTable),
+      ...fingerprintD1ProjectionRows(projection.rows, projection.columns),
+    };
+  });
+  return {
+    schemaVersion: 1,
+    sourceFingerprint: fingerprintD1Export(source),
+    tables,
+    derivedTablesOmitted: prepared.derivedTablesOmitted,
+    migrationMetadataOmitted: prepared.migrationMetadataOmitted,
+  };
+}
+
+export async function verifyD1ExportProjectionManifest(targets, manifest) {
+  if (!manifest || manifest.schemaVersion !== 1 || !Array.isArray(manifest.tables))
+    fail("D1_EXPORT_PROJECTION_MANIFEST_INVALID");
+  const results = [];
+  for (const expected of manifest.tables) {
+    if (!expected || !["public", "private"].includes(expected.owner) ||
+        typeof expected.table !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(expected.table) ||
+        !Array.isArray(expected.columns) || !expected.columns.length ||
+        expected.columns.some(column => typeof column !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(column)) ||
+        !Array.isArray(expected.primaryKey) || !expected.primaryKey.length ||
+        expected.primaryKey.some(column => typeof column !== "string" || !expected.columns.includes(column)) ||
+        !Number.isSafeInteger(expected.rowCount) || expected.rowCount < 0 ||
+        !/^[a-f0-9]{64}$/.test(expected.sha256 || "")) fail("D1_EXPORT_PROJECTION_MANIFEST_INVALID");
+    const target = targets[expected.owner];
+    if (!target) fail("D1_EXPORT_TARGET_UNAVAILABLE");
+    await assertTargetColumns(target, expected.table, expected.columns, expected.primaryKey);
+    const targetRows = await queryRows(target,
+      `SELECT ${expected.columns.map(quote).join(",")} FROM ${quote(expected.table)}`);
+    const actual = fingerprintD1ProjectionRows(targetRows, expected.columns);
+    if (actual.rowCount !== expected.rowCount || actual.sha256 !== expected.sha256)
+      fail(`D1_EXPORT_RECONCILIATION_MISMATCH_${expected.table.toUpperCase()}`);
+    results.push({ owner: expected.owner, table: expected.table, rowCount: actual.rowCount, sha256: actual.sha256 });
+  }
+  return { ok: true, tables: results.length, rows: results.reduce((sum, item) => sum + item.rowCount, 0), results };
+}
+
+export async function prepareD1ExportMigration(source, targets) {
+  const prepared = createD1ExportPlan(source);
+  const publicTargetTables = await targetTables(targets.public);
+  const privateTargetTables = await targetTables(targets.private);
+  const missing = [];
+  for (const table of prepared.tables) {
+    if (DERIVED_TABLES.has(table) || MIGRATION_METADATA_TABLES.has(table)) continue;
+    if (PRIVATE_TABLES.includes(table) && !privateTargetTables.has(table)) missing.push(`private:${table}`);
+    if (PUBLIC_COLUMNS[table] && !publicTargetTables.has(table)) missing.push(`public:${table}`);
+    if (table === "fdci_import_checkpoint" && !publicTargetTables.has("fdci_import_checkpoint_public")) missing.push("public:fdci_import_checkpoint_public");
+  }
+  if (missing.length) fail(`D1_EXPORT_TARGET_SCHEMA_MISSING:${missing.sort().join(",")}`);
+  return { plan: prepared.plan, derivedTablesOmitted: prepared.derivedTablesOmitted,
+    migrationMetadataOmitted: prepared.migrationMetadataOmitted };
 }
 
 export async function measureD1ExportPlan(source, targets, preparedPlan) {

@@ -163,9 +163,10 @@ test("el gate de retorno bloquea escrituras posteriores sin reverse-sync y las c
     schemaVersion: 1, direction: "turso-to-d1", authorityBefore: "turso", authorityAfter: "d1",
     preflight: { pairVerified: true, fresh: true, freePlanConfirmed: true, overagesDisabled: true, withinReservedBudget: true },
     approval: { humanApproved: true, authorityChangeApproved: true }, writers: { freezeAttestations: [freeze("before-export", freezeStart),
-      freeze("before-reconciliation", freezeStart + 1_000)] }, migration: { complete: true },
+      freeze("before-reconciliation", freezeStart + 1_000)] },
     integrity: { countsMatch: true, hashesMatch: true, foreignKeysValid: true },
     sessions: { usersAccountsAndSessionsMatch: true, activeSessionProbePassed: true },
+    migration: { complete: true, sourceFingerprintSha256: "b".repeat(64), snapshotFingerprintSha256: "b".repeat(64) },
     privacy: { publicStoreIsolated: true }, postCutoverWrites: { known: true, count: 0 },
   };
 

@@ -25,6 +25,10 @@ const tursoDiagnose=block("diagnose-turso-readonly");
 const workerInventory=block("worker-inventory");
 const probeJob=block("d1-analytics-probe");
 const analyticsObservation=block("d1-analytics-observe");
+const exportFreeze=block("export-verification-freeze");
+const exportTurso=block("export-verification-turso");
+const exportJob=block("export-verification");
+const exportCompare=block("export-equivalence");
 const transfer=block("catalog-transfer");
 const migration=block("full-d1-migration");
 
@@ -83,7 +87,7 @@ test("full migration uses resumable, metered batch extraction as the default sou
 });
 
 test("diagnose separates provider credentials and combines only sanitized reports outside protected environments",()=>{
-  assert.match(workflow,/options: \[diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
+  assert.match(workflow,/options: \[diagnose, batch-preflight, worker-inventory, worker-domains, d1-analytics-probe, d1-analytics-observe, verify-export, catalog, migrate, rollback-before-cutover, rollback-after-cutover\]/);
   assert.match(identity,/MODE" == "diagnose" \|\| "\$MODE" == "worker-inventory" \|\| "\$MODE" == "worker-domains"[\s\S]*?EXECUTE" == "false"/);
   assert.match(identity,/MODE" == "d1-analytics-probe"[\s\S]*?EXECUTE" == "false" && "\$ANALYTICS_PROBE_CONFIRMED" == "true"[\s\S]*?GITHUB_RUN_ATTEMPT" == "1"/);
   assert.match(paired,/if: inputs\.mode != 'diagnose'/);
@@ -116,6 +120,39 @@ test("diagnose separates provider credentials and combines only sanitized report
   assert.doesNotMatch(`${cloudflareDiagnose}\n${tursoDiagnose}\n${diagnose}`,/wrangler d1 export|d1:migrate-to-turso|run-public-catalog-turso-transfer|executeMultiple|\.batch\(/);
   assert.doesNotMatch(diagnose,/needs:.*paired-preflight/);
   assert.match(workflow,/inputs\.mode == 'migrate' \|\| inputs\.mode == 'rollback-before-cutover' \|\| inputs\.mode == 'rollback-after-cutover'/);
+});
+
+test("single export verification is separate from migrate and requires a fresh freeze plus same-run Turso attestation",()=>{
+  assert.match(workflow,/export_verification_confirmed:[\s\S]*default: false[\s\S]*type: boolean/);
+  assert.match(identity,/MODE" == "verify-export"[\s\S]*EXECUTE" == "false" && "\$EXPORT_VERIFICATION_CONFIRMED" == "true"[\s\S]*second-migration-20261209-e5a26dc4d1525a9d[\s\S]*GITHUB_RUN_ATTEMPT" == "1"/);
+  for(const job of [cloudflare,turso,paired]){
+    assert.match(job,/inputs\.mode != 'verify-export'/);
+  }
+  assert.match(exportFreeze,/environment: turso-news-canary-cloudflare-read/);
+  assert.match(exportFreeze,/node scripts\/verify-d1-writer-freeze\.mjs/);
+  assert.match(exportFreeze,/GITHUB_RUN_ATTEMPT: \$\{\{ github\.run_attempt \}\}/);
+  assert.doesNotMatch(exportFreeze,/secrets\.(?:D1_EXPORT_TOKEN|D1_READ_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN)/);
+  assert.match(exportTurso,/environment: turso-news-canary-turso-read/);
+  assert.match(exportTurso,/REQUIRE_TURSO_MIGRATION_RESERVATION: 'true'/);
+  assert.match(exportTurso,/create-provider-preflight-attestation\.mjs --provider turso/);
+  assert.match(exportTurso,/probe-turso-readonly-destinations\.mjs/);
+  assert.match(exportTurso,/probe-d1-turso-export-targets\.mjs/);
+  assert.match(exportTurso,/TURSO_PUBLIC_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PUBLIC_READ_AUTH_TOKEN \}\}/);
+  assert.match(exportTurso,/TURSO_PRIVATE_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PRIVATE_READ_AUTH_TOKEN \}\}/);
+  assert.doesNotMatch(exportTurso,/secrets\.(?:D1_EXPORT_TOKEN|D1_READ_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN)/);
+  assert.match(exportJob,/needs: \[identity, export-verification-freeze, export-verification-turso\]/);
+  assert.match(exportJob,/environment: turso-news-canary-apply/);
+  assert.match(exportJob,/secrets\.D1_EXPORT_TOKEN/);
+  assert.doesNotMatch(exportJob,/secrets\.(?:D1_READ_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN|TURSO_PUBLIC_READ_AUTH_TOKEN|TURSO_PRIVATE_READ_AUTH_TOKEN)/);
+  assert.match(exportJob,/node scripts\/run-d1-export-equivalence\.mjs/);
+  assert.doesNotMatch(exportJob,/d1:migrate-to-turso|runD1TursoMigration|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN/);
+  assert.match(exportCompare,/environment: turso-news-canary-turso-read/);
+  assert.match(exportCompare,/TURSO_PUBLIC_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PUBLIC_READ_AUTH_TOKEN \}\}/);
+  assert.match(exportCompare,/TURSO_PRIVATE_READ_AUTH_TOKEN: \$\{\{ secrets\.TURSO_PRIVATE_READ_AUTH_TOKEN \}\}/);
+  assert.match(exportCompare,/node scripts\/verify-d1-turso-export-equivalence\.mjs/);
+  assert.doesNotMatch(exportCompare,/D1_EXPORT_TOKEN|TURSO_SYNC_AUTH_TOKEN|TURSO_PRIVATE_AUTH_TOKEN/);
+  assert.match(exportCompare,/continue-on-error: true[\s\S]*?name: d1-turso-equivalence-report/);
+  assert.match(exportCompare,/Return the comparison result after preserving its sanitized report/);
 });
 
 test("batch-preflight pairs one 100k D1 batch with the full migration Turso reserve without executing it",()=>{
@@ -210,7 +247,7 @@ test("the confirmed Analytics observation issues one GraphQL read only against t
 });
 
 test("the required candidate audit runs the bounded Cloudflare read-only regression tests",()=>{
-  assert.match(independenceAudit,/Test bounded Cloudflare read-only modes[\s\S]*inventory-cloudflare-workers\.test\.mjs[\s\S]*probe-d1-analytics\.test\.mjs[\s\S]*observe-d1-analytics\.test\.mjs[\s\S]*diagnose-cloudflare-readonly\.test\.mjs[\s\S]*turso-batch-workflow\.test\.mjs/);
+  assert.match(independenceAudit,/Test bounded Cloudflare read-only modes[\s\S]*inventory-cloudflare-workers\.test\.mjs[\s\S]*probe-d1-analytics\.test\.mjs[\s\S]*observe-d1-analytics\.test\.mjs[\s\S]*diagnose-cloudflare-readonly\.test\.mjs[\s\S]*run-d1-export-equivalence\.test\.mjs[\s\S]*probe-d1-turso-export-targets\.test\.mjs[\s\S]*verify-d1-turso-export-equivalence\.test\.mjs[\s\S]*turso-batch-workflow\.test\.mjs/);
 });
 
 test("inventory reads official zone routes, Worker settings and Cron endpoints and sanitizes secret bindings",async()=>{
