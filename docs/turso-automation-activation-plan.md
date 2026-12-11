@@ -61,10 +61,11 @@ inmutable. Habilitar una no habilita a las demás.
 
 2. **Transicionar el ledger SIME.** Sin cambios de cola ni confirmados:
    ```
-   node --experimental-strip-types scripts/prepare-daily-runtime-transition.mjs \
-     sime <oldSha> <newSha>   # función pura; escribir por CAS con el store
+   GH_TOKEN=... node --experimental-strip-types scripts/apply-daily-runtime-transition.mjs \
+     apply sime <oldSha> <newSha> proposal.json
    ```
-   SIME conserva sus 668 pendientes y 413 confirmados.
+   SIME conserva sus 668 pendientes y 413 confirmados. El comando rechaza un
+   ledger suspendido: para INFoD/CeNET se usa la reconciliación del paso 1.
 
 3. **Desplegar cada auxiliar por separado**, sin binding D1, sin cron y con gates
    cerrados. Verificar versión, bindings, identidad Turso y rechazo sin permiso.
