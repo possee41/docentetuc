@@ -45,7 +45,8 @@ export async function runDailySource(config, codeSha, { store, sourceFetch = fet
   const maintenanceMode = sime && config.DAILY_EVENT_NAME === 'schedule';
   const scheduleDay = maintenanceMode ? new Intl.DateTimeFormat('en-CA',{timeZone:'America/Argentina/Tucuman',year:'numeric',month:'2-digit',day:'2-digit'}).format(now) : undefined;
   if (sime && config.IMPORT_GATEWAY_TARGET === 'production') {
-    if (config.GITHUB_REPOSITORY !== 'possee41/docentetuc' || config.GITHUB_REF !== 'refs/heads/fix/navigation-community-1.1' ||
+    if (config.GITHUB_REPOSITORY !== 'possee41/docentetuc' || !config.DAILY_DEFAULT_BRANCH ||
+        config.GITHUB_REF !== `refs/heads/${config.DAILY_DEFAULT_BRANCH}` ||
         config.GITHUB_RUN_ATTEMPT !== '1' || !/^[1-9]\d*$/.test(config.GITHUB_RUN_ID || '')) throw Error('SIME_PRODUCTION_EXECUTION_FORBIDDEN');
     if (config.DAILY_EVENT_NAME === 'schedule') {
       if (config.SIME_PRODUCTION_DAILY_ENABLED !== 'true') throw Error('SIME_PRODUCTION_DAILY_DISABLED');
