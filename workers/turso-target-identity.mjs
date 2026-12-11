@@ -36,8 +36,9 @@ export async function verifyTursoProductionTargets(settings, { fetcher = fetch, 
     try {
       response = await fetcher(`https://api.turso.tech/v1/organizations/possee41/databases/${expected.name}`, {
         headers: { Authorization: `Bearer ${settings.platformToken}`, Accept: "application/json" },
-        redirect: "error", signal: AbortSignal.timeout(10_000),
+        redirect: "manual", ...(typeof AbortSignal.timeout === "function" ? { signal: AbortSignal.timeout(10_000) } : {}),
       });
+      if (response.status >= 300 && response.status < 400) fail("TURSO_IDENTITY_CONTROL_PLANE_REDIRECT");
       if (!response.ok) fail("TURSO_IDENTITY_CONTROL_PLANE_UNAVAILABLE");
       payload = await response.json();
     } catch { fail(`TURSO_IDENTITY_${owner.toUpperCase()}_CONTROL_PLANE_UNAVAILABLE`); }
