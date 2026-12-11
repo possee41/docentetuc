@@ -37,6 +37,8 @@ test("route, binding, cron, workflow, importer and permission inventory stays re
   assert.deepEqual(report.independentBlockers, []);
   assert.equal(report.workerBindings.find((item) => item.config === "wrangler.cloudflare.jsonc")?.databaseBindings[0]?.database_name,
     baseline.productionDatabaseName);
+  assert.equal(report.workerBindings.some((item) => item.config === "wrangler.news-production.json"), false,
+    "News production candidate must not bind D1 or schedule cron");
   assert.deepEqual(report.workerBindings.find((item) => item.config === "wrangler.cloudflare.jsonc")?.crons, baseline.productionCrons);
 });
 
