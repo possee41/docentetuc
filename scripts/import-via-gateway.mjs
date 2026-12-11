@@ -41,13 +41,14 @@ export function resolveGatewayConfig(config, revision = "") {
   const id = config.IMPORT_GATEWAY_DATABASE_ID, name = config.IMPORT_GATEWAY_DATABASE_NAME;
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || "") || !name)
     throw new Error("GATEWAY_CONFIG_INVALID");
+  if (id.toLowerCase() === "baaf5886-0123-4948-96da-aa7106424549") throw new Error("GATEWAY_TARGET_FORBIDDEN");
   if (target === "canary") {
     const canaryOrigin = source === "news"
       ? newsCanary || origin.protocol === "http:" && origin.hostname === "127.0.0.1"
       : origin.protocol !== "http:" ? newsCanary || fdciCanary || origin.hostname.startsWith("docentetuc-import-canary-1-2.") : true;
     if (id === productionId || !/^docentetuc-[a-z0-9-]*canary[a-z0-9-]*$/.test(name) || !canaryOrigin)
       throw new Error("GATEWAY_TARGET_FORBIDDEN");
-  } else if (target !== "production" || id !== productionId || name !== "docentetuc-db" ||
+  } else if (target !== "production" || id !== productionId || name !== NEWS_PRODUCTION_DATABASE.name ||
       origin.protocol !== "https:" ||
       !(source === "news" ? newsProduction : dailyReceiver || origin.hostname.startsWith("docentetuc-import-1-2.")) ||
       config.IMPORT_GATEWAY_PRODUCTION_ENABLED !== "true" ||

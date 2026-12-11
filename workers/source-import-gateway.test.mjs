@@ -13,6 +13,23 @@ test("el freeze operativo bloquea el gateway compartido de importación antes de
   assert.deepEqual(await response.json(), { error: "MAINTENANCE_MODE" });
 });
 
+test("el gateway no acepta la identidad D1 migrada como identidad Turso", async () => {
+  let opened = 0;
+  const gateway = createSourceImportGateway({
+    checkResourceBudget: async () => ({ ok: true }),
+    verifyTursoTargets: async () => { throw new Error("TURSO_IDENTITY_PRIVATE_METADATA_MISMATCH"); },
+    createClient: () => { opened++; throw new Error("must not open"); },
+    privateDatabaseFor: () => { throw new Error("must not open"); },
+  });
+  const response = await gateway.fetch(new Request("https://worker.invalid/api/internal/import-identity?source=sime"), {
+    AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: "libsql://wrong.invalid",
+    TURSO_PRIVATE_AUTH_TOKEN: "synthetic", IMPORT_GATE_LEASE_REQUIRED: "true",
+    IMPORT_DATABASE_NAME: "docentetuc-db", IMPORT_DATABASE_ID: "baaf5886-0123-4948-96da-aa7106424549",
+  });
+  assert.equal(response.status, 503);
+  assert.equal(opened, 0);
+});
+
 test("el gateway común valida identidad y almacenamiento de leases en Turso privado sin D1", async () => {
   const client = createClient({ url: "file::memory:" });
   for (const migration of ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql"])
@@ -25,7 +42,8 @@ test("el gateway común valida identidad y almacenamiento de leases en Turso pri
     return typeof value === "function" ? value.bind(target) : value;
   } });
   const gateway = createSourceImportGateway({ createClient: () => keepOpen, privateDatabaseFor,
-    checkResourceBudget: async () => ({ ok: true }) });
+    checkResourceBudget: async () => ({ ok: true }),
+    verifyTursoTargets: async () => ({ verified: true, targets: { private: { name: "synthetic-private", id: "synthetic-id" } } }) });
   const secret = "S".repeat(32);
   const response = await gateway.fetch(new Request("https://worker.invalid/api/internal/import-identity?source=sime", {
     headers: { authorization: `Bearer ${secret}` },
@@ -36,6 +54,16 @@ test("el gateway común valida identidad y almacenamiento de leases en Turso pri
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { name: "synthetic-private", id: "synthetic-id" });
+  const legacyIdentity = await gateway.fetch(new Request("https://worker.invalid/api/internal/import-identity?source=sime", {
+    headers: { authorization: `Bearer ${secret}` },
+  }), {
+    AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: "libsql://private.synthetic.invalid",
+    TURSO_PRIVATE_AUTH_TOKEN: "synthetic", IMPORT_GATE_LEASE_REQUIRED: "true", IMPORT_GATE_ALLOWED_SOURCE: "sime",
+    IMPORT_DATABASE_NAME: "docentetuc-db", IMPORT_DATABASE_ID: "baaf5886-0123-4948-96da-aa7106424549",
+    SIME_IMPORT_SECRET: secret,
+  });
+  assert.equal(legacyIdentity.status, 503);
+  assert.deepEqual(await legacyIdentity.json(), { error: "DATABASE_IDENTITY_MISMATCH" });
   const noPublicOwner = await gateway.fetch(new Request("https://worker.invalid/api/internal/sime-import", {
     method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" }, body: "{}",
   }), {

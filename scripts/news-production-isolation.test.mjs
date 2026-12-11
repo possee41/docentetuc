@@ -5,14 +5,15 @@ import { readFileSync } from 'node:fs';
 import { createDailyGitStore, initialDailyState } from './daily-sync-state.mjs';
 import { newsEnvironment, newsTarget, runDailyNews } from './news-via-receiver.mjs';
 import { importNewsCandidates, NEWS_FEEDS } from '../lib/news-discovery.ts';
-import gateway from '../workers/news-production-gateway.mjs';
+import { createNewsProductionGateway } from '../workers/news-production-gateway.mjs';
+import { createNewsOnlyGateway } from '../workers/news-only-gateway.mjs';
 
 const sha = 'a'.repeat(40);
 const now = new Date('2026-11-08T12:00:00Z');
 const canaryOrigin = 'https://docentetuc-news-canary-1-2.possee41.workers.dev';
 const productionGatewayOrigin = 'https://docentetuc-news-production-1-2.possee41.workers.dev';
 const canaryDb = { name: 'docentetuc-web-canary-1-2', id: '853e2f5d-89b1-46a3-9c1c-5cbd46784756' };
-const productionDb = { name: 'docentetuc-db', id: 'baaf5886-0123-4948-96da-aa7106424549' };
+const productionDb = { name: 'docentetuc-private-prod', id: '01a2452c-0001-7f7d-b98b-1f14f978b606' };
 const secret = 'local_news_production_secret_12345678901234567890';
 
 const productionConfig = {
@@ -189,6 +190,9 @@ function leaseDb(lease) {
 }
 const productionEnv = db => ({
   DB: db,
+  AUTH_DATABASE_BACKEND: 'turso',
+  TURSO_PRIVATE_DATABASE_URL: 'libsql://synthetic.invalid',
+  TURSO_PRIVATE_AUTH_TOKEN: 'synthetic',
   NEWS_PRODUCTION_ENABLED: 'true',
   DAILY_SOURCES_ENABLED: 'true',
   DAILY_RECEIVER_NAME: 'docentetuc-news-production-1-2',
@@ -199,6 +203,15 @@ const productionEnv = db => ({
   IMPORT_GATE_ALLOWED_SOURCE: 'news',
   NEWS_IMPORT_SECRET: secret,
 });
+const gateway = { fetch(request, env) {
+  const delegate = createNewsOnlyGateway({
+    checkResourceBudget: async () => ({ ok: true }),
+    verifyTursoTargets: async () => ({ verified: true, targets: { private: productionDb } }),
+    createClient: () => ({ close() {} }),
+    privateDatabaseFor: () => env.DB,
+  });
+  return createNewsProductionGateway(delegate).fetch(request, env);
+} };
 const importRequest = (owner = '123456-1') => new Request('https://local.test/api/internal/news-discovery', {
   method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json', 'X-Import-Gate-Owner': owner },
   body: JSON.stringify({ articles: [], maxCandidates: 1 }),
@@ -260,7 +273,9 @@ test('News workflow keeps the guarded production schedule and a closed worker', 
   assert.equal(config.vars.IMPORT_GATE_ALLOWED_SOURCE, 'news');
   assert.deepEqual(config.triggers.crons, []);
   assert.deepEqual(config.routes, []);
-  assert.equal(config.d1_databases[0].database_id, productionDb.id);
+  assert.equal(config.d1_databases, undefined);
+  assert.equal(config.vars.AUTH_DATABASE_BACKEND, 'turso');
+  assert.equal(config.vars.IMPORT_DATABASE_ID, productionDb.id);
 });
 
 test('discovery never takes over a URL already cited by a manually curated article', async () => {

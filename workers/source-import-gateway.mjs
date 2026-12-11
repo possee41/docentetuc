@@ -10,6 +10,7 @@ import { fdciDelta } from "./fdci-delta.mjs";
 import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
 import { isTursoPublicOwner } from "./turso-public-owner.mjs";
 import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
+import { verifyTursoProductionTargets } from "./turso-target-identity.mjs";
 
 const routes = new Map([
   ["/api/internal/news-discovery", ["NEWS_IMPORT_SECRET", newsSource]],
@@ -32,6 +33,7 @@ const reply = (status, code) => Response.json({ error: code }, { status, headers
 const sourceByPath = new Map(Object.entries(paths).map(([source, path]) => [path, source]));
 const encoder = new TextEncoder();
 const secrets = new Map();
+const tursoIdentity = Symbol("verified-turso-identity");
 const secretDigest = (secret) => {
   let digest = secrets.get(secret);
   if (!digest) { digest = crypto.subtle.digest("SHA-256", encoder.encode(secret)); if (secrets.size < 8) secrets.set(secret, digest); }
@@ -85,6 +87,12 @@ function leaseValid(lease, source) {
 }
 
 async function verifyIdentity(env, expected) {
+  if (env.AUTH_DATABASE_BACKEND?.trim().toLowerCase() === "turso") {
+    const identity = env[tursoIdentity];
+    if (!identity || identity.name !== expected.name || identity.id !== expected.id)
+      return { error: reply(503, "DATABASE_IDENTITY_MISMATCH") };
+    return { identity: { database_name: identity.name, database_id: identity.id } };
+  }
   let identity;
   try { identity = await env.DB.prepare("SELECT database_name,database_id FROM import_gateway_identity WHERE id=1").first(); }
   catch { return { error: reply(503, "DATABASE_IDENTITY_UNAVAILABLE") }; }
@@ -219,12 +227,18 @@ export function createSourceImportGateway(dependencies = {}) { return { async fe
     const [{ createClient }, { privateDatabaseFor }] = await Promise.all([
       dependencies.createClient ? Promise.resolve({ createClient: dependencies.createClient }) : import("@libsql/client/web"),
       dependencies.privateDatabaseFor ? Promise.resolve({ privateDatabaseFor: dependencies.privateDatabaseFor }) : import("../lib/private-database-factory.ts")]);
+    const identity = await (dependencies.verifyTursoTargets || verifyTursoProductionTargets)({
+      platformToken: env.TURSO_PLATFORM_READ_TOKEN,
+      private: { url: env.TURSO_PRIVATE_DATABASE_URL, token: env.TURSO_PRIVATE_AUTH_TOKEN },
+      public: { url: env.TURSO_DATABASE_URL, token: env.TURSO_SYNC_AUTH_TOKEN },
+    }, { createClient });
+    if (identity?.verified !== true || !identity.targets?.private) return reply(503, "DATABASE_IDENTITY_UNAVAILABLE");
     client = createClient({ url: env.TURSO_PRIVATE_DATABASE_URL, authToken: env.TURSO_PRIVATE_AUTH_TOKEN });
     const privateBindings = { AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: env.TURSO_PRIVATE_DATABASE_URL,
       TURSO_PRIVATE_AUTH_TOKEN: env.TURSO_PRIVATE_AUTH_TOKEN };
     const database = privateDatabaseFor(privateBindings, () => client);
-    await database.prepare("SELECT 1 FROM import_gateway_identity WHERE id=1").first();
-    return await handleRequest(request, { ...env, DB: database, __NEWS_PRIVATE_DATABASE: database }, dependencies);
+    return await handleRequest(request, { ...env, DB: database, __NEWS_PRIVATE_DATABASE: database,
+      [tursoIdentity]: identity.targets.private }, dependencies);
   } catch {
     return reply(503, "PRIVATE_DATABASE_UNAVAILABLE");
   } finally { client?.close(); }

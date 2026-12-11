@@ -21,7 +21,8 @@ test("el gateway News valida identidad y lease en Turso privado sin binding D1",
   await client.execute({ sql: "INSERT INTO import_gateway_identity(id,database_name,database_id) VALUES(1,?,?)",
     args: ["synthetic-private", "synthetic-id"] });
   const gateway = createNewsOnlyGateway({ createClient: () => client, privateDatabaseFor,
-    checkResourceBudget: async () => ({ ok: true }) });
+    checkResourceBudget: async () => ({ ok: true }),
+    verifyTursoTargets: async () => ({ verified: true, targets: { private: { name: "synthetic-private", id: "synthetic-id" } } }) });
   const secret = "A".repeat(32);
   const request = new Request("https://worker.invalid/api/internal/import-identity?source=news", {
     headers: { authorization: `Bearer ${secret}` },

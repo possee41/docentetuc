@@ -48,9 +48,9 @@ test("runner rejects production, unrelated hosts and incomplete configuration", 
 test("production needs explicit authorization and the exact independently approved revision", () => {
   const sha = "a".repeat(40);
   const production = { ...local, IMPORT_GATEWAY_TARGET: "production", IMPORT_GATEWAY_PRODUCTION_ENABLED: "true",
-    IMPORT_GATEWAY_APPROVED_SHA: sha, IMPORT_GATEWAY_DATABASE_ID: "baaf5886-0123-4948-96da-aa7106424549",
-    IMPORT_GATEWAY_DATABASE_NAME: "docentetuc-db", IMPORT_GATEWAY_ORIGIN: "https://docentetuc-import-1-2.possee41.workers.dev" };
-  assert.equal(resolveGatewayConfig(production, sha).name, "docentetuc-db");
+    IMPORT_GATEWAY_APPROVED_SHA: sha, IMPORT_GATEWAY_DATABASE_ID: "01a2452c-0001-7f7d-b98b-1f14f978b606",
+    IMPORT_GATEWAY_DATABASE_NAME: "docentetuc-private-prod", IMPORT_GATEWAY_ORIGIN: "https://docentetuc-import-1-2.possee41.workers.dev" };
+  assert.equal(resolveGatewayConfig(production, sha).name, "docentetuc-private-prod");
   for (const config of [{ ...production, IMPORT_GATEWAY_PRODUCTION_ENABLED: "" },
     { ...production, IMPORT_GATEWAY_APPROVED_SHA: "" }, { ...production, IMPORT_GATEWAY_DATABASE_ID: local.IMPORT_GATEWAY_DATABASE_ID }])
     assert.throws(() => resolveGatewayConfig(config, sha), /GATEWAY_PRODUCTION_NOT_APPROVED/);
