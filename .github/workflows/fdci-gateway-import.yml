@@ -6,26 +6,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: cloudflare-account-resource-writes
+  group: fdci-import
   cancel-in-progress: false
 jobs:
-  quota:
+  import:
     if: >-
       github.repository == 'possee41/docentetuc' &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      vars.FDCI_WORKFLOW_ENABLED == 'true' && github.run_attempt == 1 &&
-      ((github.event_name == 'workflow_dispatch') ||
-       (github.event_name == 'schedule' && vars.FDCI_AUTOMATION_ENABLED == 'true'))
-    uses: ./.github/workflows/cloudflare-quota-gate.yml
-    with:
-      source: fdci
-      d1_run_rows_read: 20000
-      d1_run_rows_written: 2000
-      worker_run_requests: 1000
-  import:
-    needs: quota
-    if: >-
-      github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE == 'false' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' &&
+      true &&
       vars.FDCI_WORKFLOW_ENABLED == 'true' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
        (github.event_name == 'schedule' &&
@@ -59,6 +46,11 @@ jobs:
           [[ "$IMPORT_REF" =~ ^[a-f0-9]{40}$ ]] || exit 1
           test "$IMPORT_REF" = "$APPROVED_SHA"
           [[ "$IMPORT_GATEWAY_TARGET" == canary || "$IMPORT_GATEWAY_TARGET" == production ]] || exit 1
+          # Production must address the Turso private database, never the retired D1.
+          if [ "$IMPORT_GATEWAY_TARGET" = production ]; then
+            test "$IMPORT_GATEWAY_DATABASE_NAME" = docentetuc-private-prod
+            test "$IMPORT_GATEWAY_DATABASE_ID" = 01a2452c-0001-7f7d-b98b-1f14f978b606
+          fi
       - uses: actions/checkout@v4
         with:
           ref: ${{ vars.FDCI_IMPORT_REF }}
@@ -66,12 +58,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: .quota-tools
-          persist-credentials: false
+          node-version: '24'
       - name: Verify checked out revision
         env:
           IMPORT_REF: ${{ vars.FDCI_IMPORT_REF }}
@@ -80,30 +67,23 @@ jobs:
         id: preflight
         env:
           FDCI_IMPORT_SECRET: ${{ secrets.FDCI_IMPORT_SECRET }}
-        run: node scripts/fdci-release/import-gate.mjs preflight
+        run: node --experimental-strip-types scripts/import-gate.mjs preflight
       - name: Open, import and close with one owner
         id: dispatch
         timeout-minutes: 5
         env:
           FDCI_IMPORT_SECRET: ${{ secrets.FDCI_IMPORT_SECRET }}
-          D1_RUNTIME_GUARD_ENABLED: 'true'
-          D1_RUNTIME_MAX_ROWS_READ: '20000'
-          D1_RUNTIME_MAX_ROWS_WRITTEN: '2000'
-          WORKER_RUNTIME_MAX_REQUESTS: '1000'
-          D1_RUNTIME_MAX_ROWS_PER_REQUEST: '5000'
-          D1_RUNTIME_MAX_WRITES_PER_REQUEST: '100'
-          NODE_OPTIONS: --import=./.quota-tools/scripts/cloudflare-quota-runtime-guard.mjs
-        # Reuses scripts/import-via-gateway.mjs; no direct D1 credentials.
+        # Reuses the audited Turso gateway runner; no direct D1 credentials.
         run: |
           set -o pipefail
-          node scripts/fdci-release/import-gate.mjs run | tee fdci-import.json
+          node --experimental-strip-types scripts/import-gate.mjs run | tee fdci-import.json
       - name: Close FDCI gate after interruption or failure
         id: cleanup
         if: always() && steps.preflight.outcome == 'success' && steps.dispatch.outcome != 'skipped'
         timeout-minutes: 2
         env:
           FDCI_IMPORT_SECRET: ${{ secrets.FDCI_IMPORT_SECRET }}
-        run: node scripts/fdci-release/import-gate.mjs close
+        run: node --experimental-strip-types scripts/import-gate.mjs close
       - name: Record FDCI result
         if: always()
         env:

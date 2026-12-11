@@ -1,0 +1,21 @@
+{
+  "name": "docentetuc-import-1-2",
+  "main": "workers/source-import-gateway.mjs",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "routes": [],
+  "vars": {
+    "DOCENTETUC_MAINTENANCE_MODE": "false",
+    "AUTH_DATABASE_BACKEND": "turso",
+    "IMPORT_GATE_ENABLED": "false",
+    "IMPORT_GATE_LEASE_REQUIRED": "true",
+    "IMPORT_GATE_ALLOWED_SOURCE": "fdci",
+    "FDCI_EXTERNAL_ENABLED": "false",
+    "IMPORT_DATABASE_NAME": "docentetuc-private-prod",
+    "IMPORT_DATABASE_ID": "01a2452c-0001-7f7d-b98b-1f14f978b606"
+  },
+  "triggers": { "crons": [] }
+}

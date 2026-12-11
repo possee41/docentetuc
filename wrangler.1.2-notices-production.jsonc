@@ -1,0 +1,16 @@
+{
+  "name": "docentetuc-notices-1-2",
+  "main": "workers/notices-receiver.mjs",
+  "compatibility_date": "2026-05-15",
+  "workers_dev": true,
+  "preview_urls": false,
+  "routes": [],
+  "vars": {
+    "DOCENTETUC_MAINTENANCE_MODE": "false",
+    "AUTH_DATABASE_BACKEND": "turso",
+    "NOTICES_ENABLED": "false",
+    "NOTICES_DATABASE_NAME": "docentetuc-private-prod",
+    "NOTICES_DATABASE_ID": "01a2452c-0001-7f7d-b98b-1f14f978b606"
+  },
+  "triggers": { "crons": [] }
+}
