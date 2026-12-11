@@ -210,8 +210,27 @@ export async function materializeScheduledNotifications(db: D1Database, now = ne
 type DeliveryRow = { notification_id: number; endpoint: string; user_id: string; p256dh: string; auth: string; expiration_time: number | null; type: string; title: string; publication_id: string; queued_at: string; scheduled_at: string | null; quiet_start: string; quiet_end: string; timezone: string; enabled: number; vacancies: number; trainings: number; commissions: number; reminders: number; date_changes: number; closing_soon: number; boards: number; designation_exact: number; designation_partial: number; designation_roles: number; attempts: number | null };
 
 export async function dispatchPushNotifications(db: D1Database, environment: PushEnvironment, now = new Date(), simulatedProvider?: NotificationProvider, publicDb: D1Database = db) {
+  return dispatchPushBatch(db, environment, now, simulatedProvider, publicDb);
+}
+
+// Internal primitive only: no HTTP route or cron may expose this without a
+// separate authorization and identity review. Both selectors are mandatory.
+export async function dispatchPushCanary(db: D1Database, environment: PushEnvironment,
+  selector: { userId: string; endpoint: string }, now = new Date(),
+  simulatedProvider?: NotificationProvider, publicDb: D1Database = db) {
+  if (!selector || typeof selector.userId !== "string" || !selector.userId.trim() || selector.userId.length > 255 ||
+      typeof selector.endpoint !== "string" || !selector.endpoint.startsWith("https://") || selector.endpoint.length > 4096)
+    throw new Error("PUSH_CANARY_SELECTOR_INVALID");
+  return dispatchPushBatch(db, environment, now, simulatedProvider, publicDb, selector);
+}
+
+async function dispatchPushBatch(db: D1Database, environment: PushEnvironment, now: Date,
+  simulatedProvider: NotificationProvider | undefined, publicDb: D1Database,
+  selector?: { userId: string; endpoint: string }) {
   if (!environment.VAPID_PUBLIC_KEY || !environment.VAPID_PRIVATE_KEY || !environment.VAPID_SUBJECT) throw new Error("VAPID_NOT_CONFIGURED");
   const provider = simulatedProvider ?? new WebPushProvider({ publicKey: environment.VAPID_PUBLIC_KEY!, privateKey: environment.VAPID_PRIVATE_KEY!, subject: environment.VAPID_SUBJECT! });
+  const filter = selector ? " AND s.user_id=? AND s.endpoint=?" : "";
+  const limit = selector ? 1 : PUSH_DELIVERY_BATCH_SIZE;
   const noticeRows = await db.prepare(`SELECT n.id notification_id, n.user_id, n.publication_id, n.type, n.scheduled_at, COALESCE(n.scheduled_at,n.created_at) queued_at, s.endpoint, s.p256dh, s.auth, s.expiration_time,
     COALESCE(pref.enabled,1) enabled, COALESCE(pref.vacancies,1) vacancies, COALESCE(pref.trainings,1) trainings, COALESCE(pref.commissions,1) commissions,
     COALESCE(pref.reminders,1) reminders, COALESCE(pref.date_changes,1) date_changes, COALESCE(pref.closing_soon,1) closing_soon, COALESCE(pref.boards,0) boards,
@@ -221,8 +240,8 @@ export async function dispatchPushNotifications(db: D1Database, environment: Pus
     LEFT JOIN push_preferences pref ON pref.user_id=n.user_id LEFT JOIN push_deliveries d ON d.endpoint=s.endpoint AND d.event_key='notice:' || n.id
     WHERE n.scheduled_at IS NOT NULL AND datetime(n.scheduled_at)<=datetime(?) AND datetime(n.created_at)>=datetime(s.created_at)
       AND (d.id IS NULL OR (d.status='failed' AND d.attempts<3 AND (d.next_attempt_at IS NULL OR datetime(d.next_attempt_at)<=datetime(?)))
-        OR (d.status='pending' AND d.attempts<3 AND datetime(d.attempted_at)<=datetime(?,'-10 minutes')))
-    ORDER BY n.scheduled_at LIMIT ${PUSH_DELIVERY_BATCH_SIZE}`).bind(now.toISOString(), now.toISOString(), now.toISOString()).all<Omit<DeliveryRow, "title">>();
+        OR (d.status='pending' AND d.attempts<3 AND datetime(d.attempted_at)<=datetime(?,'-10 minutes')))${filter}
+    ORDER BY n.scheduled_at LIMIT ${limit}`).bind(now.toISOString(), now.toISOString(), now.toISOString(), ...(selector ? [selector.userId, selector.endpoint] : [])).all<Omit<DeliveryRow, "title">>();
   const publicationIds = [...new Set(noticeRows.results.map(row => row.publication_id))];
   const titles = new Map<string, string>();
   for (let offset = 0; offset < publicationIds.length; offset += 400) {
@@ -243,11 +262,11 @@ export async function dispatchPushNotifications(db: D1Database, environment: Pus
     FROM manual_event_push_queue q JOIN push_subscriptions s ON s.user_id=q.user_id AND s.active=1 LEFT JOIN push_preferences pref ON pref.user_id=q.user_id
     LEFT JOIN push_deliveries d ON d.endpoint=s.endpoint AND d.event_key='manual:' || q.id
     WHERE datetime(q.created_at)>=datetime(s.created_at) AND (d.id IS NULL OR (d.status='failed' AND d.attempts<3 AND (d.next_attempt_at IS NULL OR datetime(d.next_attempt_at)<=datetime(?)))
-      OR (d.status='pending' AND d.attempts<3 AND datetime(d.attempted_at)<=datetime(?,'-10 minutes')))
-    ORDER BY q.created_at LIMIT ${PUSH_DELIVERY_BATCH_SIZE}`).bind(now.toISOString(), now.toISOString()).all<DeliveryRow>();
+      OR (d.status='pending' AND d.attempts<3 AND datetime(d.attempted_at)<=datetime(?,'-10 minutes')))${filter}
+    ORDER BY q.created_at LIMIT ${limit}`).bind(now.toISOString(), now.toISOString(), ...(selector ? [selector.userId, selector.endpoint] : [])).all<DeliveryRow>();
   let sent = 0, failed = 0, removed = 0, deferred = 0;
   const minuteByTimezone = new Map<string, number>();
-  const deliveries = [...rows.results, ...eventRows.results].filter((row) => isPushNotificationDue(row.scheduled_at, now) || row.publication_id.startsWith("manual:")).sort((a, b) => new Date(a.queued_at).getTime() - new Date(b.queued_at).getTime()).slice(0, PUSH_DELIVERY_BATCH_SIZE);
+  const deliveries = [...rows.results, ...eventRows.results].filter((row) => isPushNotificationDue(row.scheduled_at, now) || row.publication_id.startsWith("manual:")).sort((a, b) => new Date(a.queued_at).getTime() - new Date(b.queued_at).getTime()).slice(0, limit);
   for (const row of deliveries) {
     const category = categoryForNotification(row.type);
     const manualEvent = row.publication_id.startsWith("manual:"), eventKey = `${manualEvent ? "manual" : "notice"}:${row.notification_id}`, message = notificationMessage(row.type, row.title);
