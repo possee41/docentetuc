@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { initialDailyState, sealDailyState } from "./daily-sync-state-legacy.mjs";
-import { prepareDailyRuntimeTransition } from "./prepare-daily-runtime-transition.mjs";
+import { inspectDailyHaltTransition, prepareDailyRuntimeTransition } from "./prepare-daily-runtime-transition.mjs";
 
 const oldSha = "a".repeat(40), newSha = "b".repeat(40), hash = "c".repeat(64);
 
@@ -38,4 +38,14 @@ test("se rechazan ledger alterado, ambiente canary y revisiones incorrectas", ()
   assert.throws(() => prepareDailyRuntimeTransition(initialDailyState("sime", oldSha), "sime", oldSha, newSha),
     /DAILY_RUNTIME_TRANSITION_REVIEW_REQUIRED/);
   assert.throws(() => prepareDailyRuntimeTransition(original, "sime", oldSha, oldSha), /DAILY_RUNTIME_TRANSITION_INVALID/);
+});
+
+test("un halt aislado se identifica sin levantar la suspensión ni inferir su causa", () => {
+  const before = initialDailyState("infd", oldSha, "production");
+  const after = sealDailyState({ ...before.data, halted: true, generation: 1 });
+  assert.equal(inspectDailyHaltTransition(before, after, "infd", oldSha).requiresCauseAndLeaseReview, true);
+  assert.equal(after.data.halted, true);
+  const changed = sealDailyState({ ...after.data, confirmed: { x: hash } });
+  assert.throws(() => inspectDailyHaltTransition(before, changed, "infd", oldSha), /DAILY_HALT_TRANSITION_UNRESOLVED/);
+  assert.throws(() => inspectDailyHaltTransition(before, after, "sime", oldSha), /DAILY_HALT_SOURCE_INVALID/);
 });
