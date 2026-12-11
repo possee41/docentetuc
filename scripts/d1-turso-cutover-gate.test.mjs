@@ -10,19 +10,49 @@ import { D1_TRANSITION_WORKERS } from "./d1-transition-manifest.mjs";
 function evidence(direction = "d1-to-turso") {
   const workerNames = D1_TRANSITION_WORKERS;
   const start = Date.now();
+  const runId = "47270000000";
+  const candidateSha = "a".repeat(40);
+  const operationId = "test-operation";
+  const repository = "possee41/docentetuc";
+  const ref = "refs/heads/candidate/turso-stage7-consolidated-20261202";
   const freeze = (stage, checkedAt) => ({ stage, freezeVerified: true, githubFreeze: true, enabledAutomationFlags: 0, otherActiveRuns: 0,
-    runId: "47270000000", candidateSha: "a".repeat(40), operationId: "test-operation", checkedAt: new Date(checkedAt).toISOString(),
+    runId, runAttempt: 1, repository, ref,
+    candidateSha, operationId, checkedAt: new Date(checkedAt).toISOString(),
     workers: workerNames.map(name => ({ name, maintenanceMode: true })) });
+  const tursoAttestation = {
+    provider: "turso", decision: "allow", operationId, candidateSha, runId, runAttempt: 1, repository, ref,
+    observedAt: new Date(start).toISOString(),
+    organization: "possee41", scope: "organization", organizationBudgetEnforced: true, plan: "starter",
+    freePlanConfirmed: true, overages: false, maxPercent: 75,
+    migrationReservationPrepared: true, migrationReservationCovered: true,
+    metrics: [
+      ["rows_read", 100, 3001000, 500000000],
+      ["rows_written", 100, 1501000, 10000000],
+      ["storage_bytes", 100, 801000000, 5000000000],
+      ["bytes_synced", 0, 801000000, 3000000000],
+    ].map(([name, used, reserved, limit]) => ({
+      name, used, reserved, projectedUsed: used + reserved, limit, remaining: limit - used - reserved,
+      projectedPercent: ((used + reserved) / limit) * 100,
+    })),
+  };
+  const preflight = {
+    pairVerified: direction === "turso-to-d1",
+    fresh: true,
+    freePlanConfirmed: direction === "turso-to-d1",
+    overagesDisabled: direction === "turso-to-d1",
+    withinReservedBudget: direction === "turso-to-d1",
+    tursoAttestation,
+  };
   return {
     schemaVersion: 1,
     direction,
     authorityBefore: direction === "d1-to-turso" ? "d1" : "turso",
     authorityAfter: direction === "d1-to-turso" ? "turso" : "d1",
-    preflight: { pairVerified: true, fresh: true, freePlanConfirmed: true, overagesDisabled: true, withinReservedBudget: true },
+    preflight,
     approval: { humanApproved: true, authorityChangeApproved: true },
     writers: { freezeAttestations: [freeze("before-export", start),
       freeze(direction === "turso-to-d1" ? "before-reverse-reconciliation" : "before-reconciliation", start + 1_000)] },
-    migration: { complete: true },
+    migration: { complete: true, sourceFingerprintSha256: "b".repeat(64), snapshotFingerprintSha256: "b".repeat(64) },
     integrity: { countsMatch: true, hashesMatch: true, foreignKeysValid: true },
     sessions: { usersAccountsAndSessionsMatch: true, activeSessionProbePassed: true },
     privacy: { publicStoreIsolated: true },
@@ -30,17 +60,66 @@ function evidence(direction = "d1-to-turso") {
   };
 }
 
-test("GO exige preflight pareado, FREE, escritores pausados, integridad, sesiones y aislamiento", () => {
+test("el corte D1→Turso usa attestation Turso vinculada y no exige budget D1", () => {
+  const migration = evidence();
   assert.deepEqual(evaluateD1TursoCutover(evidence()), {
+    decision: "GO", direction: "d1-to-turso", reasons: [], evidenceContainsCredentials: false,
+  });
+  migration.preflight.pairVerified = false;
+  migration.preflight.fresh = false;
+  migration.preflight.freePlanConfirmed = false;
+  migration.preflight.overagesDisabled = false;
+  migration.preflight.withinReservedBudget = false;
+  assert.deepEqual(evaluateD1TursoCutover(migration), {
     decision: "GO", direction: "d1-to-turso", reasons: [], evidenceContainsCredentials: false,
   });
   const incomplete = evidence();
   incomplete.sessions.activeSessionProbePassed = false;
-  incomplete.preflight.withinReservedBudget = false;
+  incomplete.preflight.tursoAttestation.metrics[0].projectedPercent = 75;
   assert.equal(evaluateD1TursoCutover(incomplete).decision, "NO-GO");
   assert.deepEqual(evaluateD1TursoCutover(incomplete).reasons, [
-    "CHECK_FAILED_PREFLIGHT_WITHINRESERVEDBUDGET", "CHECK_FAILED_SESSIONS_ACTIVESESSIONPROBEPASSED",
+    "CHECK_FAILED_SESSIONS_ACTIVESESSIONPROBEPASSED", "TURSO_BUDGET_NOT_VERIFIED",
   ]);
+});
+
+test("Turso preflight must be fresh and tied to the same freeze run, candidate and operation", () => {
+  const stale = evidence();
+  stale.preflight.tursoAttestation.observedAt = new Date(Date.now() - 11 * 60_000).toISOString();
+  assert.ok(evaluateD1TursoCutover(stale).reasons.includes("TURSO_ATTESTATION_STALE"));
+
+  for (const [key, value] of [["runId", "47270000001"], ["runAttempt", 2],
+    ["candidateSha", "c".repeat(40)], ["operationId", "another-operation"],
+    ["repository", "another/repo"], ["ref", "refs/heads/main"]]) {
+    const mismatched = evidence();
+    mismatched.preflight.tursoAttestation[key] = value;
+    assert.ok(evaluateD1TursoCutover(mismatched).reasons.includes("TURSO_ATTESTATION_IDENTITY_MISMATCH"), key);
+  }
+
+  const diagnosticOnly = evidence();
+  diagnosticOnly.preflight.tursoAttestation = {
+    available: true, checkedAt: new Date().toISOString(), scope: "organization", organizationBudgetEnforced: true,
+    plan: "starter", freePlanConfirmed: true, overages: false, maxPercent: 75,
+    metrics: evidence().preflight.tursoAttestation.metrics,
+  };
+  assert.ok(evaluateD1TursoCutover(diagnosticOnly).reasons.includes("TURSO_ATTESTATION_MISSING"));
+});
+
+test("el corte compara los fingerprints del ledger fuente y del snapshot exacto", () => {
+  const incomplete = evidence();
+  incomplete.migration.snapshotFingerprintSha256 = "c".repeat(64);
+  assert.ok(evaluateD1TursoCutover(incomplete).reasons.includes("SNAPSHOT_SOURCE_FINGERPRINT_MISMATCH"));
+  delete incomplete.migration.snapshotFingerprintSha256;
+  assert.ok(evaluateD1TursoCutover(incomplete).reasons.includes("SNAPSHOT_SOURCE_FINGERPRINT_MISMATCH"));
+});
+
+test("el retorno a D1 conserva el preflight pareado que sí puede consumir D1", () => {
+  const rollback = evidence("turso-to-d1");
+  assert.equal(evaluateD1TursoCutover(rollback).decision, "GO");
+  rollback.preflight.fresh = false;
+  assert.ok(evaluateD1TursoCutover(rollback).reasons.includes("CHECK_FAILED_PREFLIGHT_FRESH"));
+  rollback.preflight.fresh = true;
+  rollback.preflight.pairVerified = false;
+  assert.ok(evaluateD1TursoCutover(rollback).reasons.includes("CHECK_FAILED_PREFLIGHT_PAIRVERIFIED"));
 });
 
 test("volver a D1 se permite sin escrituras posteriores solo con reconciliación exacta", () => {

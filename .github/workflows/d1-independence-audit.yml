@@ -77,6 +77,9 @@ jobs:
           scripts/probe-d1-analytics.test.mjs
           scripts/observe-d1-analytics.test.mjs
           scripts/diagnose-cloudflare-readonly.test.mjs
+          scripts/run-d1-export-equivalence.test.mjs
+          scripts/probe-d1-turso-export-targets.test.mjs
+          scripts/verify-d1-turso-export-equivalence.test.mjs
           scripts/turso-batch-workflow.test.mjs
       - name: Test local export migration and recovery
         run: pnpm test:d1-export-migration
