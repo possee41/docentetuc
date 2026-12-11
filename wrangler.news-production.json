@@ -37,6 +37,7 @@
   },
   "account_id": "6bbc3dae7e111660f0c835677ceffb69",
   "compatibility_flags": [
-    "nodejs_compat"
+    "nodejs_compat",
+    "fetch_redirect_error"
   ]
 }

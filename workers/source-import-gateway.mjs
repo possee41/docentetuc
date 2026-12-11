@@ -223,7 +223,7 @@ export function createSourceImportGateway(dependencies = {}) { return { async fe
   let client;
   try {
     const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env);
-    if (!budget.ok) return reply(503, "TURSO_RESOURCE_BUDGET_BLOCKED");
+    if (!budget.ok) { console.error("turso_budget_blocked", budget.reason); return reply(503, "TURSO_RESOURCE_BUDGET_BLOCKED"); }
     const [{ createClient }, { privateDatabaseFor }] = await Promise.all([
       dependencies.createClient ? Promise.resolve({ createClient: dependencies.createClient }) : import("@libsql/client/web"),
       dependencies.privateDatabaseFor ? Promise.resolve({ privateDatabaseFor: dependencies.privateDatabaseFor }) : import("../lib/private-database-factory.ts")]);
@@ -239,7 +239,8 @@ export function createSourceImportGateway(dependencies = {}) { return { async fe
     const database = privateDatabaseFor(privateBindings, () => client);
     return await handleRequest(request, { ...env, DB: database, __NEWS_PRIVATE_DATABASE: database,
       [tursoIdentity]: identity.targets.private }, dependencies);
-  } catch {
+  } catch (error) {
+    console.error("turso_gateway_failure", error?.message);
     return reply(503, "PRIVATE_DATABASE_UNAVAILABLE");
   } finally { client?.close(); }
 } }; }
