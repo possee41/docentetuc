@@ -227,7 +227,8 @@ test('News-only gate forwards the automation switch and publishes an eligible ar
 test('News-only dependency graph excludes every foreign source runtime', () => {
   const source = readFileSync(new URL('../workers/news-only-gateway.mjs', import.meta.url), 'utf8');
   const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1]);
-  assert.deepEqual(imports, ['./news-source-receiver.mjs']);
+  assert.deepEqual(imports, ['./news-source-receiver.mjs', './turso-resource-budget.mjs',
+    '../lib/private-auth-settings.ts', './turso-target-identity.mjs']);
   // Ignore comments: the header intentionally names the excluded modules.
   const code = source.replace(/^\s*\/\/.*$/gm, '');
   for (const forbidden of ['public-source', 'source-import-gateway', 'checkpoint', 'next/', 'react', 'vinext'])
