@@ -50,6 +50,12 @@ jobs:
           workers/juntas-production-maintenance.test.mjs
           workers/news-only-gateway.test.mjs
           workers/source-import-gateway.test.mjs
+          workers/turso-target-identity.test.mjs
+          workers/notices-receiver-turso.test.mjs
+          workers/automation-turso.test.mjs
+          scripts/import-via-gateway.test.mjs
+          scripts/news-production-isolation.test.mjs
+          scripts/news-free-runtime.test.mjs
           workers/public-source-receiver.test.mjs
           workers/fdci-receiver.test.mjs
       - name: Test bounded Cloudflare read-only modes
@@ -65,3 +71,7 @@ jobs:
         run: pnpm build
       - name: Smoke test independent Worker under Workerd without D1
         run: pnpm test:d1-independent-workerd
+      - name: Smoke test Turso-only import gateways without D1
+        run: |
+          node --experimental-strip-types scripts/d1-independent-gateways-workerd-smoke.mjs
+          node --experimental-strip-types scripts/d1-independent-public-importers-workerd-smoke.mjs
