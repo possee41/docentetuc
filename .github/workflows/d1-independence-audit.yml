@@ -56,6 +56,9 @@ jobs:
           workers/turso-auxiliary-config.test.mjs
           scripts/import-via-gateway.test.mjs
           scripts/daily-state-ambiguous-write.test.mjs
+          scripts/daily-legacy-port.test.mjs
+          scripts/sime-maintenance-port.test.mjs
+          scripts/import-sime.test.mjs
           lib/external-reminder-push.test.ts
           scripts/news-production-isolation.test.mjs
           scripts/news-free-runtime.test.mjs

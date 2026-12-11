@@ -135,7 +135,7 @@ test("un ACK incompleto no cuenta como confirmación ni permite seguir escribien
 
 test("producción exige habilitación explícita y el SHA aprobado", () => {
   const production = { SYNC_SOURCE: "sime", IMPORT_GATEWAY_ORIGIN: "https://docentetuc-import-1-2.example.workers.dev/",
-    IMPORT_GATEWAY_DATABASE_ID: "baaf5886-0123-4948-96da-aa7106424549", IMPORT_GATEWAY_DATABASE_NAME: "docentetuc-db",
+    IMPORT_GATEWAY_DATABASE_ID: "01a2452c-0001-7f7d-b98b-1f14f978b606", IMPORT_GATEWAY_DATABASE_NAME: "docentetuc-private-prod",
     SIME_IMPORT_SECRET: token };
   const approved = "a".repeat(40);
   assert.throws(() => resolveGatewayConfig({ ...production, IMPORT_GATEWAY_TARGET: "production" }, approved),
