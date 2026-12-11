@@ -58,7 +58,11 @@ jobs:
           scripts/daily-state-ambiguous-write.test.mjs
           scripts/daily-legacy-port.test.mjs
           scripts/prepare-daily-runtime-transition.test.mjs
+          scripts/reconcile-daily-halt.test.mjs
+          scripts/reconcile-daily-halt-cli.test.mjs
           scripts/daily-production-workflow.test.mjs
+          scripts/workflow-turso-targets.test.mjs
+          lib/external-materialization.test.ts
           scripts/sime-maintenance-port.test.mjs
           scripts/import-sime.test.mjs
           lib/external-reminder-push.test.ts

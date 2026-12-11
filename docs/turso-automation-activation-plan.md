@@ -1,49 +1,84 @@
 # Activación controlada de automatizaciones Turso
 
-Este documento es un plan, no una autorización para activar ni evidencia de que
-las condiciones se cumplieron. El PR #33 permanece en borrador mientras existan
-ejecutores históricos, rutas o configuraciones sin validar.
+Este documento describe el procedimiento previsto. No es una autorización para
+activar ni evidencia de que las condiciones ya se cumplieron.
+
+## Alcance separado por fuente
+
+Cada automatización se habilita con su propia variable y su propia aprobación
+inmutable. Habilitar una no habilita a las demás.
+
+| Automatización | Ejecutor | Aprobación | Estado del código |
+|---|---|---|---|
+| SIME diario | `scripts/daily-sources.mjs` | `DAILY_PRODUCTION_SIME_APPROVED_SHA` | listo |
+| INFoD diario | `scripts/daily-sources.mjs` | `DAILY_PRODUCTION_INFD_APPROVED_SHA` | requiere reconciliar ledger |
+| CeNET diario | `scripts/daily-sources.mjs` | `DAILY_PRODUCTION_CENET_APPROVED_SHA` | requiere reconciliar ledger |
+| Juntas | `scripts/juntas-production.mjs` | `JUNTAS_APPROVED_SHA` | listo |
+| Noticias | `scripts/news-via-receiver.mjs` | `NEWS_PRODUCTION_APPROVED_SHA` | listo |
+| FDCI | `scripts/import-gate.mjs` | `FDCI_IMPORT_APPROVED_SHA` | listo |
+| Sources gateway | `workers/source-import-gateway.mjs` | — | listo, gates cerrados |
+| Push/cron | `/api/push/dispatch` | `PUSH_DISPATCH_MODE=worker` | código listo, canario pendiente |
+
+## Estados históricos que deben preservarse
+
+- SIME: ledger `daily-state-production-sime`, generación 971, 668 pendientes y
+  413 confirmados al momento de este documento. La transición de SHA debe
+  conservar cola y confirmados sin reiniciar.
+- INFoD: ledger `daily-state-production-infd` suspendido en generación 143.
+  `pending=0`, `inFlight=null`; la suspensión vino de un fallo de identidad previo
+  al lease, no de una escritura incierta. La evidencia de solo lectura confirmó
+  `import_gate_lease` vacío.
+- CeNET: mismo caso, generación 105, `pending=0`, sin lease activo.
+- Nunca se reinicia una cola ni se repiten importaciones históricas.
 
 ## Condiciones previas
 
-- Mantener operativo el Worker principal y `D1_TURSO_MIGRATION_FREEZE=true`.
-  No desactivar el freeze mientras algún workflow antiguo pueda escribir en D1.
-- Integrar selectivamente el código y los workflows en la rama desde la que
-  GitHub realmente ejecuta los cron. La base candidata del PR no es esa rama;
-  no integrar sus diferencias completas ni saltar protecciones.
+- Mantener operativo el Worker principal y `D1_TURSO_MIGRATION_FREEZE=true`
+  mientras exista cualquier workflow capaz de escribir en D1.
+- Integrar el código en la rama desde la que GitHub ejecuta los cron. Los
+  workflows usan `github.event.repository.default_branch` y la aprobación por
+  variable, no revisiones fijadas en el YAML.
 - Revisar el código y los bindings de las seis versiones auxiliares desplegadas
-  antes de sustituirlas. Las configuraciones `wrangler.sources-production.jsonc`
-  y `wrangler.fdci-receiver-production.jsonc` son propuestas cerradas, no una
-  prueba de equivalencia con las versiones activas.
-- Sustituir los ejecutores históricos fijados por SHA por versiones revisadas,
-  manteniendo sus límites de fuente, leases, aprobaciones, estado persistente,
-  compare-and-swap y comportamiento ante escrituras ambiguas. Definir y probar
-  explícitamente la transición de SHA del ledger sin borrar cola ni confirmados.
-- Validar CI completo y pruebas Workerd sin binding D1, incluidos fallos de
-  identidad, cuota, credenciales, red, reintentos y aislamiento público/privado.
-- Preparar credenciales Turso con mínimo alcance y vencimiento, fuera del
-  repositorio; comprobar acceso de escritura necesario y documentar rotación.
-  Verificar presupuesto gratuito y sobrecuotas desactivadas antes de cada etapa.
+  antes de sustituirlas. Las configuraciones candidatas no prueban equivalencia
+  con la versión activa.
+- Validar CI y pruebas Workerd sin binding D1 antes de cada etapa.
+- Preparar credenciales Turso de mínimo alcance, fuera del repositorio, y
+  verificar presupuesto gratuito con sobrecuotas desactivadas.
 
 ## Secuencia
 
-1. Registrar versiones y configuración actuales sin revelar secretos; comprobar
-   salud de portada, autenticación y datos privados. Conservar un procedimiento
-   de reversión a la versión previa sin restablecer datos.
-2. Desplegar cada auxiliar por separado, sin binding D1, sin cron y con sus gates
+1. **Reconciliar ledgers suspendidos (INFoD, CeNET).** Solo cuando el SHA
+   aprobado ya existe:
+   ```
+   node --experimental-strip-types scripts/reconcile-daily-halt-cli.mjs probe evidence.json
+   # guardar el ledger de la generación anterior como prior.json
+   GH_TOKEN=... node --experimental-strip-types scripts/reconcile-daily-halt-cli.mjs \
+     apply infd <oldSha> <newSha> prior.json evidence.json proposal.json
+   ```
+   El comando exige que el estado actual sea exactamente la suspensión limpia,
+   que la evidencia sea Turso privado, fresca (<30 min), de solo lectura y con
+   cero leases. No aplica a SIME, Juntas ni Noticias.
+
+2. **Transicionar el ledger SIME.** Sin cambios de cola ni confirmados:
+   ```
+   node --experimental-strip-types scripts/prepare-daily-runtime-transition.mjs \
+     sime <oldSha> <newSha>   # función pura; escribir por CAS con el store
+   ```
+   SIME conserva sus 668 pendientes y 413 confirmados.
+
+3. **Desplegar cada auxiliar por separado**, sin binding D1, sin cron y con gates
    cerrados. Verificar versión, bindings, identidad Turso y rechazo sin permiso.
-   Ante cualquier diferencia inesperada, detener la secuencia y mantener cerrado.
-3. Para cada fuente, ejecutar un único canario acotado y autorizado. Verificar
-   cuotas, apertura y cierre del lease, ACK, ledger y resultados en los destinos
-   correctos; confirmar ausencia de escrituras D1. Investigar todo estado incierto
-   sin repetir automáticamente una escritura ambigua.
-4. Validar recordatorios y push con un canario dirigido exclusivamente al
-   dispositivo autorizado. La cola global no sirve como canario dirigido.
-   Comprobar deduplicación y no entrega a otros dispositivos antes de habilitar
-   el despacho general. Una prueba push individual manual no valida este flujo.
-5. Habilitar una automatización o cron por vez, observar una ejecución completa,
-   sus límites y salud del servicio. Si falla una comprobación, cerrar esa
-   automatización y conservar evidencia y estado para revisión.
+
+4. **Canario por fuente** (SIME, Juntas, Noticias, Sources, FDCI) con límites
+   acotados. Verificar lease abierto/cerrado, ACK, ledger y destino; confirmar
+   ausencia de escrituras D1. No repetir una escritura ambigua.
+
+5. **Canario de push dirigido** con `dispatchPushCanary` a un único usuario y
+   endpoint. Verificar una sola entrega y cero entregas a otros dispositivos.
+   Recién después habilitar `PUSH_DISPATCH_MODE=worker`.
+
+6. **Habilitar una variable por vez** y observar una ejecución completa. Si falla
+   una comprobación, cerrar esa automatización y conservar evidencia.
 
 Nunca registrar tokens, endpoints de suscripción push ni datos privados en
 artefactos o logs. No activar otros cron como efecto lateral de un despliegue.

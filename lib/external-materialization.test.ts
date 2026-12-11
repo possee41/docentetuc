@@ -130,6 +130,7 @@ test("el Worker despacha push sin invocar materialización ni leer perfiles", ()
   const route = readFileSync(new URL("../app/api/push/dispatch/route.ts", import.meta.url), "utf8");
   assert.match(route, /dispatchPushNotifications\(getPrivateD1\(\), env/);
   assert.match(route, /getPublicReadDatabase\(getD1/);
+  assert.match(route, /configuredDatabaseBackend\(env\) !== "turso"/);
   assert.doesNotMatch(route, /NotificationService|materializeScheduledNotifications|profiles/);
 });
 
