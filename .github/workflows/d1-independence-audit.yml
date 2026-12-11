@@ -55,6 +55,7 @@ jobs:
           workers/automation-turso.test.mjs
           workers/turso-auxiliary-config.test.mjs
           scripts/import-via-gateway.test.mjs
+          scripts/daily-state-ambiguous-write.test.mjs
           scripts/news-production-isolation.test.mjs
           scripts/news-free-runtime.test.mjs
           workers/public-source-receiver.test.mjs
