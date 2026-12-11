@@ -5,7 +5,7 @@ import {createJuntasGatewayDb} from './juntas-gateway-db.mjs';
 import {JUNTA_EXTERNAL_SOURCES} from '../lib/junta-external-sources.ts';
 export const JUNTAS_PRODUCTION_ORIGIN='https://docentetuc-juntas-1-2.possee41.workers.dev';
 export function juntasProductionConfig(env,sha,{closing=false}={}){
-  if(!/^[a-f0-9]{40}$/.test(sha||'')||env.JUNTAS_APPROVED_SHA!==sha||env.JUNTAS_DATABASE_ID!=='baaf5886-0123-4948-96da-aa7106424549'||env.JUNTAS_DATABASE_NAME!=='docentetuc-db'||env.JUNTAS_RECEIVER_ORIGIN!==JUNTAS_PRODUCTION_ORIGIN)throw Error('JUNTAS_PRODUCTION_IDENTITY_INVALID');
+  if(!/^[a-f0-9]{40}$/.test(sha||'')||env.JUNTAS_APPROVED_SHA!==sha||env.JUNTAS_DATABASE_BACKEND!=='turso'||env.JUNTAS_DATABASE_ID!=='01a2452c-0001-7f7d-b98b-1f14f978b606'||env.JUNTAS_DATABASE_NAME!=='docentetuc-private-prod'||env.JUNTAS_RECEIVER_ORIGIN!==JUNTAS_PRODUCTION_ORIGIN)throw Error('JUNTAS_PRODUCTION_IDENTITY_INVALID');
   if(!closing&&(env.JUNTAS_PRODUCTION_ENABLED!=='true'||env.JUNTAS_SCHEMA_READY!=='true'||!['workflow_dispatch','schedule'].includes(env.GITHUB_EVENT_NAME)||env.GITHUB_REPOSITORY!=='possee41/docentetuc'||env.GITHUB_RUN_ATTEMPT!=='1'||env.GITHUB_EVENT_NAME==='schedule'&&env.JUNTAS_DAILY_ENABLED!=='true'))throw Error('JUNTAS_PRODUCTION_DISABLED');
   const owner=env.JUNTAS_RUN_OWNER||`juntas-${env.GITHUB_RUN_ID||''}`;
   if(!/^juntas-[0-9]{1,30}$/.test(owner)||!/^[A-Za-z0-9_-]{32,}$/.test(env.JUNTAS_IMPORT_SECRET||'')||!closing&&!env.GOOGLE_DRIVE_API_KEY)throw Error('JUNTAS_CREDENTIAL_OR_OWNER_MISSING');

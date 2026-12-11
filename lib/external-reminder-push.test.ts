@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { runExternalNotificationStep } from "../scripts/external-notifications.mjs";
-import { dispatchPushNotifications, type NotificationProvider, type PushMessage } from "./push.ts";
+import { dispatchPushCanary, dispatchPushNotifications, type NotificationProvider, type PushMessage } from "./push.ts";
 
 test("recordatorios externos respetan preferencias, envían una vez y no mezclan eventos manuales con avisos", async () => {
   const sqlite = new DatabaseSync(":memory:");
@@ -95,5 +95,28 @@ test("recordatorios externos respetan preferencias, envían una vez y no mezclan
     .run("https://fcm.googleapis.com/a", freshId, `notice:${freshId}`);
   assert.equal((await dispatchPushNotifications(db, syntheticEnvironment, now, provider)).sent, 0);
   assert.equal(sent.length, 6);
+  sqlite.prepare("UPDATE push_preferences SET reminders=1 WHERE user_id='user-b'").run();
+  sqlite.exec(`INSERT INTO notifications(user_id,publication_id,type,dedupe_key,scheduled_at,created_at) VALUES
+    ('user-a','p1','CAPACITACION_NUEVA','canary-a','2026-10-22T11:00:00Z','2026-10-22T11:00:00Z'),
+    ('user-b','p1','CAPACITACION_NUEVA','canary-b','2026-10-22T11:00:00Z','2026-10-22T11:00:00Z');
+    INSERT INTO manual_event_push_queue(user_id,event_id,title,occurrence_at,created_at)
+      VALUES ('user-a','canary-event','Evento','2026-10-22T11:00:00Z','2026-10-22T11:00:00Z');`);
+  await assert.rejects(dispatchPushCanary(db, syntheticEnvironment, { userId: "", endpoint: "https://fcm.googleapis.com/a" }, now, provider),
+    /PUSH_CANARY_SELECTOR_INVALID/);
+  const mismatched = await dispatchPushCanary(db, syntheticEnvironment,
+    { userId: "user-b", endpoint: "https://fcm.googleapis.com/a" }, now, provider);
+  assert.equal(mismatched.sent, 0);
+  const canary = await dispatchPushCanary(db, syntheticEnvironment,
+    { userId: "user-a", endpoint: "https://fcm.googleapis.com/a" }, now, provider);
+  assert.equal(canary.sent, 1);
+  assert.equal(canary.considered, 1);
+  assert.equal(sent.length, 7);
+  assert.equal(sent.at(-1)?.endpoint, "https://fcm.googleapis.com/a");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM push_deliveries WHERE endpoint='https://fcm.googleapis.com/b' AND status='sent'").get()?.n, 0);
+  const secondCanary = await dispatchPushCanary(db, syntheticEnvironment,
+    { userId: "user-a", endpoint: "https://fcm.googleapis.com/a" }, now, provider);
+  assert.equal(secondCanary.sent, 1);
+  assert.equal(secondCanary.considered, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM push_deliveries WHERE endpoint='https://fcm.googleapis.com/b' AND status='sent'").get()?.n, 0);
   sqlite.close();
 });

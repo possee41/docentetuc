@@ -10,8 +10,8 @@ export const NEWS_CANARY_DATABASE = Object.freeze({
   id: '853e2f5d-89b1-46a3-9c1c-5cbd46784756',
 });
 export const NEWS_PRODUCTION_DATABASE = Object.freeze({
-  name: 'docentetuc-db',
-  id: 'baaf5886-0123-4948-96da-aa7106424549',
+  name: 'docentetuc-private-prod',
+  id: '01a2452c-0001-7f7d-b98b-1f14f978b606',
 });
 
 export const NEWS_CANARY_ENVIRONMENT = 'canary';

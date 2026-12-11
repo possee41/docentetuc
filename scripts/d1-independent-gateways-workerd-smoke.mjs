@@ -73,7 +73,7 @@ const request = (worker, path, body, gateOwner = owner) => worker.fetch(`https:/
 });
 let worker;
 try {
-  worker = await unstable_dev("workers/source-import-gateway.mjs", {
+  worker = await unstable_dev("fixtures/synthetic-turso-gateway.mjs", {
     config: "wrangler.gateways-independent.local.jsonc", local: true, bundle: true,
     ip: "127.0.0.1", port: 0, inspectorPort: 0, logLevel: "none",
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true },

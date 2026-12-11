@@ -5,13 +5,13 @@
 // default through NEWS_PRODUCTION_ENABLED=false.
 import gateway from './news-only-gateway.mjs';
 const worker = 'docentetuc-news-production-1-2';
-const database = 'baaf5886-0123-4948-96da-aa7106424549';
-const newsProductionGateway = { async fetch(request, env) {
+const database = '01a2452c-0001-7f7d-b98b-1f14f978b606';
+export function createNewsProductionGateway(delegate = gateway) { return { async fetch(request, env) {
   if (env.DOCENTETUC_MAINTENANCE_MODE === 'true') return Response.json({ error: 'Mantenimiento.' }, { status: 503 });
   const url = new URL(request.url);
-  if (env.NEWS_PRODUCTION_ENABLED !== 'true' || env.DAILY_SOURCES_ENABLED !== 'true' ||
+  if (env.AUTH_DATABASE_BACKEND !== 'turso' || env.NEWS_PRODUCTION_ENABLED !== 'true' || env.DAILY_SOURCES_ENABLED !== 'true' ||
       env.DAILY_RECEIVER_NAME !== worker ||
-      env.IMPORT_DATABASE_ID !== database || env.IMPORT_DATABASE_NAME !== 'docentetuc-db' ||
+      env.IMPORT_DATABASE_ID !== database || env.IMPORT_DATABASE_NAME !== 'docentetuc-private-prod' ||
       env.IMPORT_GATE_ENABLED !== 'false' || env.IMPORT_GATE_LEASE_REQUIRED !== 'true' ||
       env.IMPORT_GATE_ALLOWED_SOURCE !== 'news')
     return Response.json({ error: 'NEWS_DISABLED' }, { status: 503 });
@@ -33,7 +33,8 @@ const newsProductionGateway = { async fetch(request, env) {
       request = new Request(request.url, { method: request.method, headers: request.headers, body: text });
     } catch { return new Response(null, { status: 400 }); }
   }
-  return gateway.fetch(request, env);
-} };
+  return delegate.fetch(request, env);
+} }; }
+const newsProductionGateway = createNewsProductionGateway();
 
 export default newsProductionGateway;

@@ -73,6 +73,7 @@ export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, e
     try { r = await request(`/contents/${path}`, "PUT", { branch, sha: previous.revision,
       message: `${source} progress ${state.data.generation}`, content: Buffer.from(content).toString("base64") }); }
     catch { return confirm(); } // Read back only; never retry the write.
+    if (r.status >= 500) return confirm(); // A server error can follow a committed write; only read back.
     if (!r.ok) throw Error([409, 422].includes(r.status) ? "DAILY_STATE_CONFLICT" : `DAILY_STATE_WRITE_${r.status}`);
     let result; try { result = await r.json(); } catch { return confirm(); }
     if (result.content?.sha !== proposed) throw Error("DAILY_STATE_WRITE_UNCERTAIN");

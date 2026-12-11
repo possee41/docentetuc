@@ -17,7 +17,7 @@ import { PUBLICATION_VISIBILITY_SQL } from '../lib/publication-visibility.ts';
 const base='5e04fa69c3cbebba5e65f4b12996f5b8c4b24a7e';
 const sha='a'.repeat(40),secret='synthetic_juntas_only_'.padEnd(48,'x');
 const config={JUNTAS_APPROVED_SHA:sha,JUNTAS_PRODUCTION_ENABLED:'true',JUNTAS_SCHEMA_READY:'true',
-  JUNTAS_DATABASE_ID:'baaf5886-0123-4948-96da-aa7106424549',JUNTAS_DATABASE_NAME:'docentetuc-db',
+  JUNTAS_DATABASE_BACKEND:'turso',JUNTAS_DATABASE_ID:'01a2452c-0001-7f7d-b98b-1f14f978b606',JUNTAS_DATABASE_NAME:'docentetuc-private-prod',
   JUNTAS_RECEIVER_ORIGIN:JUNTAS_PRODUCTION_ORIGIN,JUNTAS_IMPORT_SECRET:secret,GOOGLE_DRIVE_API_KEY:'synthetic_drive_key',
   GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REPOSITORY:'possee41/docentetuc',GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_ID:'123'};
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
@@ -146,20 +146,26 @@ test('fallos ambiguos, vencimiento y límites cierran sin reintento; cierre inde
   const calls=[];assert.equal((await runJuntasProduction({...config,JUNTAS_PRODUCTION_ENABLED:'false',GOOGLE_DRIVE_API_KEY:''},sha,{fetcher:mockFetch(calls),closing:true})).closed,true);assert.deepEqual(calls,['close']);
   await assert.rejects(runJuntasProduction(config,sha,{fetcher:mockFetch([],{closeFail:true}),maintenance:async()=>({publicationAttempts:0,sourceRequests:0,completed:true})}),/JUNTAS_GATE_HTTP_503/);
 });
-test('receptor dedicado: denegación sin D1 y cierre idempotente autenticado con habilitación false',async()=>{
+test('receptor dedicado: sin credenciales Turso deniega antes de abrir base o lease',async()=>{
   const h=harness();try{
-    // Schema-only identity fixture; actual production identity was checked by SELECT.
     h.raw.exec(read('migrations/0029_import_gateway_identity.sql'));
-    h.raw.prepare('INSERT INTO import_gateway_identity VALUES(1,?,?)').run('docentetuc-db',config.JUNTAS_DATABASE_ID);
-    const env={DB:h.db,IMPORT_DATABASE_NAME:'docentetuc-db',IMPORT_DATABASE_ID:config.JUNTAS_DATABASE_ID,IMPORT_GATE_ALLOWED_SOURCE:'juntas',IMPORT_GATE_ENABLED:'false',IMPORT_GATE_LEASE_REQUIRED:'true',JUNTAS_IMPORT_SECRET:secret,JUNTAS_PRODUCTION_ENABLED:'true'};
+    h.raw.prepare('INSERT INTO import_gateway_identity VALUES(1,?,?)').run('docentetuc-private-prod',config.JUNTAS_DATABASE_ID);
+    const env={DB:h.db,AUTH_DATABASE_BACKEND:'turso',IMPORT_DATABASE_NAME:'docentetuc-private-prod',IMPORT_DATABASE_ID:config.JUNTAS_DATABASE_ID,IMPORT_GATE_ALLOWED_SOURCE:'juntas',IMPORT_GATE_ENABLED:'false',IMPORT_GATE_LEASE_REQUIRED:'true',JUNTAS_IMPORT_SECRET:secret,JUNTAS_PRODUCTION_ENABLED:'true'};
     const req=(path,body,token=secret)=>new Request(JUNTAS_PRODUCTION_ORIGIN+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
-    assert.equal((await receiver.fetch(req('/api/internal/juntas-checkpoint',{op:'prior',args:['pad-secundaria']},'invalid'),env)).status,401);
+    // The D1 binding is never consulted and an unconfigured Turso target fails
+    // closed before authorization, even for a syntactically valid request.
+    for(const token of ['invalid',secret]){
+      const response=await receiver.fetch(req('/api/internal/juntas-checkpoint',{op:'prior',args:['pad-secundaria']},token),env);
+      assert.equal(response.status,503);
+      assert.equal(await response.json().then(body=>body.error),'IMPORT_DISABLED');
+    }
+    assert.equal(h.raw.prepare('SELECT count(*) n FROM import_gate_lease').get().n,0);
     assert.equal((await receiver.fetch(req('/api/internal/sime-import',{}),env)).status,404);
     assert.equal((await receiver.fetch(req('/api/internal/import-gate',{source:'juntas',owner:'juntas-123',action:'open',ttlSeconds:601}),env)).status,400);
-    const gate={source:'juntas',owner:'juntas-123',action:'open',ttlSeconds:600};assert.equal((await receiver.fetch(req('/api/internal/import-gate',gate),env)).status,200);
-    assert.equal((await receiver.fetch(req('/api/internal/import-gate',{...gate,action:'close'},'invalid'),{...env,JUNTAS_PRODUCTION_ENABLED:'false'})).status,401);
-    for(let i=0;i<2;i++)assert.equal((await receiver.fetch(req('/api/internal/import-gate',{...gate,action:'close'}),{...env,JUNTAS_PRODUCTION_ENABLED:'false'})).status,200);
-    assert.equal(h.raw.prepare('SELECT count(*) n FROM import_gate_lease').get().n,0);
+    const d1={prepare(){throw Error('D1_MUST_NOT_BE_OPENED');}};
+    for(const invalid of [{...env,AUTH_DATABASE_BACKEND:'d1'},{...env,IMPORT_DATABASE_ID:'baaf5886-0123-4948-96da-aa7106424549',DB:d1}]){
+      assert.equal((await receiver.fetch(req('/api/internal/juntas-checkpoint',{op:'prior',args:['pad-secundaria']}),invalid)).status,503);
+    }
   }finally{h.close();}
 });
 
@@ -167,7 +173,7 @@ test('workflow inerte: preflight sin Environment, SHA fijado por output, concurr
   const eslint=createRequire(realpathSync('node_modules/eslint/package.json'));
   const yaml=createRequire(eslint.resolve('@eslint/eslintrc'))('js-yaml');
   const workflow=yaml.load(read('.github/workflows/juntas-maintenance-production.yml'));
-  const receiverConfig=JSON.parse(read('wrangler.juntas-production.jsonc'));assert.equal(receiverConfig.account_id,'6bbc3dae7e111660f0c835677ceffb69');assert.equal(receiverConfig.workers_dev,false);assert.equal(receiverConfig.vars.JUNTAS_PRODUCTION_ENABLED,'false');assert.deepEqual(receiverConfig.triggers.crons,[]);assert.equal(receiverConfig.d1_databases.length,1);assert.equal(receiverConfig.d1_databases[0].database_id,config.JUNTAS_DATABASE_ID);
+  const receiverConfig=JSON.parse(read('wrangler.juntas-production.jsonc'));assert.equal(receiverConfig.account_id,'6bbc3dae7e111660f0c835677ceffb69');assert.equal(receiverConfig.workers_dev,false);assert.equal(receiverConfig.vars.JUNTAS_PRODUCTION_ENABLED,'false');assert.deepEqual(receiverConfig.triggers.crons,[]);assert.equal(receiverConfig.d1_databases,undefined);assert.equal(receiverConfig.vars.AUTH_DATABASE_BACKEND,'turso');assert.equal(receiverConfig.vars.IMPORT_DATABASE_ID,config.JUNTAS_DATABASE_ID);
   assert.equal(Object.hasOwn(workflow.on,'schedule'),false);assert.deepEqual(Object.keys(workflow.on),['workflow_dispatch']);
   assert.equal(workflow.permissions.contents,'read');assert.equal(workflow.permissions.actions,'read');
   assert.equal(workflow.concurrency.group,'daily-production-source-writes');assert.equal(workflow.concurrency['cancel-in-progress'],false);

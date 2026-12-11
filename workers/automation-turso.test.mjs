@@ -31,6 +31,7 @@ test("FDCI lease y checkpoint sobreviven reintentos en Turso privado sin binding
     createClient: () => { clientCreations++; return keepOpen; },
     privateDatabaseFor,
     checkResourceBudget: async () => { budgetChecks++; return { ok: true }; },
+    verifyTursoTargets: async () => ({ verified: true, targets: { private: { name: "synthetic-private", id: "synthetic-id" } } }),
   });
   const env = {
     AUTH_DATABASE_BACKEND: "turso",

@@ -103,7 +103,7 @@ const server = createServer((request, response) => {
 });
 await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
 const port = server.address().port, privateUrl = `http://127.0.0.1:${port}/private`, publicUrl = `http://127.0.0.1:${port}/public`;
-const bundle = await build({ entryPoints: ["workers/source-import-gateway.mjs"], bundle: true, format: "esm",
+const bundle = await build({ entryPoints: ["fixtures/synthetic-turso-gateway.mjs"], bundle: true, format: "esm",
   platform: "browser", target: "es2022", external: ["node:crypto"], write: false,
   alias: { "@libsql/client/web": "./scripts/fixtures/synthetic-public-turso-client.mjs" } });
 const secrets = {

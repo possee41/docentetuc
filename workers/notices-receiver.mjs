@@ -2,6 +2,8 @@
 // one fixed operation, never SQL: Node never needs a broad D1 write token.
 import { materializeExternalReminderBatch } from "../scripts/external-reminders.mjs";
 import { configuredDatabaseBackend } from "../lib/private-auth-settings.ts";
+import { checkTursoFreeResourceBudget } from "./turso-resource-budget.mjs";
+import { verifyTursoProductionTargets } from "./turso-target-identity.mjs";
 
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const encoder = new TextEncoder();
@@ -22,7 +24,7 @@ async function authorized(header, secret) {
   return difference === 0;
 }
 
-const worker = { async fetch(request, env) {
+export function createNoticesReceiver(dependencies = {}) { return { async fetch(request, env) {
   if (env.DOCENTETUC_MAINTENANCE_MODE === "true") return reply({ error: "Mantenimiento." }, 503);
   const url = new URL(request.url);
   if (url.pathname !== "/api/internal/notices/reminders") return reply({ error: "No encontrado." }, 404);
@@ -43,9 +45,18 @@ const worker = { async fetch(request, env) {
   let database;
   try {
     if (privateBackend) {
+      const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env);
+      if (!budget.ok) throw new Error("TURSO_RESOURCE_BUDGET_BLOCKED");
       const [{ createClient }, { privateDatabaseFor }] = await Promise.all([
-        import("@libsql/client/web"), import("../lib/private-database-factory.ts"),
+        dependencies.createClient ? Promise.resolve({ createClient: dependencies.createClient }) : import("@libsql/client/web"),
+        dependencies.privateDatabaseFor ? Promise.resolve({ privateDatabaseFor: dependencies.privateDatabaseFor }) : import("../lib/private-database-factory.ts"),
       ]);
+      const identity = await (dependencies.verifyTursoTargets || verifyTursoProductionTargets)({
+        platformToken: env.TURSO_PLATFORM_READ_TOKEN,
+        private: { url: env.TURSO_PRIVATE_DATABASE_URL, token: env.TURSO_PRIVATE_AUTH_TOKEN },
+        public: { url: env.TURSO_DATABASE_URL, token: env.TURSO_READ_AUTH_TOKEN },
+      }, { createClient });
+      if (identity?.verified !== true) throw new Error("TURSO_IDENTITY_UNAVAILABLE");
       database = privateDatabaseFor(env, createClient);
       const url = env.TURSO_DATABASE_URL?.trim(), authToken = env.TURSO_READ_AUTH_TOKEN?.trim();
       if (!url || !authToken) throw new Error("PUBLIC_CATALOG_NOT_CONFIGURED");
@@ -78,5 +89,6 @@ const worker = { async fetch(request, env) {
     return reply({ ok: true, ...result });
   } catch { return reply({ error: "Materialización fallida." }, 503); }
   finally { database.catalogClient?.close(); }
-} };
+} }; }
+const worker = createNoticesReceiver();
 export default worker;
