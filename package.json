@@ -19,6 +19,7 @@
     "@base-ui/react": "^1.7.0",
     "@block65/webcrypto-web-push": "^2.0.0",
     "@hookform/resolvers": "^5.7.1",
+    "@libsql/client": "^0.18.0",
     "@shadcn/react": "^0.3.0",
     "better-auth": "1.6.33",
     "class-variance-authority": "0.7.1",

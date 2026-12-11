@@ -1,0 +1,36 @@
+{
+  "name": "docentetuc-juntas-1-2",
+  "main": "workers/juntas-production.mjs",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "fetch_redirect_error"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "triggers": {
+    "crons": []
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    }
+  },
+  "vars": {
+    "DOCENTETUC_MAINTENANCE_MODE": "false",
+    "AUTH_DATABASE_BACKEND": "turso",
+    "JUNTAS_PRODUCTION_ENABLED": "false",
+    "IMPORT_GATE_ENABLED": "false",
+    "IMPORT_GATE_LEASE_REQUIRED": "true",
+    "IMPORT_GATE_ALLOWED_SOURCE": "juntas",
+    "IMPORT_DATABASE_ID": "01a2452c-0001-7f7d-b98b-1f14f978b606",
+    "IMPORT_DATABASE_NAME": "docentetuc-private-prod"
+  },
+  "account_id": "6bbc3dae7e111660f0c835677ceffb69"
+}
