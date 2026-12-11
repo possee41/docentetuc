@@ -32,7 +32,7 @@ export function parseSimeOptions(config = {}) {
 }
 
 export async function runSimeImport({ endpoint, token, sourceFetch = fetch, receiverFetch = fetch, now = new Date(),
-  juntas = ALL_JUNTAS, limit = Number.POSITIVE_INFINITY, resumeAfter = "", maintenance }) {
+  juntas = ALL_JUNTAS, limit = Number.POSITIVE_INFINITY, resumeAfter = "", maintenance = undefined }) {
   let url;
   try { url = new URL(endpoint); } catch { throw new Error("SIME_IMPORT_CONFIGURATION_INVALID"); }
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||

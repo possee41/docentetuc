@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   if (env.PUSH_DISPATCH_MODE && env.PUSH_DISPATCH_MODE !== "worker") return Response.json({ error: "Despacho Worker desactivado." }, { status: 409 });
   // A private D1 backend would silently write to the retired database. The
   // automatic dispatch only runs against the explicit Turso backend.
-  if (configuredDatabaseBackend(env) !== "turso") return Response.json({ error: "Base privada no configurada." }, { status: 503 });
+  if (configuredDatabaseBackend(env as unknown as { AUTH_DATABASE_BACKEND?: string }) !== "turso") return Response.json({ error: "Base privada no configurada." }, { status: 503 });
   try {
     const budget = await checkScheduledTursoBudget(env as unknown as Record<string, string | undefined>, "push");
     if (!budget.ok) {
