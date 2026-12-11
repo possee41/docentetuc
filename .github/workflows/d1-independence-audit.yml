@@ -53,6 +53,7 @@ jobs:
           workers/turso-target-identity.test.mjs
           workers/notices-receiver-turso.test.mjs
           workers/automation-turso.test.mjs
+          workers/turso-auxiliary-config.test.mjs
           scripts/import-via-gateway.test.mjs
           scripts/news-production-isolation.test.mjs
           scripts/news-free-runtime.test.mjs
