@@ -57,6 +57,7 @@ jobs:
           scripts/import-via-gateway.test.mjs
           scripts/daily-state-ambiguous-write.test.mjs
           scripts/daily-legacy-port.test.mjs
+          scripts/prepare-daily-runtime-transition.test.mjs
           scripts/sime-maintenance-port.test.mjs
           scripts/import-sime.test.mjs
           lib/external-reminder-push.test.ts
