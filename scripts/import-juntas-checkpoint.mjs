@@ -190,11 +190,11 @@ async function applyItems(items, offset, limit, receiver, metrics, now, retries 
             body: JSON.stringify(payload), signal: AbortSignal.timeout(20_000) });
       } catch (error) {
         if (attempt === retries + 1) throw error;
-        await new Promise(resolve => setTimeout(resolve, 750 * attempt));
+        await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
         continue;
       }
       if (response.ok || ![502, 503, 504].includes(response.status) || attempt === retries + 1) break;
-      await new Promise(resolve => setTimeout(resolve, 750 * attempt));
+      await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
     }
     if (!response || !response.ok) throw new Error(`JUNTAS_RECEIVER_HTTP_${response?.status || "NETWORK"}`);
     const ack = await response.json();
@@ -348,7 +348,7 @@ export async function runJuntasCheckpoint({ db, driveKey, sourceFetch = fetch, s
       !Number.isInteger(maxPublicationWrites) || maxPublicationWrites < 1 || maxPublicationWrites > 50 ||
       !Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 200 || refreshAfterMs < 0 ||
       !Number.isInteger(documentTimeoutMs) || documentTimeoutMs < 1000 || documentTimeoutMs > 45_000 ||
-      !Number.isInteger(receiverRetries) || receiverRetries < 0 || receiverRetries > 3 ||
+      !Number.isInteger(receiverRetries) || receiverRetries < 0 || receiverRetries > 5 ||
       (focusFolderId !== null && (sources.length !== 1 || !/^[A-Za-z0-9_-]{10,}$/.test(focusFolderId))) ||
       (focusFilesOnly && !focusFolderId) || rootOnly && sources.some(source => source[1] !== "Padrones" || !source[3].includes("drive.google.com/drive/folders/")))
     throw new Error("JUNTAS_BUDGET_INVALID");
