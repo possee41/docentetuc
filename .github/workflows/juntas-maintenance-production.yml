@@ -1,7 +1,8 @@
-# Prepared only: publish/credentials/first import/daily enable each require authorization.
+# Daily schedule stays gated by JUNTAS_PRODUCTION_ENABLED and
+# JUNTAS_DAILY_ENABLED; without both variables every run is skipped.
 name: Juntas production maintenance
 on:
-  # schedule: [{ cron: '7 11 * * *' }] # 08:07 Tucuman; NOT ACTIVE
+  schedule: [{ cron: '7 11 * * *' }] # 08:07 Tucuman
   workflow_dispatch:
     inputs:
       acknowledge_failed_run:
