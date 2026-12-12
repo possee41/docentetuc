@@ -60,6 +60,8 @@ jobs:
       contents: write # Repository-wide; the fixed ledger branch and CAS are code controls.
     env:
       GH_TOKEN: ${{ github.token }}
+      # ZeroSSL RSA DV SSL CA 2 intermediate: the official ministry feed omits it.
+      NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/config/zerossl-rsa-dv-ssl-ca-2.pem
       DAILY_SOURCES_ENABLED: ${{ vars.NEWS_CANARY_TEST_ENABLED }}
       DAILY_APPROVED_SHA: ${{ vars.NEWS_CANARY_APPROVED_SHA }}
       DAILY_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -102,6 +104,8 @@ jobs:
       contents: write # Repository-wide; production uses daily-state-production-news.
     env:
       GH_TOKEN: ${{ github.token }}
+      # ZeroSSL RSA DV SSL CA 2 intermediate: the official ministry feed omits it.
+      NODE_EXTRA_CA_CERTS: ${{ github.workspace }}/config/zerossl-rsa-dv-ssl-ca-2.pem
       # News-only variables. The shared DAILY_* switches belong to SIME, FDCI,
       # INFoD, CeNET and the Juntas; this job never reads or writes them.
       DAILY_SOURCES_ENABLED: ${{ vars.NEWS_DAILY_ENABLED }}
