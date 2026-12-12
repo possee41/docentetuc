@@ -1,0 +1,29 @@
+{
+  "name": "docentetuc-outbox-1-2",
+  "main": "workers/turso-public-catalog-outbox.mjs",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "routes": [],
+  "vars": {
+    "DOCENTETUC_MAINTENANCE_MODE": "false",
+    "TURSO_OUTBOX_SYNC_ENABLED": "true",
+    "AUTH_DATABASE_BACKEND": "turso",
+    "TURSO_ORGANIZATION_SLUG": "possee41",
+    "TURSO_PRIVATE_DATABASE_URL": "libsql://docentetuc-private-prod-possee41.aws-sa-east-1.turso.io",
+    "TURSO_DATABASE_URL": "libsql://docentetuc-public-prod-possee41.aws-sa-east-1.turso.io"
+  },
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    }
+  }
+}
