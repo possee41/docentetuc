@@ -16,7 +16,10 @@ export async function runJuntasProduction(env,sha,{fetcher=fetch,maintenance=run
   const receive=async(input,init={})=>{
     const url=new URL(input);if(url.origin!==cfg.origin)throw Error('JUNTAS_DESTINATION_FORBIDDEN');
     if(clock()>=deadline)throw Error('JUNTAS_WINDOW_EXPIRED');
-    return fetcher(input,{...init,redirect:'error',headers:{...Object.fromEntries(new Headers(init.headers)),Authorization:`Bearer ${cfg.secret}`,'X-Import-Gate-Owner':cfg.owner},signal:AbortSignal.any([...(init.signal?[init.signal]:[]),AbortSignal.timeout(Math.max(1,Math.min(20000,deadline-clock())))])});
+    const headers=new Headers(init.headers);
+    headers.set('Authorization',`Bearer ${cfg.secret}`);
+    headers.set('X-Import-Gate-Owner',cfg.owner);
+    return fetcher(input,{...init,redirect:'error',headers,signal:AbortSignal.any([...(init.signal?[init.signal]:[]),AbortSignal.timeout(Math.max(1,Math.min(20000,deadline-clock())))])});
   };
   const gate=async action=>{
     // Closure is independent of deadline and enabled flags, but always authenticated.
