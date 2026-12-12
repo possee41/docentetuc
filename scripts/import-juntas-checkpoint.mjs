@@ -175,17 +175,28 @@ async function documentText(id, sourceFetch, budget, timeoutMs) {
   if (Buffer.byteLength(text, "utf8") > 2_000_000) throw new Error("JUNTAS_DOCUMENT_FORMAT_INVALID");
   return text;
 }
-async function applyItems(items, offset, limit, receiver, metrics, now) {
+async function applyItems(items, offset, limit, receiver, metrics, now, retries = 0) {
   let index = offset;
   while (index < items.length && limit.remaining > 0) {
     const row = await prepareJuntaImport(items[index], now);
     const payload = { mode: "batch", items: [row] };
     if (Buffer.byteLength(JSON.stringify(payload), "utf8") > 100_000 || row.summary.length > 8000 || row.metadata.length > 16000)
       throw new Error("JUNTAS_ITEM_TOO_LARGE");
-    const response = await receiver.receiverFetch(receiver.endpoint("/api/internal/public-source-import/juntas"),
-      { method: "POST", headers: { Authorization: `Bearer ${receiver.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(20_000) });
-    if (!response.ok) throw new Error(`JUNTAS_RECEIVER_HTTP_${response.status}`);
+    let response;
+    for (let attempt = 1; attempt <= retries + 1; attempt++) {
+      try {
+        response = await receiver.receiverFetch(receiver.endpoint("/api/internal/public-source-import/juntas"),
+          { method: "POST", headers: { Authorization: `Bearer ${receiver.token}`, "Content-Type": "application/json" },
+            body: JSON.stringify(payload), signal: AbortSignal.timeout(20_000) });
+      } catch (error) {
+        if (attempt === retries + 1) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+        continue;
+      }
+      if (response.ok || ![502, 503, 504].includes(response.status) || attempt === retries + 1) break;
+      await new Promise(resolve => setTimeout(resolve, 1000 * attempt));
+    }
+    if (!response || !response.ok) throw new Error(`JUNTAS_RECEIVER_HTTP_${response?.status || "NETWORK"}`);
     const ack = await response.json();
     if (ack.ok !== true || ack.received !== 1 || ack.created + ack.updated + ack.unchanged !== 1)
       throw new Error("JUNTAS_RECEIVER_ACK_INVALID");
@@ -195,7 +206,7 @@ async function applyItems(items, offset, limit, receiver, metrics, now) {
   }
   return index;
 }
-async function advanceDocument(db, source, state, budget, limit, receiver, metrics, sourceFetch, now, timeoutMs, prioritizeRecentNotices = false) {
+async function advanceDocument(db, source, state, budget, limit, receiver, metrics, sourceFetch, now, timeoutMs, prioritizeRecentNotices = false, receiverRetries = 0) {
   if (state.noticeParserVersion !== 2) {
     state.docIndex = 0; state.docProcessingHash = null; state.lastDocHash = null;
     state.noticeParserVersion = 2;
@@ -224,12 +235,12 @@ async function advanceDocument(db, source, state, budget, limit, receiver, metri
   // first publication slot should expose a notice, not another index card.
   const ordered = prioritizeRecentNotices ? [...notices].sort((a, b) => (b.sourcePublishedAt || '').localeCompare(a.sourcePublishedAt || '')) : notices;
   const items = source[0].startsWith("com-superior-") ? ordered : prioritizeRecentNotices ? [...ordered, root] : [root, ...ordered];
-  state.docIndex = await applyItems(items, state.docIndex, limit, receiver, metrics, now);
+  state.docIndex = await applyItems(items, state.docIndex, limit, receiver, metrics, now, receiverRetries);
   if (state.docIndex < items.length) return { state, complete: false, progressed: true };
   state.lastDocHash = hash; state.docProcessingHash = null; state.docIndex = 0;
   return { state, complete: true, progressed: true };
 }
-async function advanceFolder(db, source, state, budget, limit, receiver, metrics, sourceFetch, driveKey, now, filesOnly = false, rootOnly = false, timeoutMs = 20_000, prioritizePadrones = false) {
+async function advanceFolder(db, source, state, budget, limit, receiver, metrics, sourceFetch, driveKey, now, filesOnly = false, rootOnly = false, timeoutMs = 20_000, prioritizePadrones = false, receiverRetries = 0) {
   if (prioritizePadrones && source[1] === 'Padrones') prioritizePadronWork(state, now);
   const current = state.queue[0];
   if (!current) return { state, complete: true, progressed: false };
@@ -296,7 +307,7 @@ async function advanceFolder(db, source, state, budget, limit, receiver, metrics
       try { items = [ref, ...extractJuntaNotices(ref, raw)]; }
       catch { throw new Error("JUNTAS_DOCUMENT_FORMAT_INVALID"); }
     }
-    page.itemIndex = await applyItems(items, page.itemIndex, limit, receiver, metrics, now);
+    page.itemIndex = await applyItems(items, page.itemIndex, limit, receiver, metrics, now, receiverRetries);
     if (page.itemIndex < items.length) break;
     if (signature) await db.prepare(`INSERT INTO juntas_import_applied(root_id,file_id,signature) VALUES(?,?,?)
       ON CONFLICT(root_id,file_id) DO UPDATE SET signature=excluded.signature WHERE signature<>excluded.signature`)
@@ -332,11 +343,12 @@ async function advanceFolder(db, source, state, budget, limit, receiver, metrics
 export async function runJuntasCheckpoint({ db, driveKey, sourceFetch = fetch, sources = JUNTA_EXTERNAL_SOURCES,
   now = new Date(), maxRequests = 25, maxPublicationWrites = 20, maxSteps = 100, refreshAfterMs = day,
   focusFolderId = null, focusFilesOnly = false, receiverOverride = null, rootOnly = false, folderUpdates = [], clock = () => now,
-  documentTimeoutMs = 20_000, prioritizePadrones = false, prioritizeRecentNotices = false, refreshCurrentFolders = false }) {
+  documentTimeoutMs = 20_000, prioritizePadrones = false, prioritizeRecentNotices = false, refreshCurrentFolders = false, receiverRetries = 0 }) {
   if (!db || !Array.isArray(sources) || !sources.length || !Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests > 100 ||
       !Number.isInteger(maxPublicationWrites) || maxPublicationWrites < 1 || maxPublicationWrites > 50 ||
       !Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 200 || refreshAfterMs < 0 ||
       !Number.isInteger(documentTimeoutMs) || documentTimeoutMs < 1000 || documentTimeoutMs > 45_000 ||
+      !Number.isInteger(receiverRetries) || receiverRetries < 0 || receiverRetries > 5 ||
       (focusFolderId !== null && (sources.length !== 1 || !/^[A-Za-z0-9_-]{10,}$/.test(focusFolderId))) ||
       (focusFilesOnly && !focusFolderId) || rootOnly && sources.some(source => source[1] !== "Padrones" || !source[3].includes("drive.google.com/drive/folders/")))
     throw new Error("JUNTAS_BUDGET_INVALID");
@@ -419,8 +431,8 @@ export async function runJuntasCheckpoint({ db, driveKey, sourceFetch = fetch, s
         await save(db, rootId, owner, state, instant, false, clock().toISOString());
       }
       const output = source[3].includes("docs.google.com/document/")
-        ? await advanceDocument(db, source, state, budget, limit, receiver, metrics, sourceFetch, now, documentTimeoutMs, prioritizeRecentNotices)
-        : await advanceFolder(db, source, state, budget, limit, receiver, metrics, sourceFetch, driveKey, instant, focusFilesOnly, rootOnly, documentTimeoutMs, prioritizePadrones && !focusFolderId);
+        ? await advanceDocument(db, source, state, budget, limit, receiver, metrics, sourceFetch, now, documentTimeoutMs, prioritizeRecentNotices, receiverRetries)
+        : await advanceFolder(db, source, state, budget, limit, receiver, metrics, sourceFetch, driveKey, instant, focusFilesOnly, rootOnly, documentTimeoutMs, prioritizePadrones && !focusFolderId, receiverRetries);
       if (output.progressed) await save(db, rootId, owner, output.state, instant, output.complete, clock().toISOString());
       if (output.complete || !output.progressed) finished.add(rootId);
     } catch (error) {
