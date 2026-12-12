@@ -5,9 +5,18 @@ import { sourceErrorCode } from "../lib/publication-lifecycle.ts";
 import { resolveSimeDeferred, emptyBoardCursors } from './sime-maintenance.mjs';
 
 async function request(url, token, fetcher, body) {
-  const response = await fetcher(url, { method: body ? "POST" : "GET", headers: {
+  const send = () => fetcher(url, { method: body ? "POST" : "GET", headers: {
     Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}),
   }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) });
+  // A single retry is allowed only for the read-only metadata page. Writes are
+  // never retried: an ambiguous batch must stop and be reviewed by the runner.
+  let response;
+  try { response = await send(); }
+  catch (error) { if (body) throw error; response = await send(); }
+  if (!response.ok && !body && [502, 503, 504].includes(response.status)) {
+    try { await response.body?.cancel(); } catch { /* the retry is independent */ }
+    response = await send();
+  }
   if (!response.ok) throw new Error(`SIME_RECEIVER_HTTP_${response.status}`);
   const result = await response.json();
   if (body && result.ok !== true) throw new Error("SIME_RECEIVER_ACK_INVALID");

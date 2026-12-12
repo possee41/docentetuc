@@ -39,6 +39,11 @@ jobs:
     environment: ${{ format('production-{0}', inputs.source || (github.event.schedule == '7 9 * * *' && 'sime') || (github.event.schedule == '7 10 * * *' && 'infd') || (github.event.schedule == '37 10 * * *' && 'cenet')) }}
     env:
       SIME_PRODUCTION_APPROVED_SHA: ${{ vars.DAILY_PRODUCTION_SIME_APPROVED_SHA }}
+      # The inline validator reads the per-source approval by name. Export all
+      # three so INFoD and CeNET can prove the same immutable runtime as SIME.
+      DAILY_PRODUCTION_SIME_APPROVED_SHA: ${{ vars.DAILY_PRODUCTION_SIME_APPROVED_SHA }}
+      DAILY_PRODUCTION_INFD_APPROVED_SHA: ${{ vars.DAILY_PRODUCTION_INFD_APPROVED_SHA }}
+      DAILY_PRODUCTION_CENET_APPROVED_SHA: ${{ vars.DAILY_PRODUCTION_CENET_APPROVED_SHA }}
       SIME_PRODUCTION_DAILY_ENABLED: ${{ vars.DAILY_PRODUCTION_SIME_ENABLED }}
       SIME_PRODUCTION_RECOVERY_ENABLED: ${{ vars.SIME_PRODUCTION_RECOVERY_ENABLED }}
       SIME_PRODUCTION_RECOVERY_CONFIRM: ${{ inputs.confirm_sime_recovery && 'true' || 'false' }}

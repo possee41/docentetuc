@@ -101,6 +101,23 @@ test("las opciones por entorno son acotadas y fallan cerradas", () => {
   assert.equal(resolveGatewayConfig({ ...canary, SYNC_SOURCE: "sime", SIME_IMPORT_SECRET: token }).source, "sime");
 });
 
+test("un 503 transitorio en la lectura previa se reintenta una sola vez", async () => {
+  const sink = receiver();
+  let reads = 0;
+  const fetchImpl = async (input, init = {}) => {
+    if (!init.method || init.method === "GET") {
+      reads++;
+      if (reads === 1) return new Response("", { status: 503 });
+    }
+    return sink.fetch(input, init);
+  };
+  const result = await runSimeImport({ endpoint, token, sourceFetch: source({ ids: [101] }),
+    receiverFetch: fetchImpl, now, juntas: [1], limit: 1 });
+  assert.equal(reads, 2);
+  assert.deepEqual([result.created, result.completed], [1, false]);
+  assert.equal(sink.modes().includes("finish"), false);
+});
+
 test("el cursor no avanza si el gateway no confirma el lote", async () => {
   const calls = [];
   const failing = async (input, init = {}) => {

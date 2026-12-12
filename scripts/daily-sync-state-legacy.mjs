@@ -76,9 +76,7 @@ export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, e
     if (!r.ok) throw Error(r.status === 404 ? "DAILY_STATE_MISSING_NO_RESET" : `DAILY_STATE_READ_${r.status}`);
     return decode(await r.json());
   };
-  const save = async (previous, state) => {
-    scoped(previous.state); scoped(state);
-    if (!hex.test(previous.revision) || state.data.generation !== previous.state.data.generation + 1) throw Error("DAILY_STATE_TRANSITION_INVALID");
+  const write = async (previous, state) => {
     const content = JSON.stringify(state) + "\n", proposed = blob(content);
     const confirm = async () => { const actual = await load(); if (actual.revision !== proposed) throw Error("DAILY_STATE_WRITE_UNCERTAIN"); return actual; };
     let r;
@@ -91,7 +89,28 @@ export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, e
     if (result.content?.sha !== proposed) throw Error("DAILY_STATE_WRITE_UNCERTAIN");
     return { revision: proposed, state };
   };
-  return { load, save, branch, path };
+  const save = async (previous, state) => {
+    scoped(previous.state); scoped(state);
+    if (!hex.test(previous.revision) || state.data.generation !== previous.state.data.generation + 1) throw Error("DAILY_STATE_TRANSITION_INVALID");
+    return write(previous, state);
+  };
+  // A reviewed runtime transition or a reconciliation is the only operation
+  // allowed to change codeSha. It must still be chained to the exact previous
+  // revision and must validate under the new SHA; normal progress never can.
+  const saveTransition = async (previous, state) => {
+    scoped(previous.state);
+    if (!hex.test(previous.revision) || !state?.data || state.data.codeSha === previous.state.data.codeSha ||
+        state.data.generation !== previous.state.data.generation + 1) throw Error("DAILY_STATE_TRANSITION_INVALID");
+    validateDailyState(state, source, state.data.codeSha);
+    if ((state.data.environment ?? 'canary') !== environment) throw Error('DAILY_STATE_ENVIRONMENT_MISMATCH');
+    const runtime = state.data.runtimeTransitions?.at(-1);
+    const reconciliation = state.data.reconciliationReview;
+    const linked = runtime?.previousCodeSha === previous.state.data.codeSha && runtime?.previousChecksum === previous.state.sha256 ||
+      reconciliation?.previousCodeSha === previous.state.data.codeSha && reconciliation?.previousChecksum === previous.state.sha256;
+    if (!linked) throw Error("DAILY_STATE_TRANSITION_INVALID");
+    return write(previous, state);
+  };
+  return { load, save, saveTransition, branch, path };
 }
 
 export async function runDailyBatch({ store, source, codeSha, owner, collect, send, limit = 50, now = new Date(), recoveryRunId,
