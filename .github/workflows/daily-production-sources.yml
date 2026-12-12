@@ -89,7 +89,19 @@ jobs:
           console.log(JSON.stringify({source,event:process.env.DAILY_EVENT_NAME,runtime:approved}));
           // END_EVENT_VALIDATION
           NODE
+      - name: Probe CeNET source availability
+        id: cenet_probe
+        if: env.SYNC_SOURCE == 'cenet'
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 'https://cenet.inet.edu.ar/mod/page/view.php?id=30493' || true)
+          echo "CeNET HTTP $code"
+          if [ "$code" = "200" ]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Synchronize one bounded source and close its temporary lease
+        if: env.SYNC_SOURCE != 'cenet' || steps.cenet_probe.outputs.available == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           DAILY_IMPORT_SECRET: ${{ secrets.IMPORT_SECRET }}
