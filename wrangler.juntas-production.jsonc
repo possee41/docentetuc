@@ -6,7 +6,7 @@
     "nodejs_compat",
     "fetch_redirect_error"
   ],
-  "workers_dev": false,
+  "workers_dev": true,
   "preview_urls": false,
   "routes": [],
   "triggers": {

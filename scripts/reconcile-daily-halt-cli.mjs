@@ -52,8 +52,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const current = await store.load();
       const prior = JSON.parse(readFileSync(priorPath, "utf8"));
       const evidence = JSON.parse(readFileSync(evidencePath, "utf8"));
-      const proposal = prepareDailyHaltReconciliation({ previous: prior, current, source, oldSha, newSha, evidence });
-      const saved = await store.save(current, proposal);
+      const proposal = prepareDailyHaltReconciliation({ previous: prior, current: current.state, source, oldSha, newSha, evidence });
+      const saved = await store.saveTransition(current, proposal);
       writeFileSync(output, JSON.stringify(proposal) + "\n", { flag: "wx" });
       console.log(JSON.stringify({ applied: true, source, generation: saved.state.data.generation, checksum: proposal.sha256 }));
     } else throw Error("RECONCILE_ACTION_INVALID");

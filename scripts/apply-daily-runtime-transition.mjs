@@ -16,7 +16,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // A suspended ledger must use the reconciliation CLI; this path never clears a halt.
     if (previous.state.data.halted) throw Error("DAILY_TRANSITION_HALT_REQUIRES_RECONCILIATION");
     const proposal = prepareDailyRuntimeTransition(previous.state, source, oldSha, newSha);
-    const saved = await store.save(previous, proposal);
+    const saved = await store.saveTransition(previous, proposal);
     writeFileSync(output, JSON.stringify(proposal) + "\n", { flag: "wx" });
     console.log(JSON.stringify({ applied: true, source, generation: saved.state.data.generation,
       pending: proposal.data.pending, checksum: proposal.sha256 }));
