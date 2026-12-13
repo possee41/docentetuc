@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, ChevronRight, CircleUserRound, Clock3, Compass, Download, ExternalLink, GraduationCap, Home, Mail, MapPin, MessagesSquare, Moon, Phone, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, Sun, WifiOff, X } from "lucide-react";
+import { Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, ChevronRight, CircleUserRound, Clock3, Compass, Download, ExternalLink, GraduationCap, Home, Mail, MapPin, MessagesSquare, Moon, Phone, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, Sun, SunMoon, WifiOff, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Toaster } from "@/components/ui/sonner";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { AIWidget, AppBackground } from "@/components/app-chrome";
 import type { AIContext } from "@/components/app-chrome";
 import { DocenteTucAIChatPanel } from "@/components/docentetuc-ai-panel";
@@ -74,8 +75,7 @@ import { officialSavedLookup, resolveOfficialAlias } from "@/lib/official-reconc
 import { isRecentComunicado, tucumanCalendarDay } from "@/lib/recent-comunicados";
 import { OfficialPublicationDetails, OfficialPublicationSummary } from "@/components/official-publication-details";
 import type { AdminNotice } from "@/lib/admin-notices";
-
-type Theme = "light" | "dark";
+import { nextThemeChange, parseThemePreference, resolveTheme, THEME_STORAGE_KEY, type ResolvedTheme, type ThemePreference } from "@/lib/theme";
 type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
 
 const viewTitles: Record<View, [string, string]> = {
@@ -196,7 +196,8 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   const [loadError, setLoadError] = useState("");
   const [offline, setOffline] = useState(false);
   const installationBootstrapStarted = useRef(false);
-  const [theme, setTheme] = useState<Theme>("light");
+  const [theme, setTheme] = useState<ThemePreference>("auto");
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("light");
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [aiMode, setAIMode] = useState<"closed" | "minimized" | "expanded">("closed");
   const [aiContext, setAIContext] = useState<AIContext>({ type: "inicio", title: viewTitles.inicio[0] });
@@ -380,9 +381,8 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   }, [view]);
 
   useEffect(() => {
-    const preferred = localStorage.getItem("docentetuc-theme") as Theme | null;
-    const initial = preferred || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    document.documentElement.dataset.theme = initial; queueMicrotask(() => setTheme(initial));
+    const preferred = parseThemePreference(localStorage.getItem(THEME_STORAGE_KEY));
+    queueMicrotask(() => setTheme(preferred));
     if (!installationBootstrapStarted.current) {
       installationBootstrapStarted.current = true;
       queueMicrotask(() => {
@@ -557,7 +557,26 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   };
 
   const install = async () => { if (!installPrompt) return; await installPrompt.prompt(); const choice = await installPrompt.userChoice; if (choice.outcome === "accepted") setInstallPrompt(null); };
-  const toggleTheme = () => setTheme((current) => { const next = current === "dark" ? "light" : "dark"; localStorage.setItem("docentetuc-theme", next); document.documentElement.dataset.theme = next; return next; });
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const apply = () => {
+      const next = resolveTheme(theme);
+      setResolvedTheme(next);
+      document.documentElement.dataset.theme = next;
+      document.documentElement.style.colorScheme = next;
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", next === "dark" ? "#06131f" : "#f6f9fb");
+      const delay = Math.max(1_000, Math.min(nextThemeChange().getTime() - Date.now() + 500, 3_600_000));
+      timer = setTimeout(apply, delay);
+    };
+    apply();
+    return () => clearTimeout(timer);
+  }, [theme]);
+
+  const changeTheme = (next: ThemePreference) => {
+    setTheme(next);
+    localStorage.setItem(THEME_STORAGE_KEY, next);
+  };
   const openAI = (context: AIContext) => { setAIContext(context); setSelected(null); setAIMode("minimized"); };
   const runAIAction = async (action: AIAssistantAction, context: AIContext) => {
     const publication = data?.publications.find((item) => item.id === context.id);
@@ -599,7 +618,21 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
           <Button onClick={() => setView("busqueda")} size="icon" variant="outline" className="size-11 shrink-0 rounded-xl border-[#dce8e1] bg-white" aria-label="Abrir buscador global"><Search className="size-5" /></Button>
           {installPrompt && <Button onClick={install} variant="outline" className="hidden h-11 rounded-xl border-[#bdd0c6] bg-white sm:flex"><Download className="size-4" />Instalar</Button>}
           {view === "inicio" && accountPhoto.authenticated && <Button onClick={() => setView("cuentas")} size="icon" variant="outline" aria-label="Ir a Cuentas y accesos" className="size-11 shrink-0 rounded-full border-[#dce8e1] bg-white p-0"><GoogleAccountPhoto src={accountPhoto.image} /></Button>}
-          <Button onClick={toggleTheme} size="icon" variant="outline" className="size-11 rounded-xl border-[#dce8e1] bg-white" aria-label={theme === "dark" ? "Usar modo claro" : "Usar modo oscuro"}>{theme === "dark" ? <Sun className="size-5" /> : <Moon className="size-5" />}</Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="icon" variant="outline" className="dt-theme-trigger size-11 rounded-xl border-[#dce8e1] bg-white" aria-label={`Tema: ${theme === "auto" ? "automático" : theme === "dark" ? "oscuro" : "claro"}`}>
+                {theme === "auto" ? <SunMoon className="size-5" /> : resolvedTheme === "dark" ? <Moon className="size-5" /> : <Sun className="size-5" />}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="dt-theme-menu min-w-48 rounded-xl">
+              <DropdownMenuLabel>Tema de DocenteTuc</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={theme} onValueChange={(value) => changeTheme(parseThemePreference(value))}>
+                <DropdownMenuRadioItem value="auto"><SunMoon className="mr-2 size-4" />Automático <span className="ml-auto text-[10px] font-semibold text-[var(--text-muted)]">hora local</span></DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="light"><Sun className="mr-2 size-4" />Claro</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="dark"><Moon className="mr-2 size-4" />Oscuro</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button onClick={() => { setView("alertas"); setQuery(""); }} size="icon" variant="outline" className="relative size-11 rounded-xl border-[#dce8e1] bg-white"><Bell className="size-5" />{unread > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[#ee6a4b] px-1 text-[10px] font-bold text-white">{unread > 9 ? "9+" : unread}</span>}<span className="sr-only">Alertas relevantes no leídas</span></Button>
         </AppHeader>
 
@@ -872,9 +905,6 @@ type DashboardProps = { data: AppData | null; profile?: Profile; savedMap: Map<s
 
 const homeShortcuts: { label: string; caption: string; icon: typeof Home; view: View; image: string; query?: string }[] = [
   { label: "Conseguir cargo", caption: "El paso a paso, de la inscripción al acto", icon: Compass, view: "cargo", image: "designaciones" },
-  { label: "Inscripciones SIME", caption: "Vacantes para anotarse online", icon: BriefcaseBusiness, view: "vacantes", image: "designaciones" },
-  { label: "Actos de designación", caption: "Vigentes y próximos verificados", icon: CalendarDays, view: "actos", image: "designaciones" },
-  { label: "Llamados abiertos", caption: "Vigentes y próximos verificados", icon: BriefcaseBusiness, view: "llamados", image: "designaciones" },
   { label: "Capacitaciones", caption: "Cursos y aperturas", icon: GraduationCap, view: "capacitaciones", image: "capacitaciones" },
   { label: "Padrones", caption: "Listados y puntajes", icon: BookOpen, view: "padrones", image: "padrones" },
   { label: "Agenda", caption: "Tus fechas", icon: CalendarDays, view: "agenda", image: "agenda" },

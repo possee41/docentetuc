@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, CloudSun, MapPin } from "lucide-react";
 import { sectionUrl } from "@/lib/app-navigation";
 import { cachedWeather, greetingForHour, localTime, parseCurrentWeather, WEATHER_CACHE_MS, type HomeWeather } from "@/lib/home-context";
 import type { PublicNewsItem } from "@/lib/public-news";
@@ -62,10 +62,44 @@ export function HomeBannerContext({ name }: { name?: string }) {
   }, []);
 
   const firstName = name?.trim().split(/\s+/)[0];
+  const dateLabel = now ? now.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Argentina/Tucuman" }) : "";
   return <div className="home-hero-context">
-    <p className="home-hero-greeting">{now ? greetingForHour(now.getHours()) : "Hola"}{firstName ? `, ${firstName}` : ""} 👋</p>
-    {now && <p className="home-hero-weather"><time dateTime={localTime(now)}>{localTime(now)}</time>{weather && <> <span aria-hidden="true">·</span> {weather.temperature} °C <span aria-hidden="true">·</span> {weather.condition} {weather.icon}</>}</p>}
-    <p className="home-hero-location">Tucumán</p>
+    <p className="home-hero-brandline"><span className="home-hero-brandmark">DT</span><span>DOCENTETUC · TUCUMÁN</span></p>
+    <h2 className="home-hero-greeting">{now ? greetingForHour(now.getHours()) : "Hola"}{firstName ? `, ${firstName}` : ""}<span aria-hidden="true"> 👋</span></h2>
+    <p className="home-hero-sub">Tu información educativa, en un solo lugar.</p>
+    <div className="home-hero-metrics">
+      <div className="home-hero-time">
+        <time dateTime={now ? localTime(now) : undefined}>{now ? localTime(now) : "--:--"}</time>
+        <span className="home-hero-date">{dateLabel || "Tucumán"}</span>
+        <span className="home-hero-location"><MapPin className="size-3" />Tucumán</span>
+      </div>
+      <div className="home-hero-weather-card" aria-label="Clima actual en Tucumán">
+        <span className="home-hero-weather-icon">{weather?.icon || <CloudSun className="size-5" />}</span>
+        <span className="home-hero-weather-copy">
+          <strong>{weather ? `${weather.temperature} °C` : "-- °C"}</strong>
+          <small>{weather?.condition || "Clima no disponible"}</small>
+        </span>
+      </div>
+    </div>
+    <div className="home-hero-actions">
+      <a href={sectionUrl("cargo")} className="home-hero-action">Conseguir cargo <ArrowRight className="size-4" /></a>
+      <span className="home-hero-hint">Inscripciones, llamados y actos en un recorrido.</span>
+    </div>
+  </div>;
+}
+
+export function HomeHeroBackdrop() {
+  return <div className="home-hero-scene" aria-hidden="true">
+    <span className="home-hero-orb" />
+    <span className="home-hero-haze" />
+    <span className="home-hero-stars"><i /><i /><i /><i /><i /><i /></span>
+    <svg className="home-hero-landscape" viewBox="0 0 800 360" preserveAspectRatio="none" focusable="false">
+      <path className="home-hero-mountain home-hero-mountain-back" d="M0 286 L92 196 L148 224 L236 144 L318 222 L386 176 L470 250 L548 168 L626 226 L704 184 L800 258 L800 360 L0 360 Z" />
+      <path className="home-hero-mountain home-hero-mountain-mid" d="M0 318 L86 262 L160 286 L252 220 L336 280 L418 238 L510 296 L596 244 L682 286 L760 250 L800 270 L800 360 L0 360 Z" />
+      <path className="home-hero-mountain home-hero-mountain-front" d="M0 342 L120 308 L228 326 L338 294 L452 326 L566 300 L680 328 L800 306 L800 360 L0 360 Z" />
+      <path className="home-hero-field" d="M0 350 Q210 330 400 350 T800 344 L800 360 L0 360 Z" />
+    </svg>
+    <span className="home-hero-scene-label">TUCUMÁN · ARGENTINA</span>
   </div>;
 }
 
@@ -117,6 +151,7 @@ export function HomeNewsCarousel({ name, excludedOriginIds }: { name?: string; e
       if (Math.abs(distance) >= 45) { lastSwipe.current = Date.now(); move(distance < 0 ? 1 : -1); }
     }}>
     <div className={`home-carousel-slide home-carousel-original ${index === 0 ? "is-active" : ""}`} aria-hidden={index !== 0}>
+      <HomeHeroBackdrop />
       <div className="home-hero-copy"><HomeBannerContext name={name} /></div>
     </div>
     {items.map((item, position) => <div key={item.id} className={`home-carousel-slide home-carousel-news ${index === position + 1 ? "is-active" : ""}`} aria-hidden={index !== position + 1}>

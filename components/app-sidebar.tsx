@@ -18,7 +18,7 @@ export const navigation: [AppView, string, LucideIcon][] = [
   ["junta", "Consultas oficiales", BookOpen], ["padrones", "Padrones", BookOpen], ["comunicados", "Comunicados", MessagesSquare], ["informacion", "Información útil", Building2], ["agenda", "Agenda", CalendarDays], ["guardados", "Mis guardados", Bookmark], ["perfil", "Perfil docente", UserRound], ["cuentas", "Cuentas y accesos", CircleUserRound],
 ];
 
-const groups: [string, AppView[]][] = [["Uso diario", ["inicio", "cargo", "busqueda", "noticias", "vacantes", "actos", "llamados", "comunidad", "capacitaciones", "agenda"]], ["Consultas", ["padrones", "comunicados", "informacion"]], ["Personal", ["perfil", "guardados", "cuentas"]]];
+const groups: [string, AppView[]][] = [["Uso diario", ["inicio", "cargo", "busqueda", "noticias", "comunidad", "capacitaciones", "agenda"]], ["Consultas", ["padrones", "comunicados", "informacion"]], ["Personal", ["perfil", "guardados", "cuentas"]]];
 
 export function useAppSidebarState(defaultPinned: boolean) {
   const [visibility, setVisibility] = useState<SidebarVisibility>({ pinned: defaultPinned, hovered: false });
