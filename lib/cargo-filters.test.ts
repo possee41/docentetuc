@@ -92,3 +92,18 @@ test("every circuit can be selected and combined", () => {
     assert.equal(matchesCircuitSelection({ ids: [circuit.id], source: "official", raw: "" }, [other.id]), "no");
   }
 });
+
+test("El Chañar regression: unknown location is not a Circuit II match", () => {
+  const elChanar = {
+    id: "sime:146062",
+    title: "ESC. SECUNDARIA EL CHAÑAR VIEJO - 4HS. DE FISICA I",
+    metadata: official(),
+    circuit: "UNKNOWN",
+    location: "",
+  } as never;
+  const resolution = opportunityCircuit(elChanar);
+  assert.deepEqual(resolution.ids, []);
+  assert.equal(resolution.source, "unknown");
+  assert.equal(matchesCircuitSelection(resolution, ["II"]), "unknown");
+  assert.equal(matchesCircuitSelection(resolution, ["I"]), "unknown");
+});

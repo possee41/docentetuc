@@ -191,21 +191,27 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
   const effectiveCircuits = circuits.length ? circuits : profileOnly ? profileCircuitSelection : [];
   const filtersActive = juntas.length + circuits.length;
 
-  const matchesTerritory = (item: Publication, circuit: CircuitResolution) =>
-    matchesJuntaSelection(item, effectiveJuntas) && matchesCircuitSelection(circuit, effectiveCircuits) !== "no";
+  const matchesJunta = (item: Publication) => matchesJuntaSelection(item, effectiveJuntas);
+  const circuitOutcome = (circuit: CircuitResolution) => matchesCircuitSelection(circuit, effectiveCircuits);
 
-  const unknownLast = (a: Publication, b: Publication) => Number(opportunityCircuit(a).source === "unknown") - Number(opportunityCircuit(b).source === "unknown");
-  const visibleSime = (profileOnly ? sime.filter(relevant) : sime).filter(item => matchesTerritory(item, opportunityCircuit(item))).sort(unknownLast);
-  const visibleCalls = (profileOnly ? calls.filter(relevant) : calls).filter(item => matchesTerritory(item, opportunityCircuit(item))).sort(unknownLast);
-  const visibleActs = boards.actos.items.filter(item => matchesTerritory(item, actEstablishmentCircuit(item))).sort((a, b) => Number(actEstablishmentCircuit(a).source === "unknown") - Number(actEstablishmentCircuit(b).source === "unknown"));
+  const simeBase = profileOnly ? sime.filter(relevant) : sime;
+  const callsBase = profileOnly ? calls.filter(relevant) : calls;
+  const visibleSime = simeBase.filter(item => matchesJunta(item) && circuitOutcome(opportunityCircuit(item)) === "match");
+  const visibleCalls = callsBase.filter(item => matchesJunta(item) && circuitOutcome(opportunityCircuit(item)) === "match");
+  const unknownSime = effectiveCircuits.length ? simeBase.filter(item => matchesJunta(item) && circuitOutcome(opportunityCircuit(item)) === "unknown") : [];
+  const unknownCalls = effectiveCircuits.length ? callsBase.filter(item => matchesJunta(item) && circuitOutcome(opportunityCircuit(item)) === "unknown") : [];
+  const visibleActs = boards.actos.items.filter(item => matchesJunta(item) && circuitOutcome(actEstablishmentCircuit(item)) === "match");
+  const unknownActs = effectiveCircuits.length ? boards.actos.items.filter(item => matchesJunta(item) && circuitOutcome(actEstablishmentCircuit(item)) === "unknown") : [];
   const opportunities = track === "sime" ? visibleSime : visibleCalls;
+  const unknownOpportunities = track === "sime" ? unknownSime : unknownCalls;
   const allOpportunities = opportunities;
-  const selected = allOpportunities.find(item => item.id === selectedId) || allOpportunities[0] || null;
+  const selectableOpportunities = [...opportunities, ...unknownOpportunities];
+  const selected = selectableOpportunities.find(item => item.id === selectedId) || selectableOpportunities[0] || null;
   const selectedAct = selected ? linkedActFor(selected, boards.actos.items) : null;
   const selectedChecks = selected ? checks[selected.id] || [] : [];
   const tracking = selected ? designations.find(item => item.publication_id === selected.id) : undefined;
 
-  const unknownCircuitCount = effectiveCircuits.length ? [...visibleSime, ...visibleCalls].filter(item => opportunityCircuit(item).source === "unknown").length + visibleActs.filter(item => actEstablishmentCircuit(item).source === "unknown").length : 0;
+  const unknownCircuitCount = unknownSime.length + unknownCalls.length + unknownActs.length;
 
   const lastUpdatedAt = useMemo(() => {
     const values = [boards.llamados.lastUpdatedAt, boards.actos.lastUpdatedAt].filter((value): value is string => Boolean(value));
@@ -375,13 +381,19 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
             <div className="dt13-filter-panel-head"><div><p className="dt13-kicker">FILTROS COMBINABLES</p><h3>Juntas y circuitos</h3><p>Podés elegir varias Juntas y varios circuitos. Los filtros se aplican a SIME, llamados y actos.</p></div><button type="button" onClick={() => setFiltersOpen(false)} aria-label="Cerrar filtros"><X className="size-4" /></button></div>
             <fieldset className="dt13-filter-group"><legend>Junta de Clasificación</legend><div className="dt13-filter-options">{OFFICIAL_JUNTAS.map(junta => <button key={junta.id} type="button" aria-pressed={juntas.includes(junta.id)} onClick={() => toggleJunta(junta.id)} className={juntas.includes(junta.id) ? "is-selected" : ""}><span>{junta.label}</span>{juntas.includes(junta.id) && <Check className="size-3.5" />}</button>)}</div></fieldset>
             <fieldset className="dt13-filter-group"><legend>Circuito territorial</legend><div className="dt13-filter-options is-circuits">{TUCUMAN_CIRCUITS.map(circuit => <button key={circuit.id} type="button" aria-pressed={circuits.includes(circuit.id)} onClick={() => toggleCircuit(circuit.id)} className={circuits.includes(circuit.id) ? "is-selected" : ""}><span className="dt13-filter-circuit"><strong>Circuito {circuit.id}</strong><small>{allDepartments(circuit.id)}</small></span>{circuits.includes(circuit.id) && <Check className="size-3.5" />}</button>)}</div></fieldset>
-            <p className="dt13-filter-foot"><Info className="size-3.5" />Cada Junta conserva sus propios actos, fechas y requisitos. Si el circuito del establecimiento no puede determinarse, la publicación se muestra al final y se identifica como «no determinado».</p>
+            <p className="dt13-filter-foot"><Info className="size-3.5" />Cada Junta conserva sus propios actos, fechas y requisitos. Si el circuito del establecimiento no puede determinarse, la publicación se muestra en un grupo separado y se identifica como «no determinado».</p>
           </div>}
-          {filtersActive > 0 && unknownCircuitCount > 0 && <p className="dt13-filter-note"><CircleHelp className="size-3.5" />{unknownCircuitCount} publicaciones sin circuito determinado se mantienen visibles al final para no ocultarlas.</p>}
+          {filtersActive > 0 && unknownCircuitCount > 0 && <p className="dt13-filter-note"><CircleHelp className="size-3.5" />{unknownCircuitCount} publicaciones sin circuito determinado se muestran por separado, no como coincidencias confirmadas.</p>}
           {track === "sime" && simeBoard.error ? <p className="dt13-alert" role="alert">{simeBoard.error} <button type="button" onClick={() => { setBoards(current => ({ ...current, loading: true })); setRetry(value => value + 1); }}>Reintentar</button></p> : null}
           {boards.loading && track === "llamado" ? <div className="dt13-loading" role="status"><span /><span /><span /></div>
             : opportunities.length ? <div className="dt13-opportunity-list">{opportunities.slice(0, 6).map(opportunityCard)}</div>
-            : <EmptyState icon={track === "sime" ? Compass : Search} title={filtersActive ? "No hay resultados con los filtros activos" : profileOnly ? "No hay coincidencias con tu perfil" : track === "sime" ? "No hay inscripciones SIME abiertas en esta copia" : "No hay llamados abiertos vigentes"} text={filtersActive ? "Probá limpiar los filtros o ampliar las Juntas y circuitos seleccionados. Las publicaciones sin circuito determinado se mantienen visibles." : profileOnly ? "Probá ver todas las oportunidades o completá tu perfil para afinar la búsqueda." : track === "sime" ? "La fuente puede tener un período cerrado o no haber publicado fechas verificables. Consultá SIME y volvé a revisar." : "No mostramos documentos sin vigencia confirmada como llamados activos. Podés revisar los documentos de Juntas para consultar."} />}
+            : unknownOpportunities.length ? <p className="dt13-empty-line">No hay coincidencias confirmadas para los filtros activos. Las publicaciones sin circuito determinado se muestran por separado debajo.</p>
+            : <EmptyState icon={track === "sime" ? Compass : Search} title={filtersActive ? "No hay resultados con los filtros activos" : profileOnly ? "No hay coincidencias con tu perfil" : track === "sime" ? "No hay inscripciones SIME abiertas en esta copia" : "No hay llamados abiertos vigentes"} text={filtersActive ? "Probá limpiar los filtros o ampliar las Juntas y circuitos seleccionados." : profileOnly ? "Probá ver todas las oportunidades o completá tu perfil para afinar la búsqueda." : track === "sime" ? "La fuente puede tener un período cerrado o no haber publicado fechas verificables. Consultá SIME y volvé a revisar." : "No mostramos documentos sin vigencia confirmada como llamados activos. Podés revisar los documentos de Juntas para consultar."} />}
+          {unknownOpportunities.length > 0 && <details className="dt13-unknown-group">
+            <summary><CircleHelp className="size-4" /><span>Publicaciones sin circuito determinado <strong>{unknownOpportunities.length}</strong></span><ChevronDown className="size-4" /></summary>
+            <p>No se presentan como coincidencias de los circuitos seleccionados. Se muestran por separado para que puedas consultarlas sin ocultarlas.</p>
+            <div className="dt13-opportunity-list">{unknownOpportunities.slice(0, 6).map(opportunityCard)}</div>
+          </details>}
           <div className="dt13-panel-foot">
             <button type="button" className="dt13-link" onClick={() => onView(track === "sime" ? "vacantes" : "llamados")}>Ver catálogo completo <ArrowRight className="size-4" /></button>
             <button type="button" className="dt13-link" onClick={() => onView(track === "sime" ? "vacantes" : "llamados")}>Ver fechas y actos <CalendarDays className="size-4" /></button>
@@ -408,6 +420,15 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
               <div className="dt13-act-actions"><button type="button" onClick={() => onOpen(act)}>Ver</button><a href={act.official_url} target="_blank" rel="noreferrer" aria-label="Abrir fuente oficial"><ExternalLink className="size-4" /></a></div>
             </article>)}</div>
             : <p className="dt13-empty-line">{filtersActive ? "No hay actos de designación próximos que coincidan con los filtros activos. Probá limpiarlos o ampliar los circuitos." : "No hay actos de designación próximos con fecha verificada en esta copia."}</p>}
+          {unknownActs.length > 0 && <details className="dt13-unknown-group is-acts">
+            <summary><CircleHelp className="size-4" /><span>Actos sin circuito de establecimiento determinado <strong>{unknownActs.length}</strong></span><ChevronDown className="size-4" /></summary>
+            <p>No se presentan como coincidencias del circuito seleccionado. El lugar del acto no se usa para inferir el circuito del establecimiento.</p>
+            <div className="dt13-act-grid">{unknownActs.slice(0, 4).map((act) => <article key={act.id} className="dt13-act-card">
+              <span className="dt13-act-date"><strong>{act.starts_at ? new Date(act.starts_at).toLocaleDateString("es-AR", { day: "2-digit", timeZone: TZ }) : "--"}</strong><small>{act.starts_at ? new Date(act.starts_at).toLocaleDateString("es-AR", { month: "short", timeZone: TZ }) : "s/f"}</small></span>
+              <div className="min-w-0 flex-1"><span className="dt13-act-junta">{juntaLabel(act)}</span><h3>{act.title.replace(/^Acto de designación · /, "")}</h3><p>{formatDate(act.starts_at, true) || "Fecha no informada"} · Lugar del acto: {actPlace(act) || "no informado"}</p><p className="dt13-act-circuit is-unknown">Establecimiento: circuito no determinado</p></div>
+              <div className="dt13-act-actions"><button type="button" onClick={() => onOpen(act)}>Ver</button><a href={act.official_url} target="_blank" rel="noreferrer" aria-label="Abrir fuente oficial"><ExternalLink className="size-4" /></a></div>
+            </article>)}</div>
+          </details>}
         </section>
       </div>
 
