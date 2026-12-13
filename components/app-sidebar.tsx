@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { BookOpen, Bookmark, BriefcaseBusiness, Building2, CalendarDays, CircleUserRound, GraduationCap, Home, Menu, MessagesSquare, Newspaper, PanelLeftClose, Pin, Search, UserRound, X } from "lucide-react";
+import { BookOpen, Bookmark, BriefcaseBusiness, Building2, CalendarDays, CircleUserRound, Compass, GraduationCap, Home, Menu, MessagesSquare, Newspaper, PanelLeftClose, Pin, Search, UserRound, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { sidebarIsOpen, updateSidebarVisibility } from "@/lib/sidebar-visibility";
@@ -14,11 +14,11 @@ import type { AppView } from "@/lib/app-navigation";
 export type { AppView } from "@/lib/app-navigation";
 
 export const navigation: [AppView, string, LucideIcon][] = [
-  ["inicio", "Inicio", Home], ["busqueda", "Buscar", Search], ["noticias", "Noticias", Newspaper], ["vacantes", "Inscripciones SIME", BriefcaseBusiness], ["actos", "Actos de designación", CalendarDays], ["llamados", "Llamados abiertos", BriefcaseBusiness], ["comunidad", "Comunidad", MessagesSquare], ["capacitaciones", "Capacitaciones", GraduationCap],
+  ["inicio", "Inicio", Home], ["cargo", "Conseguir cargo", Compass], ["busqueda", "Buscar", Search], ["noticias", "Noticias", Newspaper], ["vacantes", "Inscripciones SIME", BriefcaseBusiness], ["actos", "Actos de designación", CalendarDays], ["llamados", "Llamados abiertos", BriefcaseBusiness], ["comunidad", "Comunidad", MessagesSquare], ["capacitaciones", "Capacitaciones", GraduationCap],
   ["junta", "Consultas oficiales", BookOpen], ["padrones", "Padrones", BookOpen], ["comunicados", "Comunicados", MessagesSquare], ["informacion", "Información útil", Building2], ["agenda", "Agenda", CalendarDays], ["guardados", "Mis guardados", Bookmark], ["perfil", "Perfil docente", UserRound], ["cuentas", "Cuentas y accesos", CircleUserRound],
 ];
 
-const groups: [string, AppView[]][] = [["Uso diario", ["inicio", "busqueda", "noticias", "vacantes", "actos", "llamados", "comunidad", "capacitaciones", "agenda"]], ["Consultas", ["padrones", "comunicados", "informacion"]], ["Personal", ["perfil", "guardados", "cuentas"]]];
+const groups: [string, AppView[]][] = [["Uso diario", ["inicio", "cargo", "busqueda", "noticias", "vacantes", "actos", "llamados", "comunidad", "capacitaciones", "agenda"]], ["Consultas", ["padrones", "comunicados", "informacion"]], ["Personal", ["perfil", "guardados", "cuentas"]]];
 
 export function useAppSidebarState(defaultPinned: boolean) {
   const [visibility, setVisibility] = useState<SidebarVisibility>({ pinned: defaultPinned, hovered: false });
@@ -74,7 +74,7 @@ export function AppSidebar({ view, onNavigate, pinned, onTogglePin, onHoverEnter
     if (onNavigate) onNavigate(target);
     else router.push(sectionUrl(target));
   };
-  return <Sidebar collapsible="offcanvas" className="z-40 border-r border-white/10 text-white backdrop-blur-xl" onMouseEnter={isMobile ? undefined : onHoverEnter} onMouseLeave={isMobile ? undefined : onHoverLeave}>
+  return <Sidebar collapsible="offcanvas" className="dt-sidebar z-40 border-r border-white/10 text-white backdrop-blur-xl" onMouseEnter={isMobile ? undefined : onHoverEnter} onMouseLeave={isMobile ? undefined : onHoverLeave}>
     <SidebarHeader className="p-5 pt-[max(1.25rem,env(safe-area-inset-top))]">
       <div className="flex items-center gap-2">
         <button type="button" onClick={() => navigate("inicio")} className="flex min-w-0 flex-1 items-center gap-3 text-left"><Image src="/icon-192.png" alt="" width={48} height={48} unoptimized className="size-12 rounded-2xl shadow-sm" /><span><span className="block text-xl font-black">DocenteTuc</span><span className="block text-xs text-white/55">Información docente</span></span></button>

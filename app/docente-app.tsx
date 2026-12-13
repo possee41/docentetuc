@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, ChevronRight, CircleUserRound, Clock3, Download, ExternalLink, GraduationCap, Home, Mail, MapPin, MessagesSquare, Moon, Phone, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, Sun, WifiOff, X } from "lucide-react";
+import { Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, ChevronRight, CircleUserRound, Clock3, Compass, Download, ExternalLink, GraduationCap, Home, Mail, MapPin, MessagesSquare, Moon, Phone, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, Sun, WifiOff, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,6 +51,7 @@ import { PublicProfileSection } from "@/components/public-profile-section";
 import { AccountSignInSection } from "@/components/account-sign-in-section";
 import { GoogleAccountPhoto } from "@/components/google-account-photo";
 import { GlobalPublicationSearch } from "@/components/global-publication-search";
+import { ConseguirCargo } from "@/components/conseguir-cargo";
 import { usePersonalizedCatalog } from "@/components/use-personalized-catalog";
 import { useTrainingCatalog } from "@/components/use-training-catalog";
 import { publicationCircuitMatch, publicationMatchesQuery, publicationSearchText, trainingPlatform, type PersonalFilters } from "@/lib/personalized-filters";
@@ -78,7 +79,7 @@ type Theme = "light" | "dark";
 type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
 
 const viewTitles: Record<View, [string, string]> = {
-  inicio: ["Inicio", "Lo más relevante según tus preferencias"], busqueda: ["Buscar", "Publicaciones públicas de DocenteTuc"], noticias: ["Noticias", "Actualidad docente revisada"], vacantes: ["Inscripciones SIME", "Pedidos de cobertura publicados en SIME"],
+  inicio: ["Inicio", "Lo más relevante según tus preferencias"], cargo: ["Conseguir cargo", "El recorrido completo, desde la oportunidad hasta la toma de posesión"], busqueda: ["Buscar", "Publicaciones públicas de DocenteTuc"], noticias: ["Noticias", "Actualidad docente revisada"], vacantes: ["Inscripciones SIME", "Pedidos de cobertura publicados en SIME"],
   capacitaciones: ["Capacitaciones", "Formación docente"], junta: ["Consultas oficiales", "Padrones, comunicados y fuentes de las Juntas"],
   padrones: ["Padrones", "Listados y puntajes oficiales por Junta"], comunicados: ["Últimas novedades de Comunicados", "Documentos y avisos oficiales de las Juntas"],
   actos: ["Actos de designación", "Fechas informadas por SIME y las Juntas; verificar horario y modalidad"], llamados: ["Llamados abiertos", "Convocatorias oficiales según el procedimiento; verificar requisitos y vigencia"],
@@ -594,7 +595,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
         <AppBackground>
         <AppHeader className="mobile-topbar min-h-20 gap-3 border-[#dce8e1] px-4 md:px-8">
           <AppSidebarTrigger pinned={sidebar.pinned} open={sidebar.open} onTogglePin={sidebar.togglePin} />
-          {view === "inicio" ? <div className="flex min-w-0 flex-1 items-center gap-3"><Image src="/icon-192.png" alt="" width={40} height={40} unoptimized className="size-10 shrink-0 rounded-xl md:hidden" /><span className="hidden font-black text-[#062b55] min-[410px]:inline md:hidden">DocenteTuc</span></div> : !["busqueda", "noticias", "vacantes", "perfil", "cuentas", "padrones"].includes(view) ? <div className="relative min-w-0 max-w-2xl flex-1"><Search className="absolute left-4 top-1/2 size-4 -translate-y-1/2 text-[#52708c]" /><Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={view === "capacitaciones" ? "Buscar capacitaciones" : "Buscar en esta sección"} placeholder={view === "capacitaciones" ? "Buscar capacitaciones..." : "Buscar en esta sección..."} className="h-12 rounded-2xl border-[#c8e1f1] bg-white pl-11 shadow-sm" />{query && <button aria-label="Limpiar búsqueda" onClick={() => setQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2 p-2"><X className="size-4" /></button>}</div> : <div className="min-w-0 flex-1" />}
+          {view === "inicio" ? <div className="flex min-w-0 flex-1 items-center gap-3"><Image src="/icon-192.png" alt="" width={40} height={40} unoptimized className="size-10 shrink-0 rounded-xl md:hidden" /><span className="hidden font-black text-[#062b55] min-[410px]:inline md:hidden">DocenteTuc</span></div> : !["cargo", "busqueda", "noticias", "vacantes", "perfil", "cuentas", "padrones"].includes(view) ? <div className="relative min-w-0 max-w-2xl flex-1"><Search className="absolute left-4 top-1/2 size-4 -translate-y-1/2 text-[#52708c]" /><Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={view === "capacitaciones" ? "Buscar capacitaciones" : "Buscar en esta sección"} placeholder={view === "capacitaciones" ? "Buscar capacitaciones..." : "Buscar en esta sección..."} className="h-12 rounded-2xl border-[#c8e1f1] bg-white pl-11 shadow-sm" />{query && <button aria-label="Limpiar búsqueda" onClick={() => setQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2 p-2"><X className="size-4" /></button>}</div> : <div className="min-w-0 flex-1" />}
           <Button onClick={() => setView("busqueda")} size="icon" variant="outline" className="size-11 shrink-0 rounded-xl border-[#dce8e1] bg-white" aria-label="Abrir buscador global"><Search className="size-5" /></Button>
           {installPrompt && <Button onClick={install} variant="outline" className="hidden h-11 rounded-xl border-[#bdd0c6] bg-white sm:flex"><Download className="size-4" />Instalar</Button>}
           {view === "inicio" && accountPhoto.authenticated && <Button onClick={() => setView("cuentas")} size="icon" variant="outline" aria-label="Ir a Cuentas y accesos" className="size-11 shrink-0 rounded-full border-[#dce8e1] bg-white p-0"><GoogleAccountPhoto src={accountPhoto.image} /></Button>}
@@ -612,6 +613,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
         : <section role="alert" className="grid min-h-52 place-items-center rounded-3xl border border-[var(--border)] bg-[var(--surface-primary)] p-6 text-center"><div><h1 className="font-black text-[var(--text-primary)]">{accessState === "error" ? "No pudimos comprobar el acceso en este momento" : "No podemos mostrar tus datos privados todavía"}</h1><p className="mt-2 text-sm text-[var(--text-secondary)]">{accessState === "error" ? "Hubo un problema de conexión o del servicio. Tus datos permanecen conservados; intentá nuevamente." : "Verificá esta instalación o iniciá sesión con la cuenta vinculada. Tus datos permanecen conservados."}</p><Button onClick={() => void load(false)} className="mt-4 min-h-10 rounded-xl"><RefreshCw className="size-4" />Reintentar</Button></div></section>
         : loadError && !data && !["inicio", "cuentas", "busqueda", "noticias"].includes(view) ? <section role="alert" className="grid min-h-52 place-items-center rounded-3xl border border-[var(--border)] bg-[var(--surface-primary)] p-6 text-center"><div><WifiOff className="mx-auto mb-3 size-8 text-[var(--accent-text)]" /><h1 className="font-black text-[var(--text-primary)]">No pudimos cargar esta sección</h1><p className="mt-2 text-sm text-[var(--text-secondary)]">{loadError}</p><Button onClick={() => { void loadPublic(); void load(false); }} className="mt-4 min-h-10 rounded-xl"><RefreshCw className="size-4" />Reintentar</Button></div></section>
         : view === "inicio" ? <Dashboard data={displayedData} profile={profile} savedMap={savedMap} reminderMap={reminderMap} matches={matches} matchResult={matchResult} onOpen={openPublication} onRemind={setReminderPublication} onView={navigateToView} loading={loading} error={loadError} />
+        : view === "cargo" ? <ConseguirCargo publications={displayedData?.publications || []} savedMap={savedMap} designations={data?.designations || []} profile={profile} matchResult={matchResult} onOpen={openPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} onAgenda={(item, enabled) => void mutateSaved("agenda", item, enabled)} onView={navigateToView} loading={loading} />
         : view === "busqueda" ? <GlobalPublicationSearch query={query} onQuery={setQuery} kind={searchKind} onKind={setSearchKind} onOpen={openPublication} />
         : view === "noticias" ? <PublicNewsSection />
         : view === "perfil" ? <>
@@ -664,7 +666,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
         </div>
 
         {aiMode === "closed" && !reminderPublication && <AIWidget onOpen={() => openAI({ type: view === "cuentas" ? "perfil" : view, title: viewTitles[view][0] })} />}
-        <BottomNavigation items={navigation.filter(([id]) => ["inicio", "comunidad", "agenda", "perfil", "cuentas"].includes(id)).map(([id, label, icon]) => ({ id, label: id === "cuentas" ? "Cuenta" : id === "perfil" ? "Perfil" : label, icon }))} active={view} onNavigate={(id) => navigateToView(id as View)} />
+        <BottomNavigation items={navigation.filter(([id]) => ["inicio", "cargo", "agenda", "perfil", "cuentas"].includes(id)).map(([id, label, icon]) => ({ id, label: id === "cuentas" ? "Cuenta" : id === "perfil" ? "Perfil" : id === "cargo" ? "Cargo" : label, icon }))} active={view} onNavigate={(id) => navigateToView(id as View)} />
         </AppBackground>
       </SidebarInset>
 
@@ -869,6 +871,7 @@ function OfficialBoardSection({ view, publications, query, junta, setJunta, onOp
 type DashboardProps = { data: AppData | null; profile?: Profile; savedMap: Map<string, Saved>; reminderMap: Map<string, TrainingReminder>; matches: (item: Publication) => boolean; matchResult: (item: Publication) => MatchResult; isEligible?: (item: Publication) => boolean; onOpen: (item: Publication) => void; onRemind: (item: Publication) => void; onView: (view: View, query?: string) => void; loading: boolean; error: string };
 
 const homeShortcuts: { label: string; caption: string; icon: typeof Home; view: View; image: string; query?: string }[] = [
+  { label: "Conseguir cargo", caption: "El paso a paso, de la inscripción al acto", icon: Compass, view: "cargo", image: "designaciones" },
   { label: "Inscripciones SIME", caption: "Vacantes para anotarse online", icon: BriefcaseBusiness, view: "vacantes", image: "designaciones" },
   { label: "Actos de designación", caption: "Vigentes y próximos verificados", icon: CalendarDays, view: "actos", image: "designaciones" },
   { label: "Llamados abiertos", caption: "Vigentes y próximos verificados", icon: BriefcaseBusiness, view: "llamados", image: "designaciones" },
