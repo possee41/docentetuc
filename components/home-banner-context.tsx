@@ -120,12 +120,12 @@ export function HomeNewsCarousel({ name, excludedOriginIds }: { name?: string; e
       <div className="home-hero-copy"><HomeBannerContext name={name} /></div>
     </div>
     {items.map((item, position) => <div key={item.id} className={`home-carousel-slide home-carousel-news ${index === position + 1 ? "is-active" : ""}`} aria-hidden={index !== position + 1}>
-      {item.image && <Image src={item.image.url} alt={item.image.alt} fill unoptimized sizes="(max-width: 768px) 100vw, 900px" className="home-carousel-image" />}
+      {item.image && <Image src={item.image.url} alt={item.image.alt} fill unoptimized sizes="(max-width: 768px) 100vw, 900px" decoding="async" className="home-carousel-image" />}
       <a href={`${sectionUrl("noticias")}&news=${encodeURIComponent(item.id)}`} tabIndex={index === position + 1 ? 0 : -1}
         onClick={(event) => { if (Date.now() - lastSwipe.current < 500) event.preventDefault(); }}
         className="home-carousel-news-link" aria-label={`Leer noticia: ${item.title}`}>
         <span className="home-carousel-news-content">
-          <span className="home-carousel-kicker">{item.relevance === "urgente" ? "Urgente" : item.featured ? "Noticia destacada" : "Actualidad educativa"}{item.image.kind === "illustration" ? " · Ilustración" : ""}</span>
+          <span className="home-carousel-kicker">{item.relevance === "urgente" ? "Urgente" : item.featured ? "Noticia destacada" : "Actualidad educativa"}{item.image.kind === "illustration" ? (item.image.label?.includes("IA") ? " · Imagen IA" : " · Ilustración") : ""}</span>
           <strong>{item.title}</strong>
           <span>Fuente {item.primarySource.type === "official" ? "oficial" : item.primarySource.type === "union" ? "gremial" : item.primarySource.type === "media" ? "periodística" : "pública"} · {item.primarySource.name} · {newsDate(item.primarySource.publishedAt || item.publishedAt)}</span>
         </span>

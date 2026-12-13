@@ -182,23 +182,22 @@ test("contenido completo e imagen acreditada son públicos; derechos internos y 
   } finally { raw.close(); }
 });
 
-test("noticias nuevas sin imagen usan una única biblioteca por tema en listado, detalle e Inicio", async () => {
+test("noticias nuevas sin imagen usan el banco ilustrativo en listado, detalle e Inicio", async () => {
   const { raw, database } = fixture();
   try {
     const topics = ["Capacitaciones", "Designaciones SIME", "Comunicados de Juntas", "Resoluciones",
       "Educación secundaria", "Actualidad gremial", "Tecnología educativa", "Actualidad"];
-    const files = ["training", "designation", "boards", "regulations", "education", "union", "technology", "general"];
     topics.forEach((topic, index) => add(raw, `category-${index}`, { topic, featured: index < 5 ? 1 : 0 }));
     const list = await listPublicNews(database, new URLSearchParams(), now);
     assert.equal(list.items.length, 8);
     for (let index = 0; index < topics.length; index++) {
-      const expected = `/assets/news-editorial/${files[index]}.svg`;
       const entry = list.items.find((news) => news.id === `category-${index}`)!;
-      assert.equal(entry.image.url, expected);
+      assert.match(entry.image.url, /^\/assets\/news-bank\/imagenes\/.+\.webp$/);
       assert.equal(entry.image.kind, "illustration");
+      assert.equal(entry.image.label, "Imagen ilustrativa generada con IA");
       assert.match(entry.image.alt, /no representa el hecho/);
-      assert.equal((await publicNewsDetail(database, entry.id, now))?.image.url, expected);
-      assert.ok(existsSync(new URL(`../public${expected}`, import.meta.url)));
+      assert.equal((await publicNewsDetail(database, entry.id, now))?.image.url, entry.image.url);
+      assert.ok(existsSync(new URL(`../public${entry.image.url}`, import.meta.url)));
       assert.equal(raw.prepare("SELECT hero_image_url FROM news_items WHERE id=?").get(entry.id)?.hero_image_url, null);
     }
     const home = await listPublicNews(database, new URLSearchParams("home=1"), now);

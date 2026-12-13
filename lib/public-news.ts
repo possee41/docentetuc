@@ -57,7 +57,7 @@ const item = (row: NewsRow): PublicNewsItem => {
   const image = normalizeNewsImage(row);
   return { id: row.id, title: row.title, summary: row.summary, topic: row.topic,
     relevance: row.relevance, featured: Boolean(row.featured), publishedAt: row.sourcePublishedAt || row.publishedAt, validFrom: row.validFrom,
-    validUntil: row.validUntil, image: publicNewsImage(image ?? null, row.topic, row.sourceType),
+    validUntil: row.validUntil, image: publicNewsImage(image ?? null, row.topic, row.sourceType, { id: row.id, title: row.title, summary: row.summary }),
     primarySource: source({ name: row.sourceName, title: row.sourceTitle,
       url: row.sourceUrl, type: row.sourceType, publishedAt: row.sourcePublishedAt, removedAt: null }) };
 };

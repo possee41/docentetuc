@@ -71,6 +71,11 @@ export function isPrivateOrLoopbackHost(hostname: string): boolean {
 
 export type NewsImage = { url: string; alt: string; credit: string; sourceUrl: string; rightsNote: string; rightsUrl: string };
 
+// The editorial AI bank lives in the same origin. Only its fixed public
+// directory is accepted here; arbitrary relative URLs stay forbidden.
+const internalBankAsset = (value: string) => /^\/assets\/news-bank\/(?:manifest\.json|imagenes\/[A-Za-z0-9._/-]+\.webp)$/.test(value)
+  && !value.includes("..") && !value.includes("//") ? value : null;
+
 // An image is either absent or fully attributable. Never publish a partially documented one.
 export function normalizeNewsImage(input: Record<string, unknown>): NewsImage | null | undefined {
   const names = ["imageUrl", "imageAlt", "imageCredit", "imageSourceUrl", "imageRightsNote", "imageRightsUrl"] as const;
@@ -78,7 +83,9 @@ export function normalizeNewsImage(input: Record<string, unknown>): NewsImage | 
   const values = names.map((name) => String(input[name] ?? "").normalize("NFC").trim());
   if (values.every((value) => !value)) return null;
   const [rawUrl, alt, credit, rawSource, rightsNote, rawRights] = values;
-  const url = normalizeNewsSourceUrl(rawUrl), sourceUrl = normalizeNewsSourceUrl(rawSource), rightsUrl = normalizeNewsSourceUrl(rawRights);
+  const url = normalizeNewsSourceUrl(rawUrl) || internalBankAsset(rawUrl),
+    sourceUrl = normalizeNewsSourceUrl(rawSource) || internalBankAsset(rawSource),
+    rightsUrl = normalizeNewsSourceUrl(rawRights) || internalBankAsset(rawRights);
   if (!url || !sourceUrl || !rightsUrl || !alt || !credit || !rightsNote || alt.length > 240 || credit.length > 160 || rightsNote.length > 500) return undefined;
   return { url, alt, credit, sourceUrl, rightsNote, rightsUrl };
 }
