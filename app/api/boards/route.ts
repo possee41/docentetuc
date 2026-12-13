@@ -1,4 +1,5 @@
 import { boardPage } from "@/lib/juntas-public-api";
+import { actosPage } from "@/lib/official-board-pages";
 import { getD1 } from "@/db";
 import { boardItems } from "@/lib/board-view";
 import { boardPageQuery, BOARD_PAGE_SIZE, type BoardPageMode, type BoardPageView } from "@/lib/board-page";
@@ -13,6 +14,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   const getPublicDb = () => getPublicReadDatabase(getD1, env as PublicAppSettings);
   const params = new URL(request.url).searchParams;
+  if (params.get("view") === "actos") return actosPage(request, getPublicDb);
   if (["padrones", "comunicados"].includes(params.get("view") || "")) return boardPage(request, getPublicDb);
   const view = params.get("view") as BoardPageView;
   const junta = (params.get("junta") || "todas") as JuntaId | "todas";

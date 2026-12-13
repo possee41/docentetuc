@@ -9,6 +9,7 @@ import { JUNTA_EXTERNAL_SOURCES } from "./junta-external-sources.ts";
 import { recentComunicadoDays } from "./recent-comunicados.ts";
 import { getPublicReadDatabase } from "./turso-public-catalog.ts";
 import type { PublicAppSettings } from "./public-app.ts";
+import { actosPage, readLastUpdatedAt, simeCallsForBoard } from "./official-board-pages.ts";
 
 // Public documents only; no installation, profile, session or saved-data lookup.
 export async function padronesPage(request: Request, getD1: () => D1Database) {
@@ -57,8 +58,16 @@ export async function boardPage(request: Request, getD1: () => D1Database) {
     const binds = [...cursorBinds, ...(days ? [days.today, days.yesterday] : []), ...(query.needsNow ? [today, today] : []), ...query.binds];
     const rows = (await getD1().prepare(query.sql).bind(...binds).all<Publication>()).results;
     const page = rows.slice(0, BOARD_PAGE_SIZE);
-    const items = view === "llamados" && mode === "current" ? boardItems(page, "llamados", now) : page;
-    return Response.json({ items, nextCursor: rows.length > BOARD_PAGE_SIZE ? nextBoardCursor(view, page.at(-1)!) : null },
+    let items = view === "llamados" && mode === "current" ? boardItems(page, "llamados", now) : page;
+    if (view === "llamados" && mode === "current" && !cursor) {
+      const sime = (await getD1().prepare(`SELECT * FROM publications WHERE source='SIME' AND category='Llamado abierto'
+        AND removed_at IS NULL AND ${PUBLICATION_VISIBILITY_SQL}`).bind().all<Publication>()).results;
+      items = [...items, ...simeCallsForBoard(sime, now)].sort((a, b) =>
+        (Date.parse(a.starts_at || a.registration_close_at || "") || Number.MAX_SAFE_INTEGER) -
+        (Date.parse(b.starts_at || b.registration_close_at || "") || Number.MAX_SAFE_INTEGER)).slice(0, BOARD_PAGE_SIZE);
+    }
+    const lastUpdatedAt = await readLastUpdatedAt(getD1(), view === "llamados" ? ["SIME", "Llamados abiertos"] : ["Padrones", "Comunicados"]);
+    return Response.json({ items, nextCursor: rows.length > BOARD_PAGE_SIZE ? nextBoardCursor(view, page.at(-1)!) : null, lastUpdatedAt },
       { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("[api/boards] GET failed", error);
@@ -98,6 +107,7 @@ export function juntasPublicApi(request: Request, getD1: () => D1Database, setti
   const getPublicDb = () => getPublicReadDatabase(getD1, settings);
   if (url.pathname === '/api/boards/padrones') return padronesPage(request, getPublicDb);
   if (url.pathname === '/api/boards/revisions') return boardRevisions(request, getPublicDb);
+  if (url.pathname === '/api/boards' && url.searchParams.get('view') === 'actos') return actosPage(request, getPublicDb);
   if (url.pathname === '/api/boards' && ['padrones', 'comunicados'].includes(url.searchParams.get('view') || '')) return boardPage(request, getPublicDb);
   return null;
 }

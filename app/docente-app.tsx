@@ -811,18 +811,19 @@ function OfficialBoardSection({ view, publications, query, junta, setJunta, onOp
   const [cursor, setCursor] = useState<string | null>("");
   const [loading, setLoading] = useState(true);
   const [boardError, setBoardError] = useState("");
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [references, setReferences] = useState(false);
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
-  const remote = view === "comunicados" || view === "llamados";
+  const remote = view === "comunicados" || view === "llamados" || view === "actos";
   useEffect(() => {
     if (!remote) return;
     const current = ++generation.current;
     const controller = new AbortController();
     const params = new URLSearchParams({ view, junta, mode: references && view === "llamados" ? "references" : "current", cursor: "", q: query.trim() });
     fetch(`/api/boards?${params}`, { cache: "no-store", signal: controller.signal })
-      .then(async (response) => { if (!response.ok) throw new Error("BOARD_LOAD_FAILED"); return response.json() as Promise<{ items: Publication[]; nextCursor: string | null }>; })
-      .then((result) => { if (!controller.signal.aborted && generation.current === current) { setRows(result.items); setCursor(result.nextCursor); } })
+      .then(async (response) => { if (!response.ok) throw new Error("BOARD_LOAD_FAILED"); return response.json() as Promise<{ items: Publication[]; nextCursor: string | null; lastUpdatedAt?: string | null }>; })
+      .then((result) => { if (!controller.signal.aborted && generation.current === current) { setRows(result.items); setCursor(result.nextCursor); setLastUpdatedAt(result.lastUpdatedAt || null); } })
       .catch(() => { if (!controller.signal.aborted && generation.current === current) setBoardError("No pudimos consultar los documentos de Juntas."); })
       .finally(() => { if (!controller.signal.aborted && generation.current === current) setLoading(false); });
     return () => controller.abort();
@@ -835,14 +836,14 @@ function OfficialBoardSection({ view, publications, query, junta, setJunta, onOp
     try {
       const response = await fetch(`/api/boards?${params}`, { cache: "no-store" });
       if (!response.ok) throw new Error("BOARD_LOAD_FAILED");
-      const result = await response.json() as { items: Publication[]; nextCursor: string | null };
-      if (generation.current === current) { setRows((previous) => view === "comunicados" ? [...new Map([...previous, ...result.items].map(item => [item.id, item])).values()] : [...previous, ...result.items]); setCursor(result.nextCursor); }
+      const result = await response.json() as { items: Publication[]; nextCursor: string | null; lastUpdatedAt?: string | null };
+      if (generation.current === current) { setRows((previous) => view === "comunicados" ? [...new Map([...previous, ...result.items].map(item => [item.id, item])).values()] : [...previous, ...result.items]); setCursor(result.nextCursor); setLastUpdatedAt(result.lastUpdatedAt || lastUpdatedAt); }
     } catch { if (generation.current === current) setBoardError("No pudimos consultar los documentos de Juntas."); }
     finally { if (generation.current === current) setLoading(false); }
   };
   const restart = (nextReferences = references) => {
     generation.current++;
-    setRows([]); setCursor(""); setBoardError(""); setLoading(true);
+    setRows([]); setCursor(""); setBoardError(""); setLastUpdatedAt(null); setLoading(true);
     setReferences(nextReferences); setRetry((value) => value + 1);
   };
   const matchesBoard = (item: Publication) => junta === "todas" || matchesJunta(item, junta) || (readMetadata(item.metadata).portalPlacements as { junta: string }[] | undefined)?.some(p => matchesJunta({ junta: p.junta, level: "" }, junta));
@@ -856,7 +857,7 @@ function OfficialBoardSection({ view, publications, query, junta, setJunta, onOp
     {view === "llamados" && entries.some((item) => hasOfficialTopic(item, "CLASIFICACION_PENDIENTE")) && <p role="note" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">Los procedimientos pendientes se muestran para consulta y no están confirmados como llamados vigentes.</p>}
     {(view === "comunicados" || view === "padrones") && <p className="rounded-xl border border-[#c8e1f1] bg-white p-3 text-sm text-[#315d7a]">Estos son documentos oficiales. Una carpeta o un documento completo no equivale a un llamado vigente; comprobá siempre la fecha y los requisitos en la fuente.</p>}
     {entries.length ? <div className="grid gap-3 md:grid-cols-2">{entries.map((item) => <Card as="article" key={item.id} className="rounded-2xl p-4"><p className="text-xs font-bold text-[var(--accent-text)]">{item.junta || "Junta no informada"}</p>{view === "comunicados" && <p className="mt-1 text-xs text-[var(--text-secondary)]">{item.source_published_at ? `Publicado ${dateLabel(item.source_published_at)}` : "Fecha de publicación no informada"}</p>}<h2 className="mt-1 font-bold text-[var(--text-primary)]">{item.title}</h2><OfficialPublicationSummary item={item} />{!officialMetadata(item) && (view === "actos" || view === "llamados") && !references && <p className="mt-1 text-sm text-[var(--text-secondary)]">{dateLabel(item.starts_at, true)}{item.location ? ` · ${item.location}` : ""}</p>}<div className="mt-3 flex flex-wrap gap-2"><Button variant="outline" onClick={() => onOpen(item)} className="min-h-10 rounded-xl">Ver detalle</Button><a href={item.official_url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 rounded-xl bg-[#0878be] px-3 text-sm font-bold text-white">Fuente oficial <ExternalLink className="size-4" /></a></div>{view === "comunicados" && <JuntaRevisions publicationId={item.id} />}</Card>)}</div>
-      : (!remote || !loading && !boardError) && <div role="status" className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface-primary)] p-5"><h2 className="font-bold text-[var(--text-primary)]">{view === "comunicados" ? "No hay comunicados oficiales publicados hoy ni ayer" : references ? "No hay documentos de Llamados en esta selección" : view === "actos" || view === "llamados" ? "No hay registros individuales con fecha y vigencia verificadas en esta copia" : "No hay documentos indexados en esta vista"}</h2><p className="mt-1 text-sm text-[var(--text-secondary)]">Esto no significa que la Junta no haya publicado novedades. Consultá las fuentes originales mientras se completa la clasificación.</p></div>}
+      : (!remote || !loading && !boardError) && <div role="status" className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface-primary)] p-5"><h2 className="font-bold text-[var(--text-primary)]">{view === "comunicados" ? "No hay comunicados oficiales publicados hoy ni ayer" : references ? "No hay documentos de Llamados en esta selección" : view === "actos" ? "No hay actos de designación próximos" : view === "llamados" ? "No hay llamados abiertos vigentes" : "No hay documentos indexados en esta vista"}</h2><p className="mt-1 text-sm text-[var(--text-secondary)]">{view === "actos" || view === "llamados" ? `No hay registros individuales con fecha y vigencia verificadas en esta copia.${lastUpdatedAt ? ` Última actualización: ${dateLabel(lastUpdatedAt, true)}.` : ""}` : "Esto no significa que la Junta no haya publicado novedades. Consultá las fuentes originales mientras se completa la clasificación."}</p></div>}
     {sources.length > 0 && <div><h2 className="mb-2 font-bold text-[var(--text-primary)]">Documentos originales para verificar</h2><div className="flex flex-wrap gap-2">{sources.filter((item) => junta === "todas" || matchesJunta(item, junta)).map((item) => <a key={item.id} href={item.official_url} target="_blank" rel="noreferrer" className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-[#c8e1f1] bg-white px-3 text-sm font-semibold text-[#075f9b]">{item.junta} <ExternalLink className="size-4" /></a>)}</div></div>}
     {remote && loading && <p role="status" className="text-sm text-[var(--text-secondary)]">Consultando documentos…</p>}
     {remote && boardError && <div role="alert"><p>{boardError}</p><Button variant="outline" onClick={() => cursor && rows.length ? void loadMore() : restart()}>Reintentar</Button></div>}
