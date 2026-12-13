@@ -62,7 +62,8 @@ export function HomeBannerContext({ name }: { name?: string }) {
   }, []);
 
   const firstName = name?.trim().split(/\s+/)[0];
-  const dateLabel = now ? now.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Argentina/Tucuman" }) : "";
+  const rawDateLabel = now ? now.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Argentina/Tucuman" }) : "";
+  const dateLabel = rawDateLabel ? `${rawDateLabel.charAt(0).toUpperCase()}${rawDateLabel.slice(1)}` : "";
   return <div className="home-hero-context">
     <p className="home-hero-brandline"><span className="home-hero-brandmark">DT</span><span>DOCENTETUC · TUCUMÁN</span></p>
     <h2 className="home-hero-greeting">{now ? greetingForHour(now.getHours()) : "Hola"}{firstName ? `, ${firstName}` : ""}<span aria-hidden="true"> 👋</span></h2>

@@ -1204,7 +1204,7 @@ body {
 .home-hero-metrics { display: flex; flex-wrap: wrap; align-items: stretch; gap: .55rem; margin-top: .55rem; }
 .home-hero-time { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .05rem .6rem; align-items: center; padding: .55rem .75rem; border: 1px solid color-mix(in srgb, var(--dt-cyan) 24%, var(--border)); border-radius: .9rem; background: rgb(255 255 255 / .52); backdrop-filter: blur(12px); }
 .home-hero-time time { grid-row: 1 / span 2; color: var(--text-primary); font-size: clamp(1.7rem, 3.2vw, 2.3rem); font-weight: 950; letter-spacing: -.06em; line-height: 1; }
-.home-hero-date { color: var(--text-secondary); font-size: .64rem; font-weight: 800; text-transform: capitalize; }
+.home-hero-date { color: var(--text-secondary); font-size: .64rem; font-weight: 800; }
 .home-hero-location { display: flex; align-items: center; gap: .18rem; color: var(--text-muted); font-size: .58rem; font-weight: 800; }
 [data-theme="dark"] .home-hero-time { border-color: rgb(143 228 244 / .2); background: rgb(6 26 43 / .52); }
 [data-theme="dark"] .home-hero-time time { color: #f4fcff; }
