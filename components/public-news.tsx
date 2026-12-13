@@ -24,14 +24,15 @@ async function getNews<T>(url: string, signal: AbortSignal): Promise<T> {
 }
 
 function NewsImage({ image, fallback, eager = false, compact = false }: { image: NonNullable<PublicNewsItem["image"]>; fallback: NonNullable<PublicNewsItem["image"]>; eager?: boolean; compact?: boolean }) {
-  const [useFallback, setUseFallback] = useState(image.kind === "illustration");
+  const [useFallback, setUseFallback] = useState(false);
   const [failed, setFailed] = useState(false);
   const displayed = useFallback ? fallback : image;
   if (failed) return <div role="img" aria-label="Imagen ilustrativa no disponible" className={`grid aspect-video place-items-center bg-[var(--surface-primary)] text-sm text-[var(--text-muted)] ${compact ? "" : "mb-4 rounded-xl"}`}>Imagen ilustrativa</div>;
   return <figure className={`overflow-hidden bg-[var(--surface-primary)] ${compact ? "relative aspect-video" : "mb-4 rounded-xl"}`}>
-    <Image src={displayed.url} alt={displayed.alt} width={1200} height={675} unoptimized loading={eager ? "eager" : "lazy"} referrerPolicy="no-referrer"
+    <Image src={displayed.url} alt={displayed.alt} width={1200} height={675} unoptimized loading={eager ? "eager" : "lazy"} decoding="async"
+      sizes={compact ? "(max-width: 768px) 100vw, 33vw" : "(max-width: 1024px) 100vw, 800px"} referrerPolicy="no-referrer"
       onError={() => { if (!useFallback) setUseFallback(true); else setFailed(true); }} className={`${compact ? "h-full" : "max-h-64"} aspect-video w-full object-cover`} />
-    {displayed.kind === "illustration" && <figcaption className={compact ? "absolute inset-x-0 bottom-0 bg-black/65 px-2 py-1 text-xs text-white" : "px-2 py-1 text-xs text-[var(--text-muted)]"}>Ilustración de categoría; no es una fotografía del hecho.</figcaption>}
+    {displayed.kind === "illustration" && <figcaption className={compact ? "absolute inset-x-0 bottom-0 bg-black/65 px-2 py-1 text-xs text-white" : "px-2 py-1 text-xs text-[var(--text-muted)]"}>{displayed.label || "Ilustración de categoría; no es una fotografía del hecho."}</figcaption>}
   </figure>;
 }
 

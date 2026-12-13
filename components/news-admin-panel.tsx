@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { NEWS_RELEVANCE, NEWS_SOURCE_TYPES, NEWS_STATUSES, normalizeNewsImage } from "@/lib/news-editorial";
+import { NEWS_BANK_OPTIONS } from "@/lib/news-bank";
 
 type NewsItem = { id: string; status: string; editorial_title: string; editorial_summary: string; topic: string | null;
   relevance: string; featured: number; valid_from: string | null; valid_until: string | null; updated_at: string;
@@ -199,7 +200,19 @@ export function NewsAdminPanel() {
         <label className="text-sm font-bold sm:col-span-2">Resumen editorial<textarea value={draft.summary} maxLength={1200} rows={4} onChange={(e) => setDraft({ ...draft, summary: e.target.value })} className="mt-1 w-full rounded-xl border border-sky-200 p-3" /></label>
         <label className="text-sm font-bold sm:col-span-2">Contenido editorial original<textarea value={draft.body} maxLength={20000} rows={10} onChange={(e) => setDraft({ ...draft, body: e.target.value })} className="mt-1 w-full rounded-xl border border-sky-200 p-3" /><span className="block text-xs font-normal text-slate-600">Solo texto propio o autorizado; no pegues artículos completos de terceros.</span></label>
         <fieldset className="grid gap-3 rounded-xl border border-sky-200 p-3 sm:col-span-2 sm:grid-cols-2"><legend className="px-1 text-sm font-bold">Imagen destacada · opcional</legend>
-          <p className="text-xs text-slate-600 sm:col-span-2">Para mostrarla al público completá todos los datos de procedencia y derechos. No se descarga ni aloja desde aquí.</p>
+          <p className="text-xs text-slate-600 sm:col-span-2">Para mostrarla al público completá todos los datos de procedencia y derechos. No se descarga ni aloja desde aquí. Podés elegir una ilustración del banco IA o conservar una fotografía original autorizada.</p>
+          <label className="text-sm sm:col-span-2">Elegir ilustración del banco IA
+            <select value="" onChange={(e) => {
+              const option = NEWS_BANK_OPTIONS.find((entry) => entry.id === e.target.value);
+              if (option) setDraft({ ...draft, imageUrl: option.url, imageAlt: option.alt, imageCredit: option.credit,
+                imageSourceUrl: option.sourceUrl, imageRightsNote: option.rightsNote, imageRightsUrl: option.rightsUrl });
+            }} className="mt-1 min-h-11 w-full rounded-xl border border-sky-200 px-3">
+              <option value="">Seleccionar imagen del banco (60 ilustraciones IA)</option>
+              {[...new Set(NEWS_BANK_OPTIONS.map((entry) => entry.categoryLabel))].map((category) => <optgroup key={category} label={category}>
+                {NEWS_BANK_OPTIONS.filter((entry) => entry.categoryLabel === category).map((entry) => <option key={entry.id} value={entry.id}>{entry.alt}</option>)}
+              </optgroup>)}
+            </select>
+          </label>
           <label className="text-sm">URL HTTPS de imagen<input type="url" maxLength={2048} value={draft.imageUrl} onChange={(e) => setDraft({ ...draft, imageUrl: e.target.value })} className="mt-1 min-h-11 w-full rounded-xl border px-3" /></label>
           <label className="text-sm">Texto alternativo<input maxLength={240} value={draft.imageAlt} onChange={(e) => setDraft({ ...draft, imageAlt: e.target.value })} className="mt-1 min-h-11 w-full rounded-xl border px-3" /></label>
           <label className="text-sm">Crédito o autor<input maxLength={160} value={draft.imageCredit} onChange={(e) => setDraft({ ...draft, imageCredit: e.target.value })} className="mt-1 min-h-11 w-full rounded-xl border px-3" /></label>

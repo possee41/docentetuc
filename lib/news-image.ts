@@ -1,9 +1,14 @@
 import type { NewsImage } from "./news-editorial.ts";
+import { bankImageFor, isBankImageUrl } from "./news-bank.ts";
 
 export type PublicNewsImage = {
   url: string; alt: string; credit: string; sourceUrl: string;
   kind: "credited" | "illustration";
+  label?: string;
+  bankId?: string;
 };
+
+export type NewsImageContext = { id: string; title?: string | null; summary?: string | null };
 
 const library = {
   training: { file: "training.svg", alt: "Ilustración de materiales de formación docente" },
@@ -30,13 +35,24 @@ export function newsImageCategory(topic: string | null, sourceType: string): New
   return "general";
 }
 
-export function publicNewsImage(credited: NewsImage | null, topic: string | null, sourceType: string): PublicNewsImage {
-  if (credited) return { url: credited.url, alt: credited.alt, credit: credited.credit,
-    sourceUrl: credited.sourceUrl, kind: "credited" };
+export function publicNewsImage(credited: NewsImage | null, topic: string | null, sourceType: string,
+  context?: NewsImageContext): PublicNewsImage {
+  if (credited) {
+    const bank = isBankImageUrl(credited.url);
+    return { url: credited.url, alt: credited.alt, credit: credited.credit, sourceUrl: credited.sourceUrl,
+      kind: bank ? "illustration" : "credited",
+      ...(bank ? { label: "Imagen ilustrativa generada con IA" } : {}) };
+  }
+  if (context?.id) {
+    const bank = bankImageFor({ ...context, topic, sourceType });
+    return { url: bank.url, alt: bank.alt, credit: bank.credit, sourceUrl: bank.sourceUrl,
+      kind: "illustration", label: bank.label, bankId: bank.id };
+  }
   const category = newsImageCategory(topic, sourceType);
   const art = library[category];
   return { url: `/assets/news-editorial/${art.file}`,
     alt: `${art.alt}; no representa el hecho informado.`,
     credit: "Gráfica ilustrativa de DocenteTuc",
-    sourceUrl: "/assets/news-editorial/provenance.json", kind: "illustration" };
+    sourceUrl: "/assets/news-editorial/provenance.json", kind: "illustration",
+    label: "Ilustración de categoría; no es una fotografía del hecho." };
 }

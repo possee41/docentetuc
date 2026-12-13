@@ -4,12 +4,13 @@ import { CommunityError, type CommunityDatabase } from "./community.ts";
 import { NEWS_SOURCES } from "./news-discovery.ts";
 import { NEWS_AUTO_POLICY_VERSION, cleanAutoSummary, newsAutoPublishDecision, readNewsAutomation, writeNewsAutomation } from "./news-auto-publish.ts";
 import { isNewsRelevance, isNewsSourceType, isNewsStatus, isNewsWindow, normalizeNewsImage, normalizeNewsSourceUrl } from "./news-editorial.ts";
+import { bankImageFor } from "./news-bank.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type Row = Record<string, unknown>;
 type NewsRow = Row & { id: string; status: string; updated_at: string; editorial_title: string; editorial_summary: string;
   relevance: string; valid_from: string | null; valid_until: string | null; origin_publication_id: string | null;
-  editorial_body?: string | null; published_at?: string | null; approved_at?: string | null;
+  editorial_body?: string | null; published_at?: string | null; approved_at?: string | null; topic: string | null;
   hero_image_url: string | null; hero_image_alt: string | null; hero_image_credit: string | null;
   hero_image_source_url: string | null; hero_image_rights_note: string | null; hero_image_rights_url: string | null };
 type NewsAdminSource = Row & { id: string; publication_id: string | null; url: string; is_primary: number;
@@ -115,7 +116,7 @@ export async function newsAdminDetail(database: CommunityDatabase, newsId: strin
 }
 async function loadCurrent(database: CommunityDatabase, input: Record<string, unknown>) {
   const newsId = id(input.id), expected = bounded(input.updatedAt, 100, true);
-  const current = await database.prepare(`SELECT id,status,updated_at,editorial_title,editorial_summary,relevance,
+  const current = await database.prepare(`SELECT id,status,updated_at,editorial_title,editorial_summary,topic,relevance,
     valid_from,valid_until,origin_publication_id,hero_image_url,hero_image_alt,hero_image_credit,
     hero_image_source_url,hero_image_rights_note,hero_image_rights_url FROM news_items WHERE id=?`).bind(newsId).first<NewsRow>();
   if (!current) fail("NOT_FOUND", 404);
@@ -277,14 +278,26 @@ export async function mutateNewsAdmin(database: CommunityDatabase, actorId: stri
         if (!origin || origin.removed_at) details = { withdrawnOriginReviewed: true };
       }    }
     if (kind === "reject") details = { reason: bounded(input.reason ?? "", 300, true) };
+    // Every approved/published item gets a stable AI illustration when the
+    // editor did not choose an original authorized photo. The previous
+    // published image is avoided so adjacent cards never repeat.
+    const bank = (kind === "approve" || kind === "publish") && !item.hero_image_url
+      ? bankImageFor({ id: item.id, title: item.editorial_title, summary: item.editorial_summary, topic: item.topic,
+        avoidUrls: [(await database.prepare(`SELECT hero_image_url FROM news_items WHERE status='published'
+          AND hero_image_url IS NOT NULL AND id<>? ORDER BY published_at DESC, updated_at DESC LIMIT 1`)
+          .bind(item.id).first<{ hero_image_url: string }>())?.hero_image_url] })
+      : null;
+    if (bank) details = { ...details, bankImageId: bank.id };
     const assignment = kind === "feature" || kind === "unfeature" ? "featured=?" : "status=?";
     const assigned = kind === "feature" ? 1 : kind === "unfeature" ? 0 : nextStatus;
     const extra = kind === "approve" ? ",approved_at=?,approved_by_user_id=?" : kind === "publish" ? ",published_at=?"
       : kind === "reopen" ? ",approved_at=NULL,approved_by_user_id=NULL,published_at=NULL,featured=0" : "";
     const extraValues = kind === "approve" ? [now, actorId] : kind === "publish" ? [now] : [];
-    mutation = [database.prepare(`UPDATE news_items SET ${assignment}${extra},updated_at=? WHERE id=? AND updated_at=?
+    const bankSql = bank ? ",hero_image_url=?,hero_image_alt=?,hero_image_credit=?,hero_image_source_url=?,hero_image_rights_note=?,hero_image_rights_url=?" : "";
+    const bankValues = bank ? [bank.url, bank.alt, bank.credit, bank.sourceUrl, bank.rightsNote, bank.rightsUrl] : [];
+    mutation = [database.prepare(`UPDATE news_items SET ${assignment}${extra}${bankSql},updated_at=? WHERE id=? AND updated_at=?
       AND EXISTS(SELECT 1 FROM news_events WHERE id=?)`)
-      .bind(assigned, ...extraValues, now, item.id, item.updated_at, eventId)];
+      .bind(assigned, ...extraValues, ...bankValues, now, item.id, item.updated_at, eventId)];
   }
 
   const statements = [event(database, eventId, item, actorId, kind, nextStatus, details, now), ...mutation];
@@ -333,11 +346,13 @@ export async function setNewsAutomation(database: CommunityDatabase, actorId: st
 // conservative policy as the importer and never publishes more than five.
 export async function publishEligibleCandidates(database: CommunityDatabase, actorId: string) {
   await requireCommunityAdmin(database, actorId);
-  const rows = await database.prepare(`SELECT n.id,n.editorial_title,n.editorial_summary,n.created_at,n.updated_at,
+  const rows = await database.prepare(`SELECT n.id,n.editorial_title,n.editorial_summary,n.topic,n.hero_image_url,n.created_at,n.updated_at,
     s.source_name,s.source_type,s.url,s.source_published_at
     FROM news_items n JOIN news_sources s ON s.news_item_id=n.id AND s.is_primary=1
     WHERE n.status='candidate' ORDER BY n.created_at LIMIT 50`).bind().all<Row>();
   const publishedIds: string[] = [];
+  let previousImage = (await database.prepare(`SELECT hero_image_url FROM news_items WHERE status='published'
+    AND hero_image_url IS NOT NULL ORDER BY published_at DESC, updated_at DESC LIMIT 1`).bind().first<{ hero_image_url: string }>())?.hero_image_url;
   for (const row of rows.results || []) {
     if (publishedIds.length >= 5) break;
     const feed = NEWS_SOURCES.find((candidate) => candidate.name === row.source_name && candidate.type === row.source_type);
@@ -351,11 +366,17 @@ export async function publishEligibleCandidates(database: CommunityDatabase, act
     if (!decision.publish) continue;
     const now = nextTimestamp(String(row.updated_at));
     const summary = cleanAutoSummary(row.editorial_summary) || decision.summary;
+    const bank = row.hero_image_url ? null : bankImageFor({ id: String(row.id), title: String(row.editorial_title ?? ""),
+      summary, topic: row.topic ? String(row.topic) : null, avoidUrls: [previousImage] });
+    const bankSql = bank ? ",hero_image_url=?,hero_image_alt=?,hero_image_credit=?,hero_image_source_url=?,hero_image_rights_note=?,hero_image_rights_url=?" : "";
+    const bankValues = bank ? [bank.url, bank.alt, bank.credit, bank.sourceUrl, bank.rightsNote, bank.rightsUrl] : [];
+    if (bank) previousImage = bank.url;
+    else if (row.hero_image_url) previousImage = String(row.hero_image_url);
     const eventId = crypto.randomUUID();
     const result = await database.batch([
       database.prepare(`UPDATE news_items SET status='published',editorial_summary=?,approved_at=?,approved_by_user_id=?,
-        published_at=?,updated_at=? WHERE id=? AND status='candidate' AND updated_at=?`)
-        .bind(summary, now, actorId, now, now, row.id, row.updated_at),
+        published_at=?${bankSql},updated_at=? WHERE id=? AND status='candidate' AND updated_at=?`)
+        .bind(summary, now, actorId, now, ...bankValues, now, row.id, row.updated_at),
       database.prepare(`INSERT INTO news_events(id,news_item_id,actor_user_id,actor_kind,action,previous_status,next_status,details,created_at)
         SELECT ?,id,?,'admin','publish','candidate','published',?,? FROM news_items
         WHERE id=? AND status='published' AND updated_at=?`)
