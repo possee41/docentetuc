@@ -15,7 +15,7 @@ export async function GET(request: Request) {
   const getPublicDb = () => getPublicReadDatabase(getD1, env as PublicAppSettings);
   const params = new URL(request.url).searchParams;
   if (params.get("view") === "actos") return actosPage(request, getPublicDb);
-  if (["padrones", "comunicados"].includes(params.get("view") || "")) return boardPage(request, getPublicDb);
+  if (["padrones", "comunicados", "llamados"].includes(params.get("view") || "")) return boardPage(request, getPublicDb);
   const view = params.get("view") as BoardPageView;
   const junta = (params.get("junta") || "todas") as JuntaId | "todas";
   const mode = (params.get("mode") || "current") as BoardPageMode;
