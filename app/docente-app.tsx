@@ -570,7 +570,9 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
       timer = setTimeout(apply, delay);
     };
     apply();
-    return () => clearTimeout(timer);
+    const onVisibility = () => { if (document.visibilityState === "visible") apply(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", onVisibility); };
   }, [theme]);
 
   const changeTheme = (next: ThemePreference) => {
