@@ -60,11 +60,11 @@ export function simeCallFromPublication(row: Publication, now = new Date()): Pub
   return { ...row, category: "Llamados abiertos", normalized_status: close > now.getTime() ? "ACTIVE" : "CLOSED" };
 }
 
-export async function actosPage(request: Request, getDb: () => PublicBoardDb) {
+export async function actosPage(request: Request, readDb: () => PublicBoardDb) {
   const url = new URL(request.url);
   const junta = url.searchParams.get("junta") || "todas";
   try {
-    const db = getDb(), now = new Date();
+    const db = readDb(), now = new Date();
     const juntas = (await db.prepare(`SELECT * FROM publications WHERE source='Padrones y Comunicados'
       AND kind='junta' AND category='Actos de designación' AND removed_at IS NULL AND ${PUBLICATION_VISIBILITY_SQL}
       ORDER BY starts_at DESC, id LIMIT 200`).bind().all<Publication>()).results;
