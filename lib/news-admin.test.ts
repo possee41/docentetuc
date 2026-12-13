@@ -240,6 +240,9 @@ test("una noticia aprobada desde Admin llega a Noticias e Inicio; su borrador no
       topic: "Educación", relevance: "importante", validFrom: null, validUntil: null });
     item = (await details(database, id)).item;
     const approved = await change(database, id, item.updated_at, "approve");
+    const approvedItem = (await details(database, id)).item;
+    assert.match(approvedItem.hero_image_url || "", /^\/assets\/news-bank\/imagenes\/.+\.webp$/);
+    assert.match(approvedItem.hero_image_credit || "", /generada con IA/);
     await change(database, id, approved.updatedAt, "publish");
     const afterPublication = new Date(Date.now() + 1000);
     for (const params of ["", "latest=1"]) {
@@ -247,7 +250,10 @@ test("una noticia aprobada desde Admin llega a Noticias e Inicio; su borrador no
     }
     assert.deepEqual((await listPublicNews(database, new URLSearchParams("home=1"), afterPublication)).items, [],
       "Inicio no vuelve a presentar como reciente una publicación fuente de hace más de 30 días");
-    assert.equal((await publicNewsDetail(database, id, afterPublication))?.primarySource.url, "https://sime.educaciontuc.gov.ar/aviso/1");
+    const publicDetail = await publicNewsDetail(database, id, afterPublication);
+    assert.equal(publicDetail?.primarySource.url, "https://sime.educaciontuc.gov.ar/aviso/1");
+    assert.match(publicDetail?.image.url || "", /^\/assets\/news-bank\/imagenes\/.+\.webp$/);
+    assert.equal(publicDetail?.image.label, "Imagen ilustrativa generada con IA");
     assert.equal((await publicNewsDetail(database, draft.id)), null);
   } finally { raw.close(); }
 });

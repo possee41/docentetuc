@@ -1,0 +1,10 @@
+# Content-hashed framework assets
+/_next/static/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Editorial AI bank (fixed 60-image release) and existing SVG fallbacks
+/assets/news-bank/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/assets/news-editorial/*
+  Cache-Control: public, max-age=31536000, immutable
