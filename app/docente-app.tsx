@@ -49,6 +49,7 @@ import type { InstallationSecurity, PrivateAccessStatus } from "@/lib/private-ac
 import { Agenda, ManualEventDialog } from "@/components/teacher-agenda";
 import { HomeNewsCarousel } from "@/components/home-banner-context";
 import { HomeFdciOpenings } from "@/components/home-fdci-openings";
+import { InstallExperienceProvider, InstallInvitation, InstallNavButton } from "@/components/install-experience";
 import { PublicProfileSection } from "@/components/public-profile-section";
 import { AccountSignInSection } from "@/components/account-sign-in-section";
 import { GoogleAccountPhoto } from "@/components/google-account-photo";
@@ -78,7 +79,6 @@ import { isRecentComunicado, tucumanCalendarDay } from "@/lib/recent-comunicados
 import { OfficialPublicationDetails, OfficialPublicationSummary } from "@/components/official-publication-details";
 import type { AdminNotice } from "@/lib/admin-notices";
 import { nextThemeChange, parseThemePreference, resolveTheme, THEME_STORAGE_KEY, type ResolvedTheme, type ThemePreference } from "@/lib/theme";
-type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
 
 const viewTitles: Record<View, [string, string]> = {
   inicio: ["Inicio", "Lo más relevante según tus preferencias"], cargo: ["Conseguir cargo", "El recorrido completo, desde la oportunidad hasta la toma de posesión"], busqueda: ["Buscar", "Publicaciones públicas de DocenteTuc"], noticias: ["Noticias", "Actualidad docente revisada"], vacantes: ["Inscripciones SIME", "Pedidos de cobertura publicados en SIME"],
@@ -200,7 +200,6 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   const installationBootstrapStarted = useRef(false);
   const [theme, setTheme] = useState<ThemePreference>("auto");
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("light");
-  const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [aiMode, setAIMode] = useState<"closed" | "minimized" | "expanded">("closed");
   const [aiContext, setAIContext] = useState<AIContext>({ type: "inicio", title: viewTitles.inicio[0] });
   const [returnPublication, setReturnPublication] = useState<Publication | null>(null);
@@ -411,9 +410,8 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     }
     if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js");
     const updateNetwork = () => setOffline(!navigator.onLine); queueMicrotask(updateNetwork);
-    const install = (event: Event) => { event.preventDefault(); setInstallPrompt(event as InstallPrompt); };
-    window.addEventListener("online", updateNetwork); window.addEventListener("offline", updateNetwork); window.addEventListener("beforeinstallprompt", install);
-    return () => { window.removeEventListener("online", updateNetwork); window.removeEventListener("offline", updateNetwork); window.removeEventListener("beforeinstallprompt", install); };
+    window.addEventListener("online", updateNetwork); window.addEventListener("offline", updateNetwork);
+    return () => { window.removeEventListener("online", updateNetwork); window.removeEventListener("offline", updateNetwork); };
   }, []);
 
   useEffect(() => {
@@ -561,7 +559,6 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     toast.success("Recordatorio activado"); setReminderPublication(null); await load(false);
   };
 
-  const install = async () => { if (!installPrompt) return; await installPrompt.prompt(); const choice = await installPrompt.userChoice; if (choice.outcome === "accepted") setInstallPrompt(null); };
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const apply = () => {
@@ -614,6 +611,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   const accessState = privateAccessState(installationBootstrapComplete, installationSecurity, privateAccess);
   const privateView = ["agenda", "alertas", "guardados", "perfil"].includes(view);
   return (
+    <InstallExperienceProvider>
     <SidebarProvider open={sidebar.open} onOpenChange={sidebar.onOpenChange} data-sidebar-pinned={sidebar.pinned} className="dt-app-shell" style={{ "--sidebar-width": "17rem" } as CSSProperties}>
       <AppSidebarEdge pinned={sidebar.pinned} onEnter={sidebar.enter} onLeave={sidebar.leave} />
       <AppSidebar view={view} onNavigate={navigateToView} pinned={sidebar.pinned} onTogglePin={sidebar.togglePin} onHoverEnter={sidebar.enter} onHoverLeave={sidebar.leave} />
@@ -628,7 +626,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
             <div className="topbar-wordmark" aria-hidden="true"><span>DocenteTuc</span><small>Tu espacio docente, más cerca, más simple.</small></div>
             <div className="topbar-actions">
               <TopbarContext />
-              {installPrompt && <Button onClick={install} variant="outline" className="topbar-install"><Download className="size-4" />Instalar</Button>}
+              <InstallNavButton />
               <Button onClick={() => setView("cuentas")} size="icon" variant="outline" aria-label="Cuenta y accesos" className="topbar-icon-button">
                 {accountPhoto.authenticated ? <GoogleAccountPhoto src={accountPhoto.image} /> : <CircleUserRound className="size-5" />}
               </Button>
@@ -726,7 +724,6 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
         <BottomNavigation items={navigation.filter(([id]) => ["inicio", "busqueda", "cargo", "agenda", "perfil"].includes(id)).map(([id, label, icon]) => ({ id, label: id === "busqueda" ? "Buscar" : id === "perfil" ? "Perfil" : id === "cargo" ? "Cargo" : label, icon }))} active={view} onNavigate={(id) => navigateToView(id as View)} />
         </AppBackground>
       </SidebarInset>
-
       <PublicationSheet publication={selected} sync={data?.sync || []} saved={selected ? savedMap.get(selected.id) : undefined} tracking={selected ? designationMap.get(selected.id) : undefined} match={selected ? matchResult(selected) : null} onClose={closePublication} onAskAI={(item) => openAI({ type: item.kind === "vacante" ? "designaciones" : item.kind, id: item.id, title: item.title })} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} onAgenda={(item, enabled) => void mutateSaved("agenda", item, enabled)} onSchedule={(item) => { const stored = savedMap.get(item.id); setAgendaPublication(item); setAgendaAt(stored?.agenda_at ? new Date(stored.agenda_at).toISOString().slice(0, 16) : ""); setAgendaNotes(stored?.agenda_notes || ""); }} onFollow={(item, enabled) => void mutateSaved("follow", item, enabled)} onExternal={openDesignationOfficial} onEditDesignation={setTrackingPublication} />
       <InformationAgendaAction publication={selected?.kind === "informacion" ? selected : null} saved={selected ? savedMap.get(selected.id) : undefined} onSchedule={(item) => { const stored = savedMap.get(item.id); setAgendaPublication(item); setAgendaAt(stored?.agenda_at ? new Date(stored.agenda_at).toISOString().slice(0, 16) : ""); setAgendaNotes(stored?.agenda_notes || ""); }} onRemove={(item) => void mutateSaved("agenda", item, false)} />
       <ReminderDialog publication={reminderPublication} advances={reminderAdvances} onAdvances={setReminderAdvances} onClose={() => setReminderPublication(null)} onSave={() => void saveReminder()} />
@@ -737,6 +734,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
       <DocenteTucAIChatPanel mode={aiMode} onClose={() => setAIMode("closed")} onMinimize={() => setAIMode("minimized")} onExpand={() => setAIMode("expanded")} context={aiContext} profileAvailable={Boolean(profile)} identityReady={accountPhoto.authenticated || (installationBootstrapComplete && installationSecurity === "protected")} identityMessage={!installationBootstrapComplete ? "Preparando la identidad de esta instalación…" : installationSecurity === "linked" ? "Esta instalación requiere la cuenta que la vinculó para acceder a sus datos." : installationSecurity === "recovery_required" ? "Iniciá sesión con la cuenta vinculada o contactá a soporte si tenés datos legacy sin vincular." : "No se pudo comprobar la identidad de esta instalación. Recargá e intentá nuevamente."} headers={() => apiHeaders(true)} onAction={runAIAction} />
       <Toaster richColors position="top-center" />
     </SidebarProvider>
+    </InstallExperienceProvider>
   );
 }
 
@@ -1015,6 +1013,8 @@ function Dashboard({ data, profile, savedMap, reminderMap, matches, matchResult,
       </section>
       <HomeFdciOpenings items={publications} onOpen={onOpen} onView={onView} loading={loading} />
     </div>
+
+    <InstallInvitation />
 
     <section className="home-section home-for-you"><div className="home-section-title"><div><p>IMPORTANTE PARA VOS</p><h2>Oportunidades a tu medida</h2></div><button onClick={() => onView("capacitaciones")}>Ver oportunidades <ChevronRight className="size-4" /></button></div>
       {loading ? <HomeSkeleton /> : <>

@@ -1275,3 +1275,151 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
   background: rgb(61 41 91 / .92) !important;
   color: #fff !important;
 }
+
+/* ============================================================
+   Invitación a instalar DocenteTuc
+   ============================================================ */
+.install-nav-button {
+  display: inline-flex;
+  min-height: 2.55rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  padding: .35rem .8rem;
+  border: 1px solid rgb(255 255 255 / .78);
+  border-radius: 999px;
+  color: #fff;
+  background: linear-gradient(135deg, #6b4ee6, #9a4fb8 64%, #b04f7a);
+  box-shadow: 0 9px 20px -14px rgb(74 47 174 / .8), inset 0 1px 0 rgb(255 255 255 / .25);
+  font-size: .72rem;
+  font-weight: 850;
+  white-space: nowrap;
+}
+.install-nav-button:hover { transform: translateY(-1px); background: linear-gradient(135deg, #6b4ee6, #a85ac4 64%, #b04f7a); }
+.install-nav-button:disabled { opacity: .7; }
+
+.install-invitation {
+  position: relative;
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 1.4rem;
+  align-items: center;
+  overflow: hidden;
+  padding: 1.35rem 1.5rem;
+  border: 1px solid rgb(255 255 255 / .8);
+  border-radius: 2.2rem 1.3rem 2.2rem 1.3rem;
+  background:
+    radial-gradient(circle at 8% 8%, rgb(255 255 255 / .85), transparent 17rem),
+    radial-gradient(circle at 92% 12%, rgb(255 183 213 / .5), transparent 19rem),
+    linear-gradient(120deg, #f1e6ff 0%, #f8ecff 42%, #ffe8f1 72%, #fff1e4 100%);
+  box-shadow: 0 24px 54px -44px rgb(74 47 174 / .55), inset 0 1px 0 rgb(255 255 255 / .9);
+}
+.install-invitation::after {
+  position: absolute;
+  right: -5rem;
+  bottom: -7rem;
+  width: 19rem;
+  height: 19rem;
+  border: 1px solid rgb(255 255 255 / .7);
+  border-radius: 999px;
+  content: "";
+  background: radial-gradient(circle, rgb(255 255 255 / .45), transparent 68%);
+  pointer-events: none;
+}
+.install-invitation-close {
+  position: absolute;
+  z-index: 3;
+  top: .8rem;
+  right: .85rem;
+  display: grid;
+  width: 2.15rem;
+  height: 2.15rem;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / .85);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  background: rgb(255 255 255 / .62);
+  box-shadow: 0 6px 14px -12px rgb(74 47 174 / .5);
+}
+.install-invitation-close:hover { color: var(--accent-text); background: #fff; }
+.install-invitation-art { position: relative; display: grid; min-height: 9.5rem; place-items: center; }
+.install-invitation-art > img { position: relative; z-index: 2; width: 6rem; height: 6rem; border-radius: 1.6rem; box-shadow: 0 18px 34px -20px rgb(74 47 174 / .75), 0 0 0 1px rgb(255 255 255 / .75); transform: rotate(-5deg); }
+.install-orb { position: absolute; border-radius: 999px; filter: blur(1px); }
+.install-orb-a { top: .6rem; left: .6rem; width: 4rem; height: 4rem; background: radial-gradient(circle at 36% 32%, #fff, #ffd9e8 65%, #d89be9); opacity: .85; }
+.install-orb-b { right: .8rem; bottom: .4rem; width: 3.2rem; height: 3.2rem; background: radial-gradient(circle at 36% 32%, #fff, #ffe2c8 62%, #f3a76f); opacity: .8; }
+.install-phone { position: absolute; right: 1.2rem; bottom: .2rem; z-index: 1; display: flex; width: 3.25rem; height: 6.2rem; flex-direction: column; align-items: center; gap: .35rem; padding: .55rem .3rem; border: 2px solid rgb(255 255 255 / .9); border-radius: 1rem; background: linear-gradient(160deg, #7b5af0, #d47cb9); box-shadow: 0 16px 28px -18px rgb(74 47 174 / .7); transform: rotate(7deg); }
+.install-phone span { display: block; width: 100%; height: 1rem; border-radius: .35rem; background: rgb(255 255 255 / .55); }
+.install-phone span + span { height: .55rem; background: rgb(255 255 255 / .35); }
+.install-invitation-copy { position: relative; z-index: 1; min-width: 0; padding-right: 1rem; }
+.install-kicker { color: var(--accent-text); font-size: .64rem; font-weight: 900; letter-spacing: .15em; }
+.install-invitation h2 { margin-top: .2rem; font-family: "Fraunces", Georgia, serif; font-size: clamp(1.7rem, 2.8vw, 2.35rem); font-weight: 700; letter-spacing: -.04em; line-height: 1.02; }
+.install-sub { margin-top: .25rem; color: var(--text-secondary); font-size: .9rem; font-weight: 750; }
+.install-highlights { display: flex; flex-wrap: wrap; gap: .4rem .55rem; margin-top: .85rem; }
+.install-highlights li { display: inline-flex; align-items: center; gap: .35rem; padding: .38rem .65rem; border: 1px solid rgb(255 255 255 / .82); border-radius: 999px; color: var(--text-secondary); background: rgb(255 255 255 / .52); font-size: .7rem; font-weight: 750; }
+.install-highlights svg { color: var(--accent-text); }
+.install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: 1rem; }
+.install-cta { display: inline-flex; min-height: 2.75rem; align-items: center; justify-content: center; gap: .4rem; padding: .45rem 1.05rem; border-radius: 999px; color: #fff; background: linear-gradient(135deg, #5b3fce, #9a4fb8 64%, #b04f7a); box-shadow: 0 12px 24px -16px rgb(74 47 174 / .85), inset 0 1px 0 rgb(255 255 255 / .28); font-size: .82rem; font-weight: 850; }
+.install-cta:hover { transform: translateY(-1px); background: linear-gradient(135deg, #6b4ee6, #a85ac4 64%, #b04f7a); }
+.install-cta:disabled { opacity: .7; }
+.install-help { min-height: 2.5rem; padding: .35rem .7rem; border-radius: 999px; color: var(--accent-text); font-size: .74rem; font-weight: 800; }
+.install-help:hover { background: rgb(255 255 255 / .6); }
+.install-later { min-height: 2.5rem; padding: .35rem .55rem; color: var(--text-muted); font-size: .72rem; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.install-invitation-close:focus-visible, .install-cta:focus-visible, .install-help:focus-visible, .install-later:focus-visible, .install-nav-button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+
+/* Instalación asistida */
+.install-dialog-brand { display: flex; align-items: center; gap: .65rem; margin-bottom: .4rem; }
+.install-dialog-brand img { border-radius: .85rem; }
+.install-dialog-brand span { display: grid; gap: .05rem; }
+.install-dialog-brand strong { color: var(--text-primary); font-size: 1rem; font-weight: 850; }
+.install-dialog-brand small { color: var(--text-muted); font-size: .62rem; font-weight: 700; }
+.install-steps { display: grid; gap: .55rem; margin: .25rem 0; }
+.install-steps li { display: flex; align-items: flex-start; gap: .65rem; padding: .65rem; border: 1px solid var(--border); border-radius: 1rem; background: var(--surface-secondary); }
+.install-steps li > span { display: grid; width: 1.75rem; height: 1.75rem; flex: none; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(135deg, #6b4ee6, #9a4fb8); font-size: .72rem; font-weight: 900; }
+.install-steps strong { display: block; color: var(--text-primary); font-size: .82rem; }
+.install-steps p { margin-top: .12rem; color: var(--text-secondary); font-size: .74rem; line-height: 1.45; }
+.install-dialog-note { padding: .55rem .65rem; border-radius: .75rem; color: var(--text-secondary); background: color-mix(in srgb, var(--dt-lavender) 44%, var(--surface-primary)); font-size: .72rem; line-height: 1.45; }
+.install-play-link { display: inline-flex; min-height: 2.6rem; align-items: center; gap: .4rem; margin-top: .6rem; padding: .35rem .8rem; border-radius: 999px; color: #fff; background: #1f7a4a; font-size: .78rem; font-weight: 850; }
+
+[data-theme="dark"] .install-invitation {
+  border-color: rgb(203 184 255 / .18);
+  background:
+    radial-gradient(circle at 8% 8%, rgb(255 255 255 / .08), transparent 17rem),
+    radial-gradient(circle at 92% 12%, rgb(221 111 158 / .16), transparent 19rem),
+    linear-gradient(120deg, #2c1b48 0%, #35204f 44%, #351b46 74%, #2b1a38 100%);
+  box-shadow: 0 24px 54px -42px #05020c;
+}
+[data-theme="dark"] .install-invitation-close { border-color: rgb(203 184 255 / .2); color: #e6dbff; background: rgb(43 29 66 / .8); }
+[data-theme="dark"] .install-invitation-close:hover { background: rgb(63 42 94 / .92); color: #fff; }
+[data-theme="dark"] .install-highlights li { border-color: rgb(203 184 255 / .16); color: #e0d2f5; background: rgb(43 29 66 / .6); }
+[data-theme="dark"] .install-highlights svg, [data-theme="dark"] .install-kicker { color: #d3c0ff; }
+[data-theme="dark"] .install-sub { color: #d6c9ee; }
+[data-theme="dark"] .install-help { color: #d3c0ff; }
+[data-theme="dark"] .install-help:hover { background: rgb(255 255 255 / .08); }
+[data-theme="dark"] .install-nav-button { border-color: rgb(203 184 255 / .18); }
+[data-theme="dark"] .install-dialog-note { background: color-mix(in srgb, var(--dt-lavender) 70%, var(--surface-primary)); }
+
+@media (max-width: 900px) {
+  .install-invitation { grid-template-columns: 10.5rem minmax(0, 1fr); gap: .9rem; padding: 1.1rem; }
+  .install-invitation-art { min-height: 8rem; }
+  .install-invitation-art > img { width: 4.8rem; height: 4.8rem; border-radius: 1.3rem; }
+  .install-phone { right: .3rem; width: 2.8rem; height: 5.3rem; }
+}
+@media (max-width: 767px) {
+  .install-nav-button { width: 2.35rem; height: 2.35rem; min-height: 0; padding: 0; }
+  .install-nav-button span { display: none; }
+  .install-invitation { grid-template-columns: 1fr; gap: .5rem; padding: 1rem; border-radius: 1.5rem; }
+  .install-invitation-art { min-height: 5.4rem; justify-items: start; padding-left: 2.5rem; }
+  .install-invitation-art > img { width: 4.1rem; height: 4.1rem; border-radius: 1.1rem; }
+  .install-orb-a { width: 3.2rem; height: 3.2rem; }
+  .install-orb-b { right: auto; left: 6.2rem; bottom: .4rem; width: 2.5rem; height: 2.5rem; }
+  .install-phone { right: auto; left: 7.6rem; bottom: .1rem; width: 2.4rem; height: 4.5rem; }
+  .install-invitation-copy { padding-right: .3rem; }
+  .install-invitation h2 { font-size: 1.75rem; padding-right: 1.6rem; }
+  .install-highlights li { font-size: .66rem; padding: .32rem .55rem; }
+  .install-cta { width: 100%; }
+  .install-help, .install-later { flex: 1; min-height: 2.4rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .install-nav-button, .install-cta, .install-invitation-close, .install-help, .install-later { transition: none !important; }
+}
