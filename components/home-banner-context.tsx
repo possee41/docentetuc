@@ -61,6 +61,11 @@ export function HomeBannerContext({ name }: { name?: string }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!weather) return;
+    window.dispatchEvent(new CustomEvent("docentetuc:weather", { detail: { condition: weather.condition } }));
+  }, [weather]);
+
   const firstName = name?.trim().split(/\s+/)[0];
   const rawDateLabel = now ? now.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Argentina/Tucuman" }) : "";
   const dateLabel = rawDateLabel ? `${rawDateLabel.charAt(0).toUpperCase()}${rawDateLabel.slice(1)}` : "";
@@ -89,16 +94,82 @@ export function HomeBannerContext({ name }: { name?: string }) {
   </div>;
 }
 
+type SceneWeather = "clear" | "cloud" | "rain" | "snow" | "fog" | "storm";
+
+function sceneWeatherFor(condition = ""): SceneWeather {
+  if (/tormenta/i.test(condition)) return "storm";
+  if (/nieve/i.test(condition)) return "snow";
+  if (/lluvia|llovizna/i.test(condition)) return "rain";
+  if (/niebla/i.test(condition)) return "fog";
+  if (/nublado/i.test(condition)) return "cloud";
+  return "clear";
+}
+
 export function HomeHeroBackdrop() {
-  return <div className="home-hero-scene" aria-hidden="true">
+  const [sceneWeather, setSceneWeather] = useState<SceneWeather>("clear");
+
+  useEffect(() => {
+    const readCache = () => {
+      try {
+        const stored = localStorage.getItem(WEATHER_CACHE_KEY);
+        const cached = stored ? cachedWeather(JSON.parse(stored), Date.now()) : null;
+        if (cached) setSceneWeather(sceneWeatherFor(cached.condition));
+      } catch { /* The illustrated scene keeps its clear-sky default. */ }
+    };
+    const onWeather = (event: Event) => {
+      const detail = (event as CustomEvent<{ condition?: string }>).detail;
+      setSceneWeather(sceneWeatherFor(detail?.condition || ""));
+    };
+    readCache();
+    window.addEventListener("docentetuc:weather", onWeather);
+    return () => window.removeEventListener("docentetuc:weather", onWeather);
+  }, []);
+
+  return <div className="home-hero-scene" data-weather={sceneWeather} aria-hidden="true">
+    <span className="home-hero-aurora home-hero-aurora-a" />
+    <span className="home-hero-aurora home-hero-aurora-b" />
+    <span className="home-hero-aurora home-hero-aurora-c" />
     <span className="home-hero-orb" />
     <span className="home-hero-haze" />
     <span className="home-hero-stars"><i /><i /><i /><i /><i /><i /></span>
-    <svg className="home-hero-landscape" viewBox="0 0 800 360" preserveAspectRatio="none" focusable="false">
-      <path className="home-hero-mountain home-hero-mountain-back" d="M0 286 L92 196 L148 224 L236 144 L318 222 L386 176 L470 250 L548 168 L626 226 L704 184 L800 258 L800 360 L0 360 Z" />
-      <path className="home-hero-mountain home-hero-mountain-mid" d="M0 318 L86 262 L160 286 L252 220 L336 280 L418 238 L510 296 L596 244 L682 286 L760 250 L800 270 L800 360 L0 360 Z" />
-      <path className="home-hero-mountain home-hero-mountain-front" d="M0 342 L120 308 L228 326 L338 294 L452 326 L566 300 L680 328 L800 306 L800 360 L0 360 Z" />
-      <path className="home-hero-field" d="M0 350 Q210 330 400 350 T800 344 L800 360 L0 360 Z" />
+    <span className="home-hero-cloud home-hero-cloud-a" />
+    <span className="home-hero-cloud home-hero-cloud-b" />
+    <span className="home-hero-birds"><i /><i /><i /></span>
+    <span className="home-hero-rain" aria-hidden="true">{Array.from({ length: 10 }, (_, index) => <i key={index} />)}</span>
+    <span className="home-hero-snow" aria-hidden="true">{Array.from({ length: 7 }, (_, index) => <i key={index} />)}</span>
+    <svg className="home-hero-landscape" viewBox="0 0 900 380" preserveAspectRatio="none" focusable="false">
+      <path className="home-hero-mountain home-hero-mountain-back" d="M0 286 L92 196 L148 224 L236 144 L318 222 L386 176 L470 250 L548 168 L626 226 L704 184 L800 258 L900 204 L900 380 L0 380 Z" />
+      <path className="home-hero-hill-light" d="M0 300 Q180 246 360 296 T900 274 L900 380 L0 380 Z" />
+      <path className="home-hero-mountain home-hero-mountain-mid" d="M0 318 L86 262 L160 286 L252 220 L336 280 L418 238 L510 296 L596 244 L682 286 L760 250 L840 290 L900 270 L900 380 L0 380 Z" />
+      <path className="home-hero-mountain home-hero-mountain-front" d="M0 342 L120 308 L228 326 L338 294 L452 326 L566 300 L680 328 L800 306 L900 326 L900 380 L0 380 Z" />
+      <path className="home-hero-road" d="M300 380 C380 352 470 350 566 358 C650 365 710 372 780 380 Z" />
+      <g className="home-hero-trees">
+        <rect x="584" y="318" width="4" height="24" rx="2" />
+        <circle cx="586" cy="312" r="15" />
+        <circle cx="572" cy="320" r="9" />
+        <circle cx="600" cy="321" r="8" />
+        <rect x="798" y="318" width="4" height="22" rx="2" />
+        <circle cx="800" cy="311" r="13" />
+        <circle cx="812" cy="319" r="8" />
+      </g>
+      <g className="home-hero-school">
+        <rect x="636" y="272" width="146" height="66" rx="4" className="home-hero-school-wall" />
+        <path d="M626 274 L709 230 L792 274 Z" className="home-hero-school-roof" />
+        <rect x="704" y="292" width="18" height="46" rx="2" className="home-hero-school-door" />
+        <g className="home-hero-school-window">
+          <rect x="648" y="286" width="16" height="18" rx="2" />
+          <rect x="672" y="286" width="16" height="18" rx="2" />
+          <rect x="740" y="286" width="16" height="18" rx="2" />
+          <rect x="764" y="286" width="16" height="18" rx="2" />
+          <rect x="648" y="312" width="16" height="18" rx="2" />
+          <rect x="672" y="312" width="16" height="18" rx="2" />
+          <rect x="740" y="312" width="16" height="18" rx="2" />
+          <rect x="764" y="312" width="16" height="18" rx="2" />
+        </g>
+        <path d="M776 230 L776 198" className="home-hero-school-pole" />
+        <path d="M776 198 L800 205 L776 213 Z" className="home-hero-school-flag" />
+      </g>
+      <path className="home-hero-field" d="M0 354 Q210 334 400 354 T800 348 L900 354 L900 380 L0 380 Z" />
     </svg>
     <span className="home-hero-scene-label">TUCUMÁN · ARGENTINA</span>
   </div>;

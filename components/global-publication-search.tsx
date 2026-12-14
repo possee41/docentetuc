@@ -56,7 +56,7 @@ export function GlobalPublicationSearch({ query, onQuery, kind, onKind, onOpen }
   }
 
   return <section className="space-y-4 pb-20 md:pb-6" aria-labelledby="global-search-title">
-    <div className="rounded-3xl border border-[#c8e1f1] bg-white p-5 shadow-sm sm:p-7">
+    <div className="search-hero rounded-3xl border border-[#c8e1f1] bg-white p-5 shadow-sm sm:p-7">
       <h1 id="global-search-title" className="text-2xl font-black text-[#062b55]">Buscar en DocenteTuc</h1>
       <p className="mt-1 text-sm text-[#315d7a]">Designaciones, capacitaciones, documentos de Juntas e información útil. Solo contenido público.</p>
       <div className="relative mt-4 max-w-2xl"><Search className="absolute left-4 top-1/2 size-5 -translate-y-1/2 text-[#52708c]" />
@@ -74,7 +74,7 @@ export function GlobalPublicationSearch({ query, onQuery, kind, onKind, onOpen }
           <p className="text-xs font-bold uppercase tracking-wide text-[#0878be]">{sectionLabel(item)} · {item.source}</p>
           <h2 className="mt-1 font-bold text-[#062b55]">{item.title}</h2>
           {summaryText(item.summary) && <p className="mt-1 line-clamp-2 text-sm text-[#315d7a]">{summaryText(item.summary)}</p>}
-          <Button type="button" variant="outline" className="mt-3 min-h-10 rounded-xl" onClick={() => onOpen(item)}>Ver detalle</Button>
+          <Button type="button" variant="outline" className="mt-3 min-h-10 rounded-full border-[var(--dt-lilac)] px-4 text-[var(--accent-text)]" onClick={() => onOpen(item)}>Ver detalle</Button>
         </article>)}</div>
         {current.nextCursor && <Button type="button" variant="outline" disabled={loadingMore} onClick={() => void loadMore()} className="min-h-11 rounded-xl">{loadingMore ? "Cargando…" : "Cargar más resultados"}</Button>}
       </>}
