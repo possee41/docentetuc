@@ -5,6 +5,12 @@ export const INSTALL_DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
 /** Se completa cuando la app esté disponible públicamente en Google Play. */
 export const GOOGLE_PLAY_APP_URL: string | null = null;
 
+/** Paquete Android de DocenteTuc y acceso a la prueba cerrada de Google Play. */
+export const ANDROID_APP_PACKAGE = "ar.com.docentetuc.app";
+export const GOOGLE_PLAY_TESTING_URL = "https://play.google.com/apps/testing/ar.com.docentetuc.app";
+export const ANDROID_TESTER_SUPPORT_EMAIL = "soporte.docentetuc@gmail.com";
+export const ANDROID_TESTER_MAILTO = `mailto:${ANDROID_TESTER_SUPPORT_EMAIL}?subject=${encodeURIComponent("Solicitud de acceso a la prueba de Android de DocenteTuc")}&body=${encodeURIComponent("Hola, quiero solicitar acceso a la prueba de Android de DocenteTuc.")}`;
+
 export type InstallPlatform = "android" | "ios" | "desktop";
 
 export type InstallStep = { title: string; detail: string };
@@ -49,7 +55,7 @@ export function installInstructions(platform: InstallPlatform): { title: string;
       { title: "Elegí “Instalar aplicación”", detail: "En algunos navegadores aparece como “Agregar a pantalla principal”." },
       { title: "Confirmá la instalación", detail: "DocenteTuc aparecerá junto a tus otras aplicaciones." },
     ],
-    note: "Si el navegador no muestra la opción, probá con Chrome o Edge actualizado.",
+    note: "Esta instalación desde el navegador es gratuita y no requiere Google Play. La app Android de Google Play está en prueba cerrada para testers invitados.",
   };
   return {
     title: "Instalar en computadora",

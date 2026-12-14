@@ -11,9 +11,12 @@ export const metadata: Metadata = {
   openGraph: SITE_OPEN_GRAPH,
   twitter: { card: "summary", title: SITE_TITLE, description: SITE_DESCRIPTION, images: [`${SITE_URL}/icon-512.png`] },
   icons: {
-    icon: "/favicon.png",
-    shortcut: "/favicon.png",
-    apple: "/apple-touch-icon.png",
+    icon: [
+      { url: "/favicon.svg", type: "image/svg+xml" },
+      { url: "/favicon.png", type: "image/png", sizes: "64x64" },
+    ],
+    shortcut: "/favicon.svg",
+    apple: { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
   },
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, statusBarStyle: "default", title: "DocenteTuc" },

@@ -1,6 +1,6 @@
 import type { MetadataRoute } from "next";
 import { SITE_DESCRIPTION, SITE_NAME } from "@/lib/site-identity";
-import { GOOGLE_PLAY_APP_URL } from "@/lib/pwa-install";
+import { ANDROID_APP_PACKAGE, GOOGLE_PLAY_APP_URL } from "@/lib/pwa-install";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
@@ -28,6 +28,6 @@ export default function manifest(): MetadataRoute.Manifest {
       { name: "Noticias", url: "/?section=noticias", icons: [{ src: "/icon-192.png", sizes: "192x192" }] },
       { name: "Agenda", url: "/?section=agenda", icons: [{ src: "/icon-192.png", sizes: "192x192" }] },
     ],
-    ...(GOOGLE_PLAY_APP_URL ? { related_applications: [{ platform: "play", url: GOOGLE_PLAY_APP_URL, id: "com.docentetuc.app" }] } : {}),
+    ...(GOOGLE_PLAY_APP_URL ? { related_applications: [{ platform: "play", url: GOOGLE_PLAY_APP_URL, id: ANDROID_APP_PACKAGE }] } : {}),
   };
 }

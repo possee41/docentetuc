@@ -1,6 +1,12 @@
-const CACHE = "docentetuc-v9";
-const SHELL = ["/", "/manifest.webmanifest", "/favicon.png", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/brand/docentetuc-mark.svg"];
-self.addEventListener("install", (event) => event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting())));
+const CACHE = "docentetuc-v10";
+const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/favicon.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png", "/notification-badge.png", "/brand/docentetuc-mark.svg", "/brand/docentetuc-mark-maskable.svg"];
+self.addEventListener("install", (event) => event.waitUntil(caches.open(CACHE).then(async (cache) => {
+  await Promise.all(SHELL.map(async (url) => {
+    const response = await fetch(new Request(url, { cache: "reload" }));
+    if (!response.ok) throw new Error(`No se pudo precargar ${url}`);
+    await cache.put(url, response);
+  }));
+}).then(() => self.skipWaiting())));
 self.addEventListener("activate", (event) => event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith("docentetuc-") && key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
@@ -18,7 +24,7 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(message.title || "DocenteTuc", {
     body: message.body || "Tenés una nueva alerta docente.",
     icon: "/icon-192.png",
-    badge: "/favicon.png",
+    badge: "/notification-badge.png",
     tag: message.tag,
     data: { url: message.url || "/" },
   }));

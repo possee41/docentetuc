@@ -1358,6 +1358,17 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 .install-highlights { display: flex; flex-wrap: wrap; gap: .4rem .55rem; margin-top: .85rem; }
 .install-highlights li { display: inline-flex; align-items: center; gap: .35rem; padding: .38rem .65rem; border: 1px solid rgb(255 255 255 / .82); border-radius: 999px; color: var(--text-secondary); background: rgb(255 255 255 / .52); font-size: .7rem; font-weight: 750; }
 .install-highlights svg { color: var(--accent-text); }
+.install-paths { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin-top: .85rem; }
+.install-path { display: grid; align-content: start; gap: .22rem; min-width: 0; padding: .62rem .72rem; border: 1px solid rgb(255 255 255 / .84); border-radius: 1rem; color: var(--text-secondary); background: rgb(255 255 255 / .58); font-size: .68rem; line-height: 1.42; }
+.install-path-android { border-style: dashed; border-color: rgb(107 78 230 / .34); background: rgb(255 255 255 / .42); }
+.install-path-title { display: flex; align-items: center; gap: .35rem; margin: 0; color: var(--text-primary); font-size: .65rem; font-weight: 900; letter-spacing: .055em; line-height: 1.25; text-transform: uppercase; }
+.install-path-title svg { flex: none; color: var(--accent-text); }
+.install-path p { margin: 0; }
+.install-path-links { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; margin-top: .12rem !important; overflow-wrap: anywhere; }
+.install-path-links a:not(.install-play-link) { color: var(--accent-text); font-weight: 800; text-decoration: underline; text-underline-offset: 2px; }
+.install-paths-dialog { grid-template-columns: 1fr; margin-top: .65rem; }
+.install-paths-dialog .install-path { border-color: var(--border); background: var(--surface-secondary); }
+.install-paths-dialog .install-path-android { border-style: dashed; border-color: color-mix(in srgb, var(--accent-text) 34%, var(--border)); }
 .install-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: 1rem; }
 .install-cta { display: inline-flex; min-height: 2.75rem; align-items: center; justify-content: center; gap: .4rem; padding: .45rem 1.05rem; border-radius: 999px; color: #fff; background: linear-gradient(135deg, #5b3fce, #9a4fb8 64%, #b04f7a); box-shadow: 0 12px 24px -16px rgb(74 47 174 / .85), inset 0 1px 0 rgb(255 255 255 / .28); font-size: .82rem; font-weight: 850; }
 .install-cta:hover { transform: translateY(-1px); background: linear-gradient(135deg, #6b4ee6, #a85ac4 64%, #b04f7a); }
@@ -1365,7 +1376,7 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 .install-help { min-height: 2.5rem; padding: .35rem .7rem; border-radius: 999px; color: var(--accent-text); font-size: .74rem; font-weight: 800; }
 .install-help:hover { background: rgb(255 255 255 / .6); }
 .install-later { min-height: 2.5rem; padding: .35rem .55rem; color: var(--text-muted); font-size: .72rem; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
-.install-invitation-close:focus-visible, .install-cta:focus-visible, .install-help:focus-visible, .install-later:focus-visible, .install-nav-button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.install-invitation-close:focus-visible, .install-cta:focus-visible, .install-help:focus-visible, .install-later:focus-visible, .install-nav-button:focus-visible, .install-path a:focus-visible, .install-play-link:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 
 /* Instalación asistida */
 .install-dialog-brand { display: flex; align-items: center; gap: .65rem; margin-bottom: .4rem; }
@@ -1379,7 +1390,8 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 .install-steps strong { display: block; color: var(--text-primary); font-size: .82rem; }
 .install-steps p { margin-top: .12rem; color: var(--text-secondary); font-size: .74rem; line-height: 1.45; }
 .install-dialog-note { padding: .55rem .65rem; border-radius: .75rem; color: var(--text-secondary); background: color-mix(in srgb, var(--dt-lavender) 44%, var(--surface-primary)); font-size: .72rem; line-height: 1.45; }
-.install-play-link { display: inline-flex; min-height: 2.6rem; align-items: center; gap: .4rem; margin-top: .6rem; padding: .35rem .8rem; border-radius: 999px; color: #fff; background: #1f7a4a; font-size: .78rem; font-weight: 850; }
+.install-play-link { display: inline-flex; min-height: 2.35rem; align-items: center; gap: .4rem; margin-top: 0; padding: .32rem .78rem; border-radius: 999px; color: #fff !important; background: #1f7a4a; font-size: .72rem; font-weight: 850; text-decoration: none !important; }
+.install-play-link:hover { background: #17643c; }
 
 [data-theme="dark"] .install-invitation {
   border-color: rgb(203 184 255 / .18);
@@ -1392,7 +1404,10 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 [data-theme="dark"] .install-invitation-close { border-color: rgb(203 184 255 / .2); color: #e6dbff; background: rgb(43 29 66 / .8); }
 [data-theme="dark"] .install-invitation-close:hover { background: rgb(63 42 94 / .92); color: #fff; }
 [data-theme="dark"] .install-highlights li { border-color: rgb(203 184 255 / .16); color: #e0d2f5; background: rgb(43 29 66 / .6); }
-[data-theme="dark"] .install-highlights svg, [data-theme="dark"] .install-kicker { color: #d3c0ff; }
+[data-theme="dark"] .install-path { border-color: rgb(203 184 255 / .18); color: #d6c9ee; background: rgb(43 29 66 / .58); }
+[data-theme="dark"] .install-path-android { border-color: rgb(203 184 255 / .4); background: rgb(43 29 66 / .42); }
+[data-theme="dark"] .install-path-title { color: #f4efff; }
+[data-theme="dark"] .install-path-title svg, [data-theme="dark"] .install-path-links a:not(.install-play-link), [data-theme="dark"] .install-highlights svg, [data-theme="dark"] .install-kicker { color: #d3c0ff; }
 [data-theme="dark"] .install-sub { color: #d6c9ee; }
 [data-theme="dark"] .install-help { color: #d3c0ff; }
 [data-theme="dark"] .install-help:hover { background: rgb(255 255 255 / .08); }
@@ -1417,6 +1432,7 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
   .install-invitation-copy { padding-right: .3rem; }
   .install-invitation h2 { font-size: 1.75rem; padding-right: 1.6rem; }
   .install-highlights li { font-size: .66rem; padding: .32rem .55rem; }
+  .install-paths { grid-template-columns: 1fr; }
   .install-cta { width: 100%; }
   .install-help, .install-later { flex: 1; min-height: 2.4rem; }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { detectInstallPlatform, INSTALL_DISMISS_MS, installInstructions, isStandaloneMode, shouldHideInstallInvitation, GOOGLE_PLAY_APP_URL } from "./pwa-install.ts";
+import { detectInstallPlatform, INSTALL_DISMISS_MS, installInstructions, isStandaloneMode, shouldHideInstallInvitation, GOOGLE_PLAY_APP_URL, GOOGLE_PLAY_TESTING_URL, ANDROID_TESTER_SUPPORT_EMAIL, ANDROID_APP_PACKAGE } from "./pwa-install.ts";
 
 test("detecta Android, iPhone/iPad y computadora", () => {
   assert.equal(detectInstallPlatform("Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/126"), "android");
@@ -29,4 +29,11 @@ test("las instrucciones se adaptan al dispositivo y Google Play queda oculto mie
   assert.match(installInstructions("android").steps.map((step) => step.title).join(" "), /menú.*Instalar aplicación.*Confirmá/);
   assert.match(installInstructions("desktop").steps.map((step) => step.title).join(" "), /icono de instalar.*Instalar DocenteTuc/);
   assert.equal(GOOGLE_PLAY_APP_URL, null);
+});
+
+test("diferencia la PWA gratuita del acceso restringido a testers de Android", () => {
+  assert.equal(GOOGLE_PLAY_TESTING_URL, "https://play.google.com/apps/testing/ar.com.docentetuc.app");
+  assert.equal(ANDROID_TESTER_SUPPORT_EMAIL, "soporte.docentetuc@gmail.com");
+  assert.equal(ANDROID_APP_PACKAGE, "ar.com.docentetuc.app");
+  assert.match(installInstructions("android").note, /gratuita.*Google Play.*prueba cerrada/);
 });

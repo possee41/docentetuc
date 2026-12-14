@@ -25,8 +25,8 @@ android {
         applicationId = "ar.com.docentetuc.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.0.11"
+        versionCode = 13
+        versionName = "1.3.0"
         manifestPlaceholders["twaUrl"] = "https://docentetuc.com.ar/"
         manifestPlaceholders["twaHost"] = "docentetuc.com.ar"
         manifestPlaceholders["assetStatementsResource"] = "@string/asset_statements"

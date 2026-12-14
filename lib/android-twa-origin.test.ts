@@ -8,8 +8,9 @@ test("Android TWA y asset statement usan el mismo dominio propio de producción"
   const gradle = readFileSync(new URL("../android/app/build.gradle.kts", import.meta.url), "utf8");
   const strings = readFileSync(new URL("../android/app/src/main/res/values/strings.xml", import.meta.url), "utf8");
   const productionDefaults = gradle.split("defaultConfig {")[1]?.split("}")[0] || "";
-  assert.match(productionDefaults, /versionCode = 12/u);
-  assert.match(productionDefaults, /versionName = "1\.0\.11"/u);
+  assert.match(productionDefaults, /applicationId = "ar\.com\.docentetuc\.app"/u);
+  assert.match(productionDefaults, /versionCode = 13/u);
+  assert.match(productionDefaults, /versionName = "1\.3\.0"/u);
   assert.match(productionDefaults, /manifestPlaceholders\["twaUrl"\] = "https:\/\/docentetuc\.com\.ar\/"/u);
   assert.match(productionDefaults, /manifestPlaceholders\["twaHost"\] = "docentetuc\.com\.ar"/u);
   assert.ok(strings.includes(`"site":"${origin}"`));

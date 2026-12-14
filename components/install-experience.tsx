@@ -3,12 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import Image from "next/image";
-import { BriefcaseBusiness, CalendarDays, Download, GraduationCap, Newspaper, Smartphone, X } from "lucide-react";
+import { BriefcaseBusiness, CalendarDays, Download, ExternalLink, GraduationCap, Newspaper, Smartphone, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
-  detectInstallPlatform, GOOGLE_PLAY_APP_URL, INSTALL_COMPLETED_KEY, INSTALL_DISMISS_KEY,
-  installInstructions, isStandaloneMode, shouldHideInstallInvitation, type InstallPlatform,
+  detectInstallPlatform, GOOGLE_PLAY_APP_URL, GOOGLE_PLAY_TESTING_URL, ANDROID_TESTER_SUPPORT_EMAIL, ANDROID_TESTER_MAILTO,
+  INSTALL_COMPLETED_KEY, INSTALL_DISMISS_KEY, installInstructions, isStandaloneMode, shouldHideInstallInvitation, type InstallPlatform,
 } from "@/lib/pwa-install";
 
 type BeforeInstallPromptEvent = Event & {
@@ -129,10 +129,11 @@ export function InstallExperienceProvider({ children }: { children: ReactNode })
         <DialogHeader>
           <div className="install-dialog-brand"><Image src="/brand/docentetuc-mark.svg" alt="" width={44} height={44} unoptimized /><span><strong>DocenteTuc</strong><small>Llevá la app con vos</small></span></div>
           <DialogTitle>{instructions.title}</DialogTitle>
-          <DialogDescription>Instalala como aplicación para abrirla más rápido desde tu pantalla de inicio. No ocupa espacio como una app tradicional y usa las mismas funciones.</DialogDescription>
+          <DialogDescription>Instalala como aplicación gratuita desde tu navegador para abrirla más rápido desde tu pantalla de inicio. No ocupa espacio como una app tradicional y usa las mismas funciones.</DialogDescription>
         </DialogHeader>
         <ol className="install-steps">{instructions.steps.map((step, index) => <li key={step.title}><span>{index + 1}</span><div><strong>{step.title}</strong><p>{step.detail}</p></div></li>)}</ol>
         <p className="install-dialog-note">{instructions.note}</p>
+        <InstallPaths dialog />
         {GOOGLE_PLAY_APP_URL && <a className="install-play-link" href={GOOGLE_PLAY_APP_URL} target="_blank" rel="noopener noreferrer"><Smartphone className="size-4" />Abrir en Google Play</a>}
         <DialogFooter><Button type="button" onClick={() => setInstructionsOpen(false)} className="min-h-11 rounded-full bg-[var(--accent-text)] text-white">Entendido</Button></DialogFooter>
       </DialogContent>
@@ -146,6 +147,23 @@ export function InstallNavButton() {
   return <button type="button" className="install-nav-button" onClick={() => void install()} disabled={busy} aria-label="Instalar DocenteTuc" title="Instalar DocenteTuc">
     <Download className="size-4" aria-hidden="true" /><span>Instalar app</span>
   </button>;
+}
+
+function InstallPaths({ dialog = false }: { dialog?: boolean }) {
+  return <div className={`install-paths${dialog ? " install-paths-dialog" : ""}`}>
+    <div className="install-path install-path-pwa">
+      <p className="install-path-title"><Download className="size-4" aria-hidden="true" />Instalación gratuita · PWA</p>
+      <p>Se instala desde tu navegador, sin costo ni cuenta de Google Play.</p>
+    </div>
+    <div className="install-path install-path-android">
+      <p className="install-path-title"><Smartphone className="size-4" aria-hidden="true" />App Android · prueba para testers</p>
+      <p>Acceso restringido a personas invitadas. No es la instalación gratuita de la PWA.</p>
+      <p className="install-path-links">
+        <a className="install-play-link" href={GOOGLE_PLAY_TESTING_URL} target="_blank" rel="noopener noreferrer">Ir a la prueba de Android<ExternalLink className="size-3.5" aria-hidden="true" /></a>
+        <span>¿Necesitás acceso? Escribí a <a href={ANDROID_TESTER_MAILTO}>{ANDROID_TESTER_SUPPORT_EMAIL}</a>.</span>
+      </p>
+    </div>
+  </div>;
 }
 
 export function InstallInvitation() {
@@ -168,6 +186,7 @@ export function InstallInvitation() {
         <li><Newspaper className="size-4" aria-hidden="true" />Noticias</li>
         <li><GraduationCap className="size-4" aria-hidden="true" />Capacitaciones</li>
       </ul>
+      <InstallPaths />
       <div className="install-actions">
         <button type="button" className="install-cta" onClick={() => void install()} disabled={busy}><Download className="size-4" aria-hidden="true" />Instalar DocenteTuc</button>
         <button type="button" className="install-help" onClick={openInstructions}>Cómo instalar</button>
