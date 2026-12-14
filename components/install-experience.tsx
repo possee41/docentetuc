@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import Image from "next/image";
+import { HorizontalBrandLogo } from "@/components/docentetuc-logo";
 import { BriefcaseBusiness, CalendarDays, Download, ExternalLink, GraduationCap, Newspaper, Smartphone, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -127,7 +127,7 @@ export function InstallExperienceProvider({ children }: { children: ReactNode })
     <Dialog open={instructionsOpen} onOpenChange={setInstructionsOpen}>
       <DialogContent className="install-dialog max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <div className="install-dialog-brand"><Image src="/brand/docentetuc-logo.webp" alt="DocenteTuc" width={1200} height={274} unoptimized className="install-dialog-brand-logo" /></div>
+          <div className="install-dialog-brand"><HorizontalBrandLogo className="install-dialog-brand-logo" alt="DocenteTuc" /></div>
           <DialogTitle>{instructions.title}</DialogTitle>
           <DialogDescription>Instalala como aplicación gratuita desde tu navegador para abrirla más rápido desde tu pantalla de inicio. No ocupa espacio como una app tradicional y usa las mismas funciones.</DialogDescription>
         </DialogHeader>
@@ -172,7 +172,7 @@ export function InstallInvitation() {
   return <section className="install-invitation" aria-labelledby="install-invitation-title">
     <button type="button" className="install-invitation-close" onClick={dismiss} aria-label="Cerrar invitación para instalar DocenteTuc"><X className="size-4" /></button>
     <div className="install-invitation-art" aria-hidden="true">
-      <Image src="/brand/docentetuc-logo.webp" alt="" width={1200} height={274} unoptimized className="install-invitation-logo" />
+      <HorizontalBrandLogo className="install-invitation-logo" alt="" />
       <span className="install-orb install-orb-a" /><span className="install-orb install-orb-b" />
       <span className="install-phone"><span /><span /></span>
     </div>

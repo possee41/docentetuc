@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
+import { HorizontalBrandLogo } from "@/components/docentetuc-logo";
 import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { sectionUrl } from "@/lib/app-navigation";
 import { cachedWeather } from "@/lib/home-context";
@@ -11,7 +12,7 @@ const WEATHER_CACHE_KEY = "docentetuc-weather-tucuman-v1";
 
 export function HomeBannerContext({ active = true }: { active?: boolean }) {
   return <div className="home-hero-context">
-    <p className="home-hero-brandline"><Image src="/brand/docentetuc-logo.webp" alt="DocenteTuc" width={1200} height={274} unoptimized className="home-hero-brand-logo" /></p>
+    <p className="home-hero-brandline"><HorizontalBrandLogo className="home-hero-brand-logo" alt="DocenteTuc" /></p>
     <h2 className="home-hero-greeting">Bienvenida a <em>DocenteTuc</em></h2>
     <p className="home-hero-sub">La plataforma integral de la docencia tucumana.</p>
     <p className="home-hero-lead">Información, herramientas y acompañamiento para tu desarrollo profesional docente en toda la provincia.</p>

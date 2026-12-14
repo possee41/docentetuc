@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import Image from "next/image";
 import { useRouter } from "next/navigation";
+import { HorizontalBrandLogo } from "@/components/docentetuc-logo";
 import { BookOpen, Bookmark, BriefcaseBusiness, Building2, CalendarDays, CircleUserRound, Compass, GraduationCap, Home, Menu, MessagesSquare, Newspaper, PanelLeftClose, Pin, Search, UserRound, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -77,7 +77,7 @@ export function AppSidebar({ view, onNavigate, pinned, onTogglePin, onHoverEnter
   return <Sidebar collapsible="offcanvas" className="dt-sidebar z-40 border-r border-white/10 text-white backdrop-blur-xl" onMouseEnter={isMobile ? undefined : onHoverEnter} onMouseLeave={isMobile ? undefined : onHoverLeave}>
     <SidebarHeader className="p-5 pt-[max(1.25rem,env(safe-area-inset-top))]">
       <div className="flex items-center gap-2">
-        <button type="button" onClick={() => navigate("inicio")} aria-label="Ir a Inicio" className="flex min-w-0 flex-1 items-center text-left"><Image src="/brand/docentetuc-logo.webp" alt="" width={1200} height={274} unoptimized className="dt-sidebar-brand-logo" /></button>
+        <button type="button" onClick={() => navigate("inicio")} aria-label="Ir a Inicio" className="flex min-w-0 flex-1 items-center text-left"><HorizontalBrandLogo className="dt-sidebar-brand-logo" alt="" /></button>
         <button type="button" onClick={onTogglePin} aria-label={pinned ? "Cerrar menú lateral" : "Fijar menú lateral abierto"} aria-pressed={pinned} className="hidden size-9 shrink-0 items-center justify-center rounded-lg text-white/80 hover:bg-white/15 md:inline-flex">{pinned ? <PanelLeftClose className="size-5" /> : <Pin className="size-5" />}</button>
         <button type="button" onClick={() => setOpenMobile(false)} aria-label="Cerrar menú" className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-white/80 hover:bg-white/15 md:hidden"><X className="size-5" /></button>
       </div>

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
+import { HorizontalBrandLogo } from "@/components/docentetuc-logo";
 import { BookOpen, CalendarDays, CloudSun, Compass, Home, MessagesSquare, Newspaper, Search } from "lucide-react";
 import { cachedWeather, parseCurrentWeather, WEATHER_CACHE_MS, type HomeWeather } from "@/lib/home-context";
 import type { AppView } from "@/lib/app-navigation";
@@ -29,7 +30,7 @@ function tucumanTime(now: Date) {
 
 export function TopbarBrand({ onHome }: { onHome: () => void }) {
   return <button type="button" className="topbar-brand" onClick={onHome} aria-label="Ir a Inicio">
-    <Image src="/brand/docentetuc-logo.webp" alt="" width={1200} height={274} unoptimized className="topbar-brand-logo" />
+    <HorizontalBrandLogo className="topbar-brand-logo" alt="" />
     <Image src="/brand/docentetuc-icono.webp" alt="" width={512} height={512} unoptimized className="topbar-brand-icon" />
   </button>;
 }

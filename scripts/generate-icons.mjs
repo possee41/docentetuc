@@ -68,7 +68,35 @@ await mkdir("android/app/src/main/res/mipmap-anydpi-v26", { recursive: true });
 await mkdir("android/app/src/main/res/drawable-nodpi", { recursive: true });
 
 // UI brand assets derived from the approved original PNGs (never redrawn as SVG).
-await writeFile("public/brand/docentetuc-logo.webp", await logoImage.clone().webp({ quality: 92, effort: 6 }).toBuffer());
+const logoPng = await logoImage.clone().png().toBuffer();
+await writeFile("public/brand/docentetuc-logo.webp", await sharp(logoPng).webp({ quality: 92, effort: 6 }).toBuffer());
+const logoDarkRaw = await sharp(logoPng).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+const darkPixels = Buffer.from(logoDarkRaw.data);
+const wordmarkStart = Math.round(278 * logoDarkRaw.info.width / 1200);
+let minLuminance = 1, maxLuminance = 0;
+for (let y = 0; y < logoDarkRaw.info.height; y += 1) {
+  for (let x = wordmarkStart; x < logoDarkRaw.info.width; x += 1) {
+    const i = (y * logoDarkRaw.info.width + x) * 4;
+    if (logoDarkRaw.data[i + 3] === 0) continue;
+    const l = (0.299 * logoDarkRaw.data[i] + 0.587 * logoDarkRaw.data[i + 1] + 0.114 * logoDarkRaw.data[i + 2]) / 255;
+    if (l < minLuminance) minLuminance = l;
+    if (l > maxLuminance) maxLuminance = l;
+  }
+}
+const darkLavender = [192, 171, 255];
+const paleLavender = [244, 236, 255];
+for (let y = 0; y < logoDarkRaw.info.height; y += 1) {
+  for (let x = wordmarkStart; x < logoDarkRaw.info.width; x += 1) {
+    const i = (y * logoDarkRaw.info.width + x) * 4;
+    if (logoDarkRaw.data[i + 3] === 0) continue;
+    const l = (0.299 * logoDarkRaw.data[i] + 0.587 * logoDarkRaw.data[i + 1] + 0.114 * logoDarkRaw.data[i + 2]) / 255;
+    const t = Math.max(0, Math.min(1, (l - minLuminance) / Math.max(0.0001, maxLuminance - minLuminance)));
+    darkPixels[i] = Math.round(darkLavender[0] + (paleLavender[0] - darkLavender[0]) * t);
+    darkPixels[i + 1] = Math.round(darkLavender[1] + (paleLavender[1] - darkLavender[1]) * t);
+    darkPixels[i + 2] = Math.round(darkLavender[2] + (paleLavender[2] - darkLavender[2]) * t);
+  }
+}
+await writeFile("public/brand/docentetuc-logo-dark.webp", await sharp(darkPixels, { raw: { width: logoDarkRaw.info.width, height: logoDarkRaw.info.height, channels: 4 } }).webp({ quality: 92, effort: 6 }).toBuffer());
 await writeFile("public/brand/docentetuc-icono.webp", await sharp(icon).resize(512, 512).webp({ quality: 92, effort: 6 }).toBuffer());
 
 // Browser, PWA, Apple and notification icons.

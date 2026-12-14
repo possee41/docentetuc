@@ -9,6 +9,7 @@ import { ArrowUpRight, Bookmark, BookmarkCheck, BookOpen, Check, ChevronDown, Ci
 import { COMMUNITY_REPORT_REASONS, type CommunityComment, type CommunityFeedSort, type CommunityPost } from "@/lib/community";
 import { publicAvatarAssetPath, type PublicAvatarId, type PublicProfile } from "@/lib/public-profile";
 import { AppSidebar, AppSidebarEdge, AppSidebarTrigger, useAppSidebarState } from "@/components/app-sidebar";
+import { HorizontalBrandLogo } from "@/components/docentetuc-logo";
 import { CommunityRulesCard } from "@/components/community-rules-card";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 
@@ -352,7 +353,7 @@ export function CommunityPhase3A() {
         <div className="flex min-w-0 items-center gap-2">
         <AppSidebarTrigger pinned={sidebar.pinned} open={sidebar.open} onTogglePin={sidebar.togglePin} />
         <a href="/" className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-full pr-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-600">
-          <Image src="/brand/docentetuc-logo.webp" alt="DocenteTuc" width={1200} height={274} unoptimized className="community-brand-logo" />
+          <HorizontalBrandLogo className="community-brand-logo" alt="DocenteTuc" variant="light" />
         </a>
         </div>
         <a href="/" className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-bold text-sky-800 hover:bg-sky-50"><Home className="size-4" /><span className="hidden sm:inline">Inicio</span><ArrowUpRight className="size-3.5" /></a>

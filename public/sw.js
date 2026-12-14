@@ -1,5 +1,5 @@
-const CACHE = "docentetuc-v11";
-const SHELL = ["/", "/manifest.webmanifest", "/brand/docentetuc-favicon.png", "/brand/docentetuc-icon-192.png", "/brand/docentetuc-icon-512.png", "/brand/docentetuc-maskable-512.png", "/brand/docentetuc-apple-touch.png", "/brand/docentetuc-notification-badge.png", "/brand/docentetuc-logo.webp", "/brand/docentetuc-icono.webp"];
+const CACHE = "docentetuc-v12";
+const SHELL = ["/", "/manifest.webmanifest", "/brand/docentetuc-favicon.png", "/brand/docentetuc-icon-192.png", "/brand/docentetuc-icon-512.png", "/brand/docentetuc-maskable-512.png", "/brand/docentetuc-apple-touch.png", "/brand/docentetuc-notification-badge.png", "/brand/docentetuc-logo.webp", "/brand/docentetuc-logo-dark.webp", "/brand/docentetuc-icono.webp"];
 self.addEventListener("install", (event) => event.waitUntil(caches.open(CACHE).then(async (cache) => {
   await Promise.all(SHELL.map(async (url) => {
     const response = await fetch(new Request(url, { cache: "reload" }));

@@ -254,6 +254,17 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
   background: #fbf7ff;
   box-shadow: 0 10px 22px -14px rgb(18 7 34 / .95), inset 0 0 0 1px rgb(255 255 255 / .65);
 }
+[data-theme="dark"] .dt-sidebar-brand-logo {
+  background: transparent;
+  box-shadow: none;
+}
+.dt-brand-logo-dark { display: none !important; }
+[data-theme="dark"] .dt-brand-logo-light { display: none !important; }
+[data-theme="dark"] .dt-brand-logo-dark { display: block !important; }
+@media (max-width: 767px) {
+  .topbar-brand .dt-brand-logo-light,
+  .topbar-brand .dt-brand-logo-dark { display: none !important; }
+}
 .dt-sidebar .text-xs { letter-spacing: .04em; }
 
 /* Barra superior de cristal cálido. */
@@ -375,14 +386,6 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
   height: 2.65rem;
   object-fit: contain;
   filter: drop-shadow(0 6px 12px rgb(74 47 174 / .18));
-}
-[data-theme="dark"] .home-hero-brand-logo {
-  height: 2.2rem;
-  padding: .28rem .45rem;
-  border-radius: .8rem;
-  background: #fbf7ff;
-  box-sizing: content-box;
-  filter: none;
 }
 .home-hero-greeting { color: var(--text-primary); font-size: clamp(1.9rem, 4.6vw, 3.25rem); font-weight: 700; line-height: 1.02; letter-spacing: -.045em; }
 [data-theme="dark"] .home-hero-greeting { color: #fff9ff; }
@@ -1062,14 +1065,6 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
   filter: drop-shadow(0 6px 12px rgb(74 47 174 / .16));
 }
 .topbar-brand-icon { display: none; width: 2.45rem; height: 2.45rem; flex: none; object-fit: contain; filter: drop-shadow(0 7px 14px rgb(74 47 174 / .25)); }
-[data-theme="dark"] .topbar-brand-logo {
-  height: 2.24rem;
-  padding: .35rem .45rem;
-  background: #fbf7ff;
-  box-sizing: content-box;
-  box-shadow: 0 8px 18px -14px #05020c;
-  filter: none;
-}
 .topbar-actions { display: flex; flex: none; align-items: center; gap: .4rem; margin-left: auto; }
 .topbar-icon-button { width: 2.7rem; height: 2.7rem; flex: none; border: 1px solid var(--border) !important; border-radius: 999px !important; background: rgb(255 253 255 / .7) !important; color: var(--text-secondary) !important; }
 .topbar-icon-button:hover { color: var(--accent-text) !important; background: var(--dt-lavender) !important; }
@@ -1191,13 +1186,6 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 /* Marca en acceso y comunidad. */
 .account-brand { display: flex; align-items: center; margin-bottom: .9rem; padding-bottom: .8rem; border-bottom: 1px solid var(--border); }
 .account-brand-logo { display: block; width: auto; max-width: 100%; height: 3rem; object-fit: contain; }
-[data-theme="dark"] .account-brand-logo {
-  height: 2.25rem;
-  padding: .42rem .6rem;
-  border-radius: .9rem;
-  background: #fbf7ff;
-  box-sizing: content-box;
-}
 
 @media (max-width: 1180px) {
   .topbar-context { display: none; }
@@ -1385,7 +1373,9 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
   box-shadow: 0 18px 34px -22px rgb(74 47 174 / .7), 0 0 0 1px rgb(255 255 255 / .78);
   transform: rotate(-2deg);
 }
-[data-theme="dark"] .install-invitation-logo { background: #fbf7ff; box-shadow: 0 18px 34px -20px #05020c; }
+[data-theme="dark"] .install-invitation-logo { background: transparent; box-shadow: none; }
+[data-theme="dark"] .install-invitation-art .install-phone { display: none; }
+[data-theme="dark"] .install-invitation-art .install-orb-b { opacity: .38; }
 .install-orb { position: absolute; border-radius: 999px; filter: blur(1px); }
 .install-orb-a { top: .6rem; left: .6rem; width: 4rem; height: 4rem; background: radial-gradient(circle at 36% 32%, #fff, #ffd9e8 65%, #d89be9); opacity: .85; }
 .install-orb-b { right: .8rem; bottom: .4rem; width: 3.2rem; height: 3.2rem; background: radial-gradient(circle at 36% 32%, #fff, #ffe2c8 62%, #f3a76f); opacity: .8; }
@@ -1422,13 +1412,6 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 /* Instalación asistida */
 .install-dialog-brand { display: flex; align-items: center; margin-bottom: .4rem; }
 .install-dialog-brand-logo { display: block; width: auto; max-width: 100%; height: 2.6rem; object-fit: contain; }
-[data-theme="dark"] .install-dialog-brand-logo {
-  height: 2rem;
-  padding: .35rem .55rem;
-  border-radius: .85rem;
-  background: #fbf7ff;
-  box-sizing: content-box;
-}
 .install-steps { display: grid; gap: .55rem; margin: .25rem 0; }
 .install-steps li { display: flex; align-items: flex-start; gap: .65rem; padding: .65rem; border: 1px solid var(--border); border-radius: 1rem; background: var(--surface-secondary); }
 .install-steps li > span { display: grid; width: 1.75rem; height: 1.75rem; flex: none; place-items: center; border-radius: 50%; color: #fff; background: linear-gradient(135deg, #6b4ee6, #9a4fb8); font-size: .72rem; font-weight: 900; }
