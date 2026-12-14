@@ -74,7 +74,7 @@ export async function listPublicNews(database: CommunityDatabase, params: URLSea
   if (home) {
     const excluded = (params.get("exclude") || "").split(",").filter(Boolean);
     if (excluded.length > 8 || excluded.some((id) => id.length > 240)) throw new RangeError("Filtro inválido.");
-    where += ` AND (n.featured=1 OR n.relevance IN ('importante','urgente')) AND ${publicPublishedAt}>=?`;
+    where += ` AND ${publicPublishedAt}>=?`;
     values.push(new Date(now.getTime() - HOME_NEWS_MAX_AGE_DAYS * 86_400_000).toISOString());
     if (excluded.length) { where += ` AND (n.origin_publication_id IS NULL OR n.origin_publication_id NOT IN (${excluded.map(() => "?").join(",")}))`; values.push(...excluded); }
     const rows = await database.prepare(`SELECT ${columns} ${publicFrom} WHERE ${where}

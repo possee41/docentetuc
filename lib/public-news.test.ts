@@ -111,6 +111,15 @@ test("Inicio entrega hasta cinco noticias vigentes, urgentes primero y sin dupli
   } finally { raw.close(); }
 });
 
+test("Inicio muestra la nota reciente aunque no esté destacada", async () => {
+  const { raw, database } = fixture();
+  try {
+    add(raw, "recent-ordinary");
+    const result = await listPublicNews(database, new URLSearchParams("home=1"), now);
+    assert.deepEqual(result.items.map((entry) => entry.id), ["recent-ordinary"]);
+  } finally { raw.close(); }
+});
+
 test("Inicio sin noticias editoriales conserva solo el banner original", async () => {
   const { raw, database } = fixture();
   try {
@@ -221,7 +230,7 @@ test("Noticias usa URL propia, menú e Inicio sin ocupar la navegación inferior
   const component = readFileSync(new URL("../components/public-news.tsx", import.meta.url), "utf8");
   assert.match(sidebar, /\["noticias", "Noticias"/);
   assert.match(app, /view === "noticias" \? <PublicNewsSection \/>/);
-  assert.match(app, /<HomeNewsCarousel name=/);
+  assert.match(app, /<HomeNewsCarousel/);
   assert.match(app, /<HomeLatestNews \/>/);
   assert.doesNotMatch(app, /\["inicio", "comunidad", "agenda", "perfil", "cuentas", "noticias"\]/);
   assert.match(component, /newsDetail: true/);

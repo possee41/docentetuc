@@ -54,8 +54,8 @@ export function AppSidebarEdge({ pinned, onEnter, onLeave }: { pinned: boolean; 
 export function AppSidebarTrigger({ pinned, open, onTogglePin }: { pinned: boolean; open: boolean; onTogglePin: () => void }) {
   const { openMobile, setOpenMobile } = useSidebar();
   return <>
-    <button type="button" onClick={() => setOpenMobile(!openMobile)} aria-label={openMobile ? "Cerrar menú" : "Abrir menú"} aria-expanded={openMobile} className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#062b55] md:hidden"><Menu className="size-5" /></button>
-    <button type="button" onClick={onTogglePin} aria-label={pinned ? "Cerrar menú lateral" : "Fijar menú lateral abierto"} aria-expanded={open} aria-pressed={pinned} className="hidden size-11 shrink-0 items-center justify-center rounded-xl border border-[#dce8e1] bg-white text-[#062b55] hover:bg-[#edf6fc] md:inline-flex"><Menu className="size-5" /></button>
+    <button type="button" onClick={() => setOpenMobile(!openMobile)} aria-label={openMobile ? "Cerrar menú" : "Abrir menú"} aria-expanded={openMobile} className="topbar-menu-trigger inline-flex size-11 shrink-0 items-center justify-center rounded-xl bg-white text-[#062b55] md:hidden"><Menu className="size-5" /></button>
+    <button type="button" onClick={onTogglePin} aria-label={pinned ? "Cerrar menú lateral" : "Fijar menú lateral abierto"} aria-expanded={open} aria-pressed={pinned} className="topbar-menu-trigger hidden size-11 shrink-0 items-center justify-center rounded-xl border border-[#dce8e1] bg-white text-[#062b55] hover:bg-[#edf6fc] md:inline-flex"><Menu className="size-5" /></button>
   </>;
 }
 
@@ -77,7 +77,7 @@ export function AppSidebar({ view, onNavigate, pinned, onTogglePin, onHoverEnter
   return <Sidebar collapsible="offcanvas" className="dt-sidebar z-40 border-r border-white/10 text-white backdrop-blur-xl" onMouseEnter={isMobile ? undefined : onHoverEnter} onMouseLeave={isMobile ? undefined : onHoverLeave}>
     <SidebarHeader className="p-5 pt-[max(1.25rem,env(safe-area-inset-top))]">
       <div className="flex items-center gap-2">
-        <button type="button" onClick={() => navigate("inicio")} className="flex min-w-0 flex-1 items-center gap-3 text-left"><Image src="/icon-192.png" alt="" width={48} height={48} unoptimized className="size-12 rounded-2xl shadow-sm" /><span><span className="block text-xl font-black">DocenteTuc</span><span className="block text-xs text-white/55">Información docente</span></span></button>
+        <button type="button" onClick={() => navigate("inicio")} className="flex min-w-0 flex-1 items-center gap-3 text-left"><Image src="/brand/docentetuc-mark.svg" alt="" width={48} height={48} unoptimized className="size-12 rounded-2xl shadow-sm" /><span><span className="block text-xl font-black">DocenteTuc</span><span className="block text-[9px] font-bold uppercase tracking-[.13em] text-white/55">Plataforma educativa<br />de Tucumán</span></span></button>
         <button type="button" onClick={onTogglePin} aria-label={pinned ? "Cerrar menú lateral" : "Fijar menú lateral abierto"} aria-pressed={pinned} className="hidden size-9 shrink-0 items-center justify-center rounded-lg text-white/80 hover:bg-white/15 md:inline-flex">{pinned ? <PanelLeftClose className="size-5" /> : <Pin className="size-5" />}</button>
         <button type="button" onClick={() => setOpenMobile(false)} aria-label="Cerrar menú" className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-white/80 hover:bg-white/15 md:hidden"><X className="size-5" /></button>
       </div>

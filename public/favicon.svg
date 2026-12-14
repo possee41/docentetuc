@@ -1,1 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#17362d"/><path d="M18 18h18c8 0 14 6 14 14s-6 14-14 14H18V18Zm10 8v12h8a6 6 0 1 0 0-12h-8Z" fill="#d9f36a"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="DocenteTuc">
+  <defs>
+    <linearGradient id="dt-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6f46dc"/>
+      <stop offset=".52" stop-color="#9b5ee8"/>
+      <stop offset="1" stop-color="#d884c4"/>
+    </linearGradient>
+    <radialGradient id="dt-glow" cx=".24" cy=".14" r=".82">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".38"/>
+      <stop offset=".55" stop-color="#ffffff" stop-opacity=".06"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="dt-soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="118" fill="url(#dt-bg)"/>
+  <rect width="512" height="512" rx="118" fill="url(#dt-glow)"/>
+  <path d="M 290.4 419.3 L 302.1 409.8 L 310.8 402.0 L 314.0 396.2 L 312.9 386.9 L 309.7 375.6 L 307.7 362.2 L 308.7 353.7 L 315.3 348.5 L 315.5 341.4 L 308.3 334.9 L 306.0 331.0 L 310.4 325.9 L 328.5 308.3 L 341.1 292.7 L 360.1 256.1 L 365.1 242.1 L 367.5 232.5 L 372.0 220.2 L 378.4 212.5 L 382.3 206.0 L 386.8 199.8 L 396.3 195.1 L 400.7 188.4 L 406.0 119.5 L 394.1 119.1 L 386.5 117.5 L 378.7 114.2 L 359.1 113.9 L 344.0 117.2 L 332.7 121.6 L 324.3 121.9 L 310.3 120.1 L 286.9 108.6 L 275.6 103.5 L 266.4 96.4 L 257.0 91.4 L 250.4 90.4 L 229.7 94.8 L 222.7 94.2 L 210.4 91.6 L 202.7 93.0 L 198.8 97.7 L 193.6 104.9 L 186.1 114.1 L 178.7 120.2 L 170.0 121.9 L 163.0 121.9 L 153.1 120.6 L 142.3 119.7 L 130.1 119.4 L 128.5 126.3 L 124.0 133.1 L 116.1 141.0 L 111.3 151.0 L 110.6 160.6 L 112.8 168.7 L 117.3 173.0 L 135.9 176.6 L 153.9 189.1 L 164.7 199.1 L 166.6 207.7 L 165.6 230.8 L 164.2 240.6 L 155.4 248.4 L 148.9 256.5 L 134.9 270.1 L 125.3 280.3 L 116.8 288.2 L 111.3 292.8 L 107.5 296.8 L 106.0 305.9 L 128.1 310.5 L 136.6 313.1 L 137.5 322.1 L 139.5 330.0 L 141.2 340.0 L 147.0 355.5 L 156.1 372.3 L 164.4 382.2 L 185.7 402.2 L 196.5 411.5 L 202.6 414.7 L 208.5 419.2 L 216.5 421.6 L 223.6 421.1 L 232.2 415.4 L 236.7 410.1 L 248.0 405.4 L 253.2 405.6 L 257.6 407.9 L 262.6 413.2 L 270.7 417.0 L 290.4 419.3 Z" fill="#ffffff" fill-opacity=".14" stroke="#ffffff" stroke-opacity=".12" stroke-width="3"/>
+  <path d="M170 170 V342 M170 170 H230 C272 170 294 202 294 256 C294 310 272 342 230 342 H170"
+        fill="none" stroke="#ffffff" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M330 184 H438 M384 184 V342" fill="none" stroke="#ffffff" stroke-width="38" stroke-linecap="round"/>
+  <rect x="8" y="8" width="496" height="496" rx="111" fill="none" stroke="#ffffff" stroke-opacity=".18" stroke-width="2"/>
+</svg>

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { Bell, BookOpen, BriefcaseBusiness, Building2, CalendarDays, ChevronRight, CircleUserRound, Clock3, Compass, Download, ExternalLink, GraduationCap, Home, Mail, MapPin, MessagesSquare, Moon, Phone, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, Sun, SunMoon, WifiOff, X } from "lucide-react";
+import { Bell, BookOpen, BriefcaseBusiness, CalendarDays, ChevronRight, CircleUserRound, Clock3, Compass, Download, ExternalLink, GraduationCap, Home, Mail, MapPin, MessagesSquare, Moon, Newspaper, Phone, RefreshCw, Search, SlidersHorizontal, Sparkles, Star, Sun, SunMoon, WifiOff, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,7 +29,7 @@ import { designationRoleFromTitle, isEligibleForPersonalizedHome, isEligibleMatc
 import { isGeneralNotice } from "@/lib/notice-classification";
 import type { MatchResult } from "@/lib/matching";
 import { safeDate } from "@/lib/safe-date";
-import { canScheduleTrainingReminder, isClosingSoon, isUrgentOpening, openingCountdown, parseTrainingMetadata, removeRedundantCourseFallbacks, summaryText, trainingReminderKey } from "@/lib/training";
+import { canScheduleTrainingReminder, isClosingSoon, isFdciUpcomingOpening, isUrgentOpening, openingCountdown, parseTrainingMetadata, removeRedundantCourseFallbacks, summaryText, trainingReminderKey } from "@/lib/training";
 import { calendarDayDistance, compareHomePriority, homePriority, homeTrainingEnrollmentRank, registrationState } from "@/lib/home-dashboard";
 import { DESIGNATION_STATUSES, designationFacts } from "@/lib/designations";
 import { TUCUMAN_CIRCUITS } from "@/lib/circuits";
@@ -48,6 +48,7 @@ import { privateLoadFailure } from "@/lib/private-load-failure";
 import type { InstallationSecurity, PrivateAccessStatus } from "@/lib/private-access-state";
 import { Agenda, ManualEventDialog } from "@/components/teacher-agenda";
 import { HomeNewsCarousel } from "@/components/home-banner-context";
+import { HomeFdciOpenings } from "@/components/home-fdci-openings";
 import { PublicProfileSection } from "@/components/public-profile-section";
 import { AccountSignInSection } from "@/components/account-sign-in-section";
 import { GoogleAccountPhoto } from "@/components/google-account-photo";
@@ -61,6 +62,7 @@ import { enrollmentForDisplay, isFinishedTrainingForDisplay, matchProfileFromUse
 import type { PublicationSearchKind } from "@/lib/publication-search";
 import { HomeLatestNews, PublicNewsSection } from "@/components/public-news";
 import { AppSidebar, AppSidebarEdge, AppSidebarTrigger, navigation, useAppSidebarState } from "@/components/app-sidebar";
+import { PrimaryNavigation, TopbarBrand, TopbarContext, TopbarSearch } from "@/components/app-topbar";
 import type { AppView as View } from "@/components/app-sidebar";
 import { deviceRequestHeaders } from "@/lib/device-user";
 import { filterForNavigation, sectionUrl, shouldRevalidateAccount, viewFromSection } from "@/lib/app-navigation";
@@ -151,7 +153,7 @@ const lifecycleLabel = (status: ReturnType<typeof publicationLifecycle>) => ({ A
 
 export default function DocenteApp({ initialSection }: { initialSection?: string }) {
   const router = useRouter();
-  const sidebar = useAppSidebarState(true);
+  const sidebar = useAppSidebarState(false);
   const [, refreshTime] = useState(0);
   useEffect(() => {
     const tick = () => refreshTime((value) => value + 1);
@@ -470,6 +472,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   const relevantTraining = (publication: Publication) => publication.kind === "capacitacion" && matchProfile ? isEligibleForPersonalizedHome(publicationForMatch(publication), matchProfile) : false;
 
   function filteredPublications(search = query) {
+    const now = new Date();
     const trainingCompare = (a: Publication, b: Publication) => {
       const opening = (item: Publication) => Date.parse(parseTrainingMetadata(item.metadata)?.registrationOpensAt || "") || Number.MAX_SAFE_INTEGER;
       const rank = (item: Publication) => isFinishedTrainingForDisplay(item)
@@ -481,7 +484,6 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
       return rank(a) - rank(b) || Number(relevantTraining(b)) - Number(relevantTraining(a)) || matchResult(b).score - matchResult(a).score || opening(a) - opening(b);
     };
     if (filter === "para-mi" && (view === "vacantes" || view === "capacitaciones" && !trainingPilot.enabled)) {
-      const now = new Date();
       const current = personalized.items.filter((item) => view === "vacantes"
         ? ["ACTIVE", "UPCOMING"].includes(publicationLifecycleForUI(item, now))
         : !isFinishedTrainingForDisplay(item, now) && ["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForUI(item, now)));
@@ -490,6 +492,9 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     let items = (view === "vacantes" ? simeCatalog.items : view === "capacitaciones" ? trainingPilot.publications : displayedData?.publications || []).filter(item => !officialMetadata(item)?.canonicalId || resolveOfficialAlias(item, data?.publications || []).id === item.id);
     if (view === "vacantes") items = items.filter((item) => hasOfficialTopic(item, "INSCRIPCION_SIME") || item.source === "SIME" && hasOfficialTopic(item, "CLASIFICACION_PENDIENTE"));
     if (view === "capacitaciones") items = removeRedundantCourseFallbacks(items.filter((item) => item.kind === "capacitacion"));
+    // FDCI is manual: the public catalogue only shows verified future pre-registration openings.
+    // Historical and finished records stay in the database for administrative use.
+    if (view === "capacitaciones") items = items.filter((item) => trainingPlatform(item.source) !== "fdci" || isFdciUpcomingOpening(item, now));
     if (view === "junta") items = items.filter((item) => item.kind === "junta");
     if (view === "informacion") items = items.filter((item) => item.kind === "informacion");
     if (view === "guardados") items = items.filter((item) => savedMap.has(item.id));
@@ -597,6 +602,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
   }).map((notice) => notice.publication_id)).size;
   const items = view === "inicio" ? [] : filteredPublications();
   const hasTrainingTerritoryData = trainingPublications.some((item) => item.kind === "capacitacion" && trainingPlatform(item.source) === "fdci" && item.circuit && item.circuit !== "UNKNOWN");
+  const trainingCatalogHasFdci = trainingPublications.some((item) => item.kind === "capacitacion" && trainingPlatform(item.source) === "fdci");
   const designationMap = officialSavedLookup(data?.designations || [], data?.publications || []);
   const roleOptions = [...new Set((data?.publications || []).filter((item) => item.kind === "vacante").map((item) => designationFacts(item).role).filter(Boolean))].slice(0, 80);
   const navigateToView = (target: View, term = "", archiveKind: PublicationSearchKind = "all") => {
@@ -615,28 +621,43 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
       <SidebarInset className="min-w-0 bg-[#f4f7f5] text-[var(--foreground)]">
         <AppBackground>
         <a href="#contenido-principal" className="dt-skip-link">Saltar al contenido principal</a>
-        <AppHeader className="mobile-topbar min-h-20 gap-3 border-[#dce8e1] px-4 md:px-8">
-          <AppSidebarTrigger pinned={sidebar.pinned} open={sidebar.open} onTogglePin={sidebar.togglePin} />
-          {view === "inicio" ? <div className="flex min-w-0 flex-1 items-center gap-3"><Image src="/icon-192.png" alt="" width={40} height={40} unoptimized className="size-10 shrink-0 rounded-xl md:hidden" /><span className="hidden font-black text-[#062b55] min-[410px]:inline md:hidden">DocenteTuc</span></div> : !["cargo", "busqueda", "noticias", "vacantes", "perfil", "cuentas", "padrones"].includes(view) ? <div className="relative min-w-0 max-w-2xl flex-1"><Search className="absolute left-4 top-1/2 size-4 -translate-y-1/2 text-[#52708c]" /><Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={view === "capacitaciones" ? "Buscar capacitaciones" : "Buscar en esta sección"} placeholder={view === "capacitaciones" ? "Buscar capacitaciones..." : "Buscar en esta sección..."} className="h-12 rounded-2xl border-[#c8e1f1] bg-white pl-11 shadow-sm" />{query && <button aria-label="Limpiar búsqueda" onClick={() => setQuery("")} className="absolute right-3 top-1/2 -translate-y-1/2 p-2"><X className="size-4" /></button>}</div> : <div className="min-w-0 flex-1" />}
-          <Button onClick={() => setView("busqueda")} size="icon" variant="outline" className="size-11 shrink-0 rounded-xl border-[#dce8e1] bg-white" aria-label="Abrir buscador global"><Search className="size-5" /></Button>
-          {installPrompt && <Button onClick={install} variant="outline" className="hidden h-11 rounded-xl border-[#bdd0c6] bg-white sm:flex"><Download className="size-4" />Instalar</Button>}
-          {view === "inicio" && accountPhoto.authenticated && <Button onClick={() => setView("cuentas")} size="icon" variant="outline" aria-label="Ir a Cuentas y accesos" className="size-11 shrink-0 rounded-full border-[#dce8e1] bg-white p-0"><GoogleAccountPhoto src={accountPhoto.image} /></Button>}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button size="icon" variant="outline" className="dt-theme-trigger size-11 rounded-xl border-[#dce8e1] bg-white" aria-label={`Tema: ${theme === "auto" ? "automático" : theme === "dark" ? "oscuro" : "claro"}`}>
-                {theme === "auto" ? <SunMoon className="size-5" /> : resolvedTheme === "dark" ? <Moon className="size-5" /> : <Sun className="size-5" />}
+        <AppHeader className="app-topbar topbar-shell">
+          <div className="topbar-main">
+            <AppSidebarTrigger pinned={sidebar.pinned} open={sidebar.open} onTogglePin={sidebar.togglePin} />
+            <TopbarBrand onHome={() => navigateToView("inicio")} />
+            <div className="topbar-wordmark" aria-hidden="true"><span>DocenteTuc</span><small>Tu espacio docente, más cerca, más simple.</small></div>
+            <div className="topbar-actions">
+              <TopbarContext />
+              {installPrompt && <Button onClick={install} variant="outline" className="topbar-install"><Download className="size-4" />Instalar</Button>}
+              <Button onClick={() => setView("cuentas")} size="icon" variant="outline" aria-label="Cuenta y accesos" className="topbar-icon-button">
+                {accountPhoto.authenticated ? <GoogleAccountPhoto src={accountPhoto.image} /> : <CircleUserRound className="size-5" />}
               </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="dt-theme-menu min-w-48 rounded-xl">
-              <DropdownMenuLabel>Tema de DocenteTuc</DropdownMenuLabel>
-              <DropdownMenuRadioGroup value={theme} onValueChange={(value) => changeTheme(parseThemePreference(value))}>
-                <DropdownMenuRadioItem value="auto"><SunMoon className="mr-2 size-4" />Automático <span className="ml-auto text-[10px] font-semibold text-[var(--text-muted)]">hora local</span></DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="light"><Sun className="mr-2 size-4" />Claro</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="dark"><Moon className="mr-2 size-4" />Oscuro</DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button onClick={() => { setView("alertas"); setQuery(""); }} size="icon" variant="outline" className="relative size-11 rounded-xl border-[#dce8e1] bg-white"><Bell className="size-5" />{unread > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[#ee6a4b] px-1 text-[10px] font-bold text-white">{unread > 9 ? "9+" : unread}</span>}<span className="sr-only">Alertas relevantes no leídas</span></Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="icon" variant="outline" className="topbar-icon-button dt-theme-trigger" aria-label={`Tema: ${theme === "auto" ? "automático" : theme === "dark" ? "oscuro" : "claro"}`}>
+                    {theme === "auto" ? <SunMoon className="size-5" /> : resolvedTheme === "dark" ? <Moon className="size-5" /> : <Sun className="size-5" />}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="dt-theme-menu min-w-48 rounded-xl">
+                  <DropdownMenuLabel>Tema de DocenteTuc</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup value={theme} onValueChange={(value) => changeTheme(parseThemePreference(value))}>
+                    <DropdownMenuRadioItem value="auto"><SunMoon className="mr-2 size-4" />Automático <span className="ml-auto text-[10px] font-semibold text-[var(--text-muted)]">hora local</span></DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="light"><Sun className="mr-2 size-4" />Claro</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="dark"><Moon className="mr-2 size-4" />Oscuro</DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button onClick={() => { setView("alertas"); setQuery(""); }} size="icon" variant="outline" className="topbar-icon-button relative">
+                <Bell className="size-5" />{unread > 0 && <span className="topbar-unread">{unread > 9 ? "9+" : unread}</span>}<span className="sr-only">Alertas relevantes no leídas</span>
+              </Button>
+            </div>
+          </div>
+          <div className="topbar-subbar">
+            <PrimaryNavigation active={view} onNavigate={navigateToView} />
+            {!["inicio", "cargo", "busqueda", "noticias", "vacantes", "perfil", "cuentas", "padrones"].includes(view)
+              ? <div className="topbar-section-search"><Search className="size-4" aria-hidden="true" /><Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={view === "capacitaciones" ? "Buscar capacitaciones" : "Buscar en esta sección"} placeholder={view === "capacitaciones" ? "Buscar capacitaciones..." : "Buscar en esta sección..."} />{query && <button aria-label="Limpiar búsqueda" onClick={() => setQuery("")}><X className="size-4" /></button>}</div>
+              : <TopbarSearch onOpen={() => setView("busqueda")} />}
+          </div>
         </AppHeader>
 
         {offline && <div className="flex items-center justify-center gap-2 bg-[#fff3dd] px-4 py-2 text-sm font-semibold text-[#7d541b]"><WifiOff className="size-4" />Sin conexión. Podés consultar la última información cargada.</div>}
@@ -683,7 +704,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
                : filter === "para-mi" && (view === "vacantes" || view === "capacitaciones") && !items.length && (personalized.loading || personalized.nextCursor || personalized.totalMatches > 0 || personalized.error || !profile || personalized.profileRequired) ? null
                : view === "vacantes" && filter !== "para-mi" && !items.length && (simeCatalog.nextCursor || simeCatalog.error) ? null
                 : view === "vacantes" && filter !== "para-mi" && !items.length && (simeCatalog.nextCursor || simeCatalog.error) ? null
-                : <PublicationList items={items} sync={data?.sync || []} loading={loading || view === "capacitaciones" && trainingCatalog.loading || personalized.loading && filter === "para-mi" && !items.length || simeCatalog.loading && view === "vacantes" && filter !== "para-mi" && !items.length} savedMap={savedMap} reminderMap={reminderMap} matchResult={matchResult} onOpen={openPublication} onRemind={setReminderPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} emptyContext={view === "capacitaciones" ? trainingSource === "platform:fdci" ? "FDCI" : trainingSource === "platform:infod" ? "INFoD" : trainingSource === "platform:cenet" ? "CeNET / INET" : "las plataformas seleccionadas" : "esta búsqueda"} onClearFilters={() => { setTrainingSource("todas"); setTrainingDate(""); setTrainingCircuit("todos"); setTrainingCompatibility("todas"); setJuntaFilter("todas"); setCharacter("todos"); setFilter("todas"); setDesignationQuery(""); setQuery(""); }} />}
+                : <PublicationList items={items} sync={data?.sync || []} loading={loading || view === "capacitaciones" && trainingCatalog.loading || personalized.loading && filter === "para-mi" && !items.length || simeCatalog.loading && view === "vacantes" && filter !== "para-mi" && !items.length} savedMap={savedMap} reminderMap={reminderMap} matchResult={matchResult} onOpen={openPublication} onRemind={setReminderPublication} onSave={(item, enabled) => void mutateSaved("save", item, enabled)} emptyContext={view === "capacitaciones" ? trainingSource === "platform:fdci" || (trainingSource === "todas" && trainingCatalogHasFdci) ? "FDCI" : trainingSource === "platform:infod" ? "INFoD" : trainingSource === "platform:cenet" ? "CeNET / INET" : "las plataformas seleccionadas" : "esta búsqueda"} onClearFilters={() => { setTrainingSource("todas"); setTrainingDate(""); setTrainingCircuit("todos"); setTrainingCompatibility("todas"); setJuntaFilter("todas"); setCharacter("todos"); setFilter("todas"); setDesignationQuery(""); setQuery(""); }} />}
             {view === "vacantes" && filter !== "para-mi" && <div role="status" className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface-primary)] p-4 text-sm text-[var(--text-secondary)]">
               {simeCatalog.loading ? "Consultando publicaciones oficiales de SIME…" : simeCatalog.error || (simeCatalog.nextCursor ? `Revisados ${simeCatalog.scanned} registros de SIME. Hay más publicaciones por examinar.` : `Catálogo SIME recorrido: ${simeCatalog.scanned} registros examinados.`)}
               <p className="mt-2">{simeSyncStatus?.last_successful_sync_at ? <>Último éxito registrado: <time dateTime={simeSyncStatus.last_successful_sync_at}>{new Date(simeSyncStatus.last_successful_sync_at).toLocaleString("es-AR", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Argentina/Buenos_Aires" })}</time>{simeSyncStatus.sync_status && simeSyncStatus.sync_status !== "OK" ? " · La actualización más reciente está incompleta; se conservan los datos anteriores." : ""}</> : "No hay una sincronización exitosa completa registrada; se conservan los registros disponibles."}</p>
@@ -702,7 +723,7 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
         </main>
 
         {aiMode === "closed" && !reminderPublication && <AIWidget onOpen={() => openAI({ type: view === "cuentas" ? "perfil" : view, title: viewTitles[view][0] })} />}
-        <BottomNavigation items={navigation.filter(([id]) => ["inicio", "cargo", "agenda", "perfil", "cuentas"].includes(id)).map(([id, label, icon]) => ({ id, label: id === "cuentas" ? "Cuenta" : id === "perfil" ? "Perfil" : id === "cargo" ? "Cargo" : label, icon }))} active={view} onNavigate={(id) => navigateToView(id as View)} />
+        <BottomNavigation items={navigation.filter(([id]) => ["inicio", "busqueda", "cargo", "agenda", "perfil"].includes(id)).map(([id, label, icon]) => ({ id, label: id === "busqueda" ? "Buscar" : id === "perfil" ? "Perfil" : id === "cargo" ? "Cargo" : label, icon }))} active={view} onNavigate={(id) => navigateToView(id as View)} />
         </AppBackground>
       </SidebarInset>
 
@@ -907,12 +928,11 @@ function OfficialBoardSection({ view, publications, query, junta, setJunta, onOp
 type DashboardProps = { data: AppData | null; profile?: Profile; savedMap: Map<string, Saved>; reminderMap: Map<string, TrainingReminder>; matches: (item: Publication) => boolean; matchResult: (item: Publication) => MatchResult; isEligible?: (item: Publication) => boolean; onOpen: (item: Publication) => void; onRemind: (item: Publication) => void; onView: (view: View, query?: string) => void; loading: boolean; error: string };
 
 const homeShortcuts: { label: string; caption: string; icon: typeof Home; view: View; image: string; query?: string }[] = [
-  { label: "Conseguir cargo", caption: "El paso a paso, de la inscripción al acto", icon: Compass, view: "cargo", image: "designaciones" },
-  { label: "Capacitaciones", caption: "Cursos y aperturas", icon: GraduationCap, view: "capacitaciones", image: "capacitaciones" },
+  { label: "Conseguir cargo", caption: "El recorrido completo", icon: Compass, view: "cargo", image: "designaciones" },
+  { label: "Noticias", caption: "Actualidad revisada", icon: Newspaper, view: "noticias", image: "novedades" },
+  { label: "Agenda", caption: "Tus fechas y recordatorios", icon: CalendarDays, view: "agenda", image: "agenda" },
   { label: "Padrones", caption: "Listados y puntajes", icon: BookOpen, view: "padrones", image: "padrones" },
-  { label: "Agenda", caption: "Tus fechas", icon: CalendarDays, view: "agenda", image: "agenda" },
-  { label: "Novedades", caption: "Comunicados recientes", icon: Bell, view: "comunicados", image: "novedades" },
-  { label: "Información útil", caption: "Trámites y organismos", icon: Building2, view: "informacion", image: "informacion" },
+  { label: "Comunidad", caption: "Preguntá y compartí", icon: MessagesSquare, view: "comunidad", image: "comunidad" },
 ];
 
 function Dashboard({ data, profile, savedMap, reminderMap, matches, matchResult, isEligible, onOpen, onRemind, onView, loading, error }: DashboardProps) {
@@ -983,8 +1003,19 @@ function Dashboard({ data, profile, savedMap, reminderMap, matches, matchResult,
   return <div className="daily-home">
     <header className="home-hero">
       <div className="home-hero-top"><h1 className="sr-only">DocenteTuc · Tu información educativa en un solo lugar</h1></div>
-      <HomeNewsCarousel name={profile?.name} excludedOriginIds={[...primaryHomeIds].filter((id): id is string => typeof id === "string")} />
+      <HomeNewsCarousel excludedOriginIds={[...primaryHomeIds].filter((id): id is string => typeof id === "string")} />
     </header>
+    <div className="home-wave" aria-hidden="true"><svg viewBox="0 0 1440 90" preserveAspectRatio="none"><path d="M0 50 C240 92 470 10 720 40 C970 70 1200 8 1440 38 L1440 90 L0 90 Z" /></svg></div>
+    <section id="home-accesos" className="home-shortcuts" aria-labelledby="home-shortcuts-title"><div className="home-section-title"><div><p>ACCESOS PRINCIPALES</p><h2 id="home-shortcuts-title">Explorá la plataforma</h2></div></div><div className="home-shortcut-grid">{visibleHomeShortcuts.map(({ label, caption, icon: Icon, view, image, query }) => <button key={label} type="button" className={`home-shortcut home-shortcut-${image}`} onClick={() => onView(view, query)}><span className="home-shortcut-icon"><Icon className="size-6" aria-hidden="true" /></span><span className="home-shortcut-copy"><strong>{label}</strong><small>{caption}</small></span><ChevronRight className="home-shortcut-arrow size-4" aria-hidden="true" /></button>)}</div></section>
+
+    <div className="home-feature-grid">
+      <section className="home-resources" aria-labelledby="home-resources-title">
+        <span className="home-resources-art" aria-hidden="true"><BookOpen className="size-10" /><i /><i /><i /></span>
+        <div><p className="home-kicker">RECURSOS</p><h2 id="home-resources-title">Recursos para tu tarea docente</h2><p>Capacitaciones, materiales y orientaciones para acompañar tu práctica todos los días.</p><div className="home-resources-actions"><button type="button" onClick={() => onView("capacitaciones")}>Capacitaciones <ChevronRight className="size-4" /></button><button type="button" onClick={() => onView("informacion")}>Información útil <ChevronRight className="size-4" /></button></div></div>
+      </section>
+      <HomeFdciOpenings items={publications} onOpen={onOpen} onView={onView} loading={loading} />
+    </div>
+
     <section className="home-section home-for-you"><div className="home-section-title"><div><p>IMPORTANTE PARA VOS</p><h2>Oportunidades a tu medida</h2></div><button onClick={() => onView("capacitaciones")}>Ver oportunidades <ChevronRight className="size-4" /></button></div>
       {loading ? <HomeSkeleton /> : <>
         {nextTraining && nextMetadata && <div className="home-next-registration"><button className="home-next-main" onClick={() => onOpen(nextTraining)}><span className="home-next-eyebrow">{priorityLabel(nextTraining)}</span><strong>{nextTraining.title}</strong><small>{nextTraining.source}</small><span className="home-next-dates">📅 Abre: {dateLabel(nextMetadata.registrationOpensAt || null, Boolean(nextMetadata.registrationHasTime))}{nextMetadata.registrationClosesAt ? ` · Cierra: ${dateLabel(nextMetadata.registrationClosesAt, true)}` : ""}</span>{nextMatch?.status !== "unconfigured" && nextMatch?.score != null && <span className="home-match">{nextMatch.score}% compatible con tu perfil</span>}</button><div className="home-next-actions"><button onClick={() => onOpen(nextTraining)}>{enrollmentForUI(nextTraining, now) === "ABIERTA" ? "Inscribirme" : "Ver curso"}</button>{canScheduleTrainingReminder(nextMetadata, nextTraining.status, nextTraining.normalized_status, now) && <button onClick={() => onRemind(nextTraining)}><Bell className="size-4" />{reminderMap.has(trainingReminderKey(nextMetadata)) ? "Avisos activos" : "Avisarme"}</button>}</div>{upcoming.length > 1 && <button className="home-next-more" onClick={() => onView("capacitaciones")}>{upcoming.length - 1} {upcoming.length === 2 ? "inscripción más próxima en Inicio" : "inscripciones más próximas en Inicio"} <ChevronRight className="size-4" /></button>}</div>}
@@ -993,11 +1024,9 @@ function Dashboard({ data, profile, savedMap, reminderMap, matches, matchResult,
       </>}
     </section>
 
-    <section className="home-shortcuts" aria-labelledby="home-shortcuts-title"><div className="home-section-title"><div><p>ACCESOS RÁPIDOS</p><h2 id="home-shortcuts-title">Todo lo que necesitás</h2></div></div><div className="home-shortcut-grid">{visibleHomeShortcuts.map(({ label, caption, icon: Icon, view, image, query }) => <button key={label} type="button" className={`home-shortcut home-shortcut-${image}`} onClick={() => onView(view, query)}><span className="home-shortcut-icon"><Icon className="size-6" aria-hidden="true" /></span><span className="home-shortcut-copy"><strong>{label}</strong><small>{caption}</small></span><ChevronRight className="home-shortcut-arrow size-4" aria-hidden="true" /></button>)}</div></section>
-
-    <button type="button" onClick={() => onView("comunidad")} className="home-section flex w-full items-center gap-4 rounded-2xl p-4 text-left transition hover:border-sky-200 hover:shadow-sm sm:p-5">
-      <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-sky-100 text-sky-700"><MessagesSquare className="size-6" aria-hidden="true" /></span>
-      <span className="min-w-0 flex-1"><span className="block text-xs font-black uppercase tracking-[.14em] text-sky-700">Comunidad Docente</span><span className="mt-1 block font-extrabold text-[var(--text-primary)]">Preguntá, compartí y ayudá a otros docentes</span><span className="mt-1 block text-sm text-[var(--text-muted)]">Conversaciones y respuestas sobre docencia.</span></span><ChevronRight className="size-5 shrink-0 text-sky-700" aria-hidden="true" />
+    <button type="button" onClick={() => onView("comunidad")} className="home-section flex w-full items-center gap-4 rounded-2xl p-4 text-left transition hover:border-[var(--dt-lilac)] hover:shadow-sm sm:p-5">
+      <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]"><MessagesSquare className="size-6" aria-hidden="true" /></span>
+      <span className="min-w-0 flex-1"><span className="block text-xs font-black uppercase tracking-[.14em] text-[var(--accent-text)]">Comunidad Docente</span><span className="mt-1 block font-extrabold text-[var(--text-primary)]">Preguntá, compartí y ayudá a otros docentes</span><span className="mt-1 block text-sm text-[var(--text-muted)]">Conversaciones y respuestas sobre docencia.</span></span><ChevronRight className="size-5 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
     </button>
 
     <section className="home-section home-today"><div className="home-section-title"><div><p>RESUMEN DEL DÍA</p><h2>Hoy en tu actividad docente</h2></div></div><div className="home-summary"><button onClick={() => onView("agenda")}><CalendarDays className="size-5" /><span><strong>{todayEvents}</strong> {todayEvents === 1 ? "evento" : "eventos"}</span><ChevronRight className="size-4" /></button><button onClick={() => onView("vacantes")}><BriefcaseBusiness className="size-5" /><span><strong>{vacancies.length}</strong> oportunidades compatibles en Inicio</span><ChevronRight className="size-4" /></button><button onClick={() => onView("alertas")}><Bell className="size-5" /><span><strong>{unread.length}</strong> {unread.length === 1 ? "alerta relevante" : "alertas relevantes"}</span><ChevronRight className="size-4" /></button></div></section>
@@ -1132,7 +1161,7 @@ function DesignationEmptyState({ profileRequired, sourceUnavailable, sourceVerif
 }
 
 function PublicationList({ items, sync, loading, savedMap, reminderMap, matchResult, onOpen, onSave, onRemind, emptyContext, onClearFilters }: { items: Publication[]; sync: SyncStatus[]; loading: boolean; savedMap: Map<string, Saved>; reminderMap: Map<string, TrainingReminder>; matchResult: (item: Publication) => MatchResult; onOpen: (item: Publication) => void; onSave: (item: Publication, enabled: boolean) => void; onRemind: (item: Publication) => void; emptyContext: string; onClearFilters: () => void }) {
-  if (loading) return <LoadingCards />; if (!items.length) return <div className="grid min-h-52 place-items-center rounded-3xl border border-dashed border-[var(--border)] bg-[var(--surface-primary)] p-6 text-center"><div><h2 className="font-bold text-[var(--text-primary)]">{emptyContext === "las plataformas seleccionadas" ? "No encontramos resultados" : `No encontramos resultados de ${emptyContext}`}</h2><p className="mt-1 text-sm text-[var(--text-secondary)]">Puede que los filtros actuales estén limitando la búsqueda. La información menos compatible sigue disponible en Ver todas.</p><Button variant="outline" onClick={onClearFilters} className="mt-4 min-h-10 rounded-xl">Quitar filtros</Button></div></div>;
+  if (loading) return <LoadingCards />; if (!items.length) { const fdciEmpty = emptyContext === "FDCI"; return <div className="grid min-h-52 place-items-center rounded-3xl border border-dashed border-[var(--border)] bg-[var(--surface-primary)] p-6 text-center"><div><h2 className="font-bold text-[var(--text-primary)]">{fdciEmpty ? "No hay próximas aperturas FDCI verificadas" : emptyContext === "las plataformas seleccionadas" ? "No encontramos resultados" : `No encontramos resultados de ${emptyContext}`}</h2><p className="mt-1 text-sm text-[var(--text-secondary)]">{fdciEmpty ? "FDCI se actualiza manualmente. Sólo mostramos cursos con una fecha futura de apertura de inscripción confirmada por la fuente; los cursos finalizados y las inscripciones vencidas permanecen fuera del listado público." : "Puede que los filtros actuales estén limitando la búsqueda. La información menos compatible sigue disponible en Ver todas."}</p><Button variant="outline" onClick={onClearFilters} className="mt-4 min-h-10 rounded-xl">{fdciEmpty ? "Ver otras plataformas" : "Quitar filtros"}</Button></div></div>; }
   return <div className="dt-publication-list grid gap-4 xl:grid-cols-2">{items.map((item) => {
     const saved = savedMap.has(item.id), compatibility = matchResult(item), training = item.kind === "capacitacion", metadata = training ? parseTrainingMetadata(item.metadata) : null, reminded = metadata ? reminderMap.has(trainingReminderKey(metadata)) : false;
     const lifecycle = publicationLifecycleForUI(item), trainingState = training ? enrollmentForUI(item) : null, sourceCurrent = sourceHealth(healthForPublication(item, sync)) === "current";
@@ -1150,7 +1179,7 @@ function PublicationList({ items, sync, loading, savedMap, reminderMap, matchRes
       <button onClick={() => onOpen(item)} className="text-left"><h2 className="line-clamp-2 text-lg font-bold leading-snug hover:underline">{item.title}</h2><p className="mt-2 line-clamp-2 text-sm leading-relaxed text-[#657b73]">{summaryText(item.summary) || `Información publicada por ${item.source}.`}</p></button>
       {simeCode && <p className="mt-2 text-xs font-bold text-[#315d7a]">ID de trámite: {simeCode}</p>}
       <OfficialPublicationSummary item={item} />
-      {training ? <div className="mt-4 grid grid-cols-2 gap-2 text-sm text-[#61766f]">{item.character && <span><strong>Modalidad:</strong> {item.character}</span>}{item.starts_at && <span><strong>Inicio:</strong> {dateLabel(item.starts_at)}</span>}{metadata?.registrationClosesAt && <span><strong>Inscripción hasta:</strong> {dateLabel(metadata.registrationClosesAt, true)}</span>}{item.location && <span className="col-span-2"><strong>Lugar:</strong> {item.location}</span>}</div> : <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-[#61766f]">{item.character && <span>{item.character}</span>}{item.junta && <span>{item.junta}</span>}{item.shift && <span>Turno {item.shift}</span>}{item.ends_at && <span className="ml-auto flex items-center gap-1 font-semibold text-[#9a641f]"><Clock3 className="size-4" />{unverified ? `Cierre informado: ${dateLabel(item.ends_at, true)}` : fromNow(item.ends_at)}</span>}</div>}
+      {training ? <div className="mt-4 grid grid-cols-2 gap-2 text-sm text-[#61766f]">{item.character && <span><strong>Modalidad:</strong> {item.character}</span>}{item.starts_at && <span><strong>Inicio:</strong> {dateLabel(item.starts_at)}</span>}{metadata?.registrationClosesAt && <span><strong>Inscripción hasta:</strong> {dateLabel(metadata.registrationClosesAt, true)}</span>}{item.location && <span><strong>Lugar:</strong> {item.location}</span>}<span className="col-span-2"><strong>Requisitos:</strong> {metadata?.recipients || "Consultar en la fuente oficial"}</span></div> : <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-[#61766f]">{item.character && <span>{item.character}</span>}{item.junta && <span>{item.junta}</span>}{item.shift && <span>Turno {item.shift}</span>}{item.ends_at && <span className="ml-auto flex items-center gap-1 font-semibold text-[#9a641f]"><Clock3 className="size-4" />{unverified ? `Cierre informado: ${dateLabel(item.ends_at, true)}` : fromNow(item.ends_at)}</span>}</div>}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[#e7eee9] pt-3">
         {training && !isFdciCatalogOnly(item) && sourceCurrent && canScheduleTrainingReminder(metadata, item.status, item.normalized_status) && <button onClick={() => onRemind(item)} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#fff4d6] px-3 text-sm font-bold text-[#7b5500]"><Bell className="size-4" />{reminded ? "Aviso activo" : "Recordarme"}</button>}
         {training && !isFdciCatalogOnly(item) && <button onClick={() => onSave(item, !saved)} className={`flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold ${saved ? "bg-[#fff3dd] text-[#8b5b00]" : "bg-[#edf6fc] text-[#0878be]"}`}><Star className={`size-4 ${saved ? "fill-current" : ""}`} />{saved ? "Guardada" : "Guardar"}</button>}
@@ -1159,6 +1188,7 @@ function PublicationList({ items, sync, loading, savedMap, reminderMap, matchRes
           const actionUrl = simeVacancyActionUrl(actionLabel, item.official_url);
           return <a href={actionUrl} target="_blank" rel="noreferrer" onClick={() => { if (actionUrl === SIME_VACANCY_INSCRIPTION_URL && hasOfficialTopic(item, "INSCRIPCION_SIME")) localStorage.setItem("docentetuc-pending-designation", item.id); }} className="flex min-h-10 items-center gap-2 rounded-xl bg-[#17362d] px-3 text-sm font-black text-white">{actionLabel} <ExternalLink className="size-4" /></a>;
         })()}
+        {training && <a href={item.official_url} target="_blank" rel="noreferrer" className="flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold text-[var(--accent-text)] hover:bg-[var(--accent-soft)]">Fuente oficial <ExternalLink className="size-4" /></a>}
         <button onClick={() => onOpen(item)} className="flex min-h-10 items-center gap-2 rounded-xl px-3 text-sm font-bold text-[#1f5f4e] hover:bg-[#edf4ef]">Ver <ChevronRight className="size-4" /></button>
         {training && !isFdciCatalogOnly(item) && trainingState === "ABIERTA" && metadata?.commissionId && <a href={item.official_url} target="_blank" rel="noreferrer" className="flex min-h-10 items-center gap-2 rounded-xl bg-[#0878be] px-4 text-sm font-black text-white">{unverified ? "Verificar en fuente" : "INSCRIBIRME"} <ExternalLink className="size-4" /></a>}
       </div>

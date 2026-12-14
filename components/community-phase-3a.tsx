@@ -352,7 +352,7 @@ export function CommunityPhase3A() {
         <div className="flex min-w-0 items-center gap-2">
         <AppSidebarTrigger pinned={sidebar.pinned} open={sidebar.open} onTogglePin={sidebar.togglePin} />
         <a href="/" className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-full pr-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-600">
-          <Image src="/icon-192.png" alt="" width={38} height={38} unoptimized className="size-9 shrink-0 rounded-xl" />
+          <Image src="/brand/docentetuc-mark.svg" alt="" width={38} height={38} unoptimized className="size-9 shrink-0 rounded-xl" />
           <span className="truncate text-lg font-black tracking-tight sm:text-xl">Docente<span className="text-sky-600">Tuc</span></span>
         </a>
         </div>

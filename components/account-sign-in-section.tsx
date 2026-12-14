@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Image from "next/image";
 import { CheckCircle2, Link2, LogOut, Settings2, ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { GoogleAccountPhoto } from "@/components/google-account-photo";
@@ -193,6 +194,7 @@ export function AccountSignInSection({ headers, installationSecurity, onLinked, 
   };
 
   return <article className="h-full rounded-2xl border border-[var(--border)] bg-[var(--surface-primary)] p-4 text-[var(--text-primary)] sm:p-5" aria-labelledby="account-sign-in-title">
+    <div className="account-brand"><Image src="/brand/docentetuc-mark.svg" alt="" width={45} height={45} unoptimized /><div><strong>DocenteTuc</strong><small>PLATAFORMA EDUCATIVA DE TUCUMÁN</small></div></div>
     <p className="flex items-center gap-2 text-xs font-black uppercase tracking-[.15em] text-[var(--accent-text)]"><GoogleMark />Google</p>
     <h3 id="account-sign-in-title" className="mt-2 text-lg font-black">Cuenta de DocenteTuc</h3>
     <p className="mt-2 text-sm text-[var(--text-secondary)]">El acceso es opcional. Las consultas educativas siguen disponibles sin iniciar sesión. La cuenta no reemplaza ni comparte tu perfil docente privado o tu perfil público.</p>

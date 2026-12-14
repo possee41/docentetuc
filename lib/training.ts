@@ -43,6 +43,19 @@ export function trainingCourseFinished(metadata: TrainingMetadata | null | undef
   return Number.isFinite(end) && end < now.getTime();
 }
 
+/** FDCI: only a future, officially confirmed pre-registration opening belongs in the public catalogue. */
+export function isFdciUpcomingOpening(item: { kind?: string; metadata?: string | null }, now = new Date()) {
+  if (item.kind && item.kind !== "capacitacion") return false;
+  const metadata = parseTrainingMetadata(item.metadata || null);
+  if (!metadata || metadata.entity !== "commission" || !metadata.registrationOpensAt) return false;
+  if (metadata.dateStatus !== "confirmed" || metadata.preinscripcionFechaConfirmada !== true) return false;
+  if (trainingCourseFinished(metadata, now)) return false;
+  const opens = Date.parse(metadata.registrationOpensAt);
+  if (!Number.isFinite(opens) || opens <= now.getTime()) return false;
+  if (metadata.registrationClosesAt && Date.parse(metadata.registrationClosesAt) <= now.getTime()) return false;
+  return true;
+}
+
 export function removeRedundantCourseFallbacks<T extends { kind: string; source: string; metadata?: string | null }>(items: T[]) {
   const commissionKeys = new Set(items.flatMap((item) => {
     if (item.kind !== "capacitacion") return [];
