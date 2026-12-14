@@ -9,14 +9,14 @@ import type { PublicNewsItem } from "@/lib/public-news";
 
 const WEATHER_CACHE_KEY = "docentetuc-weather-tucuman-v1";
 
-export function HomeBannerContext() {
+export function HomeBannerContext({ active = true }: { active?: boolean }) {
   return <div className="home-hero-context">
     <p className="home-hero-brandline"><span className="home-hero-brandmark">DT</span><span>DOCENTETUC · TUCUMÁN</span></p>
     <h2 className="home-hero-greeting">Bienvenida a <em>DocenteTuc</em></h2>
     <p className="home-hero-sub">La plataforma integral de la docencia tucumana.</p>
     <p className="home-hero-lead">Información, herramientas y acompañamiento para tu desarrollo profesional docente en toda la provincia.</p>
     <div className="home-hero-actions">
-      <a href="#home-accesos" className="home-hero-action">Explorar la plataforma <ArrowRight className="size-4" /></a>
+      <a href="#home-accesos" className="home-hero-action" tabIndex={active ? undefined : -1}>Explorar la plataforma <ArrowRight className="size-4" /></a>
       <span className="home-hero-hint">Todo lo que necesitás, en un solo lugar.</span>
     </div>
   </div>;
@@ -160,7 +160,7 @@ export function HomeNewsCarousel({ excludedOriginIds }: { excludedOriginIds: str
     }}>
     <div className={`home-carousel-slide home-carousel-original ${index === 0 ? "is-active" : ""}`} aria-hidden={index !== 0}>
       <HomeHeroBackdrop />
-      <div className="home-hero-copy"><HomeBannerContext /></div>
+      <div className="home-hero-copy"><HomeBannerContext active={index === 0} /></div>
     </div>
     {items.map((item, position) => <div key={item.id} className={`home-carousel-slide home-carousel-news ${index === position + 1 ? "is-active" : ""}`} aria-hidden={index !== position + 1}>
       {item.image && <Image src={item.image.url} alt={item.image.alt} fill unoptimized sizes="(max-width: 768px) 100vw, 900px" decoding="async" className="home-carousel-image" />}

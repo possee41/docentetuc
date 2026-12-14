@@ -1,5 +1,5 @@
-const CACHE = "docentetuc-v8";
-const SHELL = ["/", "/manifest.webmanifest", "/favicon.png", "/icon-192.png"];
+const CACHE = "docentetuc-v9";
+const SHELL = ["/", "/manifest.webmanifest", "/favicon.png", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/brand/docentetuc-mark.svg"];
 self.addEventListener("install", (event) => event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (event) => event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith("docentetuc-") && key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", (event) => {
