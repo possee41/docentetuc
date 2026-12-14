@@ -19,14 +19,14 @@ export default function manifest(): MetadataRoute.Manifest {
     lang: "es-AR",
     categories: ["education", "productivity"],
     icons: [
-      { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-      { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
-      { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+      { src: "/brand/docentetuc-icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+      { src: "/brand/docentetuc-icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+      { src: "/brand/docentetuc-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
     ],
     shortcuts: [
-      { name: "Conseguir cargo", url: "/?section=cargo", icons: [{ src: "/icon-192.png", sizes: "192x192" }] },
-      { name: "Noticias", url: "/?section=noticias", icons: [{ src: "/icon-192.png", sizes: "192x192" }] },
-      { name: "Agenda", url: "/?section=agenda", icons: [{ src: "/icon-192.png", sizes: "192x192" }] },
+      { name: "Conseguir cargo", url: "/?section=cargo", icons: [{ src: "/brand/docentetuc-icon-192.png", sizes: "192x192" }] },
+      { name: "Noticias", url: "/?section=noticias", icons: [{ src: "/brand/docentetuc-icon-192.png", sizes: "192x192" }] },
+      { name: "Agenda", url: "/?section=agenda", icons: [{ src: "/brand/docentetuc-icon-192.png", sizes: "192x192" }] },
     ],
     ...(GOOGLE_PLAY_APP_URL ? { related_applications: [{ platform: "play", url: GOOGLE_PLAY_APP_URL, id: ANDROID_APP_PACKAGE }] } : {}),
   };

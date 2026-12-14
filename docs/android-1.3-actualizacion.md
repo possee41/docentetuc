@@ -18,8 +18,8 @@ El icono Android, el splash y la pantalla de acceso web usan el logo DT lavanda 
 - `android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png` (primer plano adaptativo transparente con DT y silueta de Tucumán en blanco).
 - `android/app/src/main/res/drawable/app_icon.png` (splash de la TWA).
 - `android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml` apunta al primer plano adaptativo existente.
-- `android/app/src/main/res/values/colors.xml` y `styles.xml` usan la paleta lavanda/violeta (`#7D56E6`, `#5B3FCE`, `#FBF7FF`).
-- `public/favicon.svg`, `public/favicon.png`, `public/apple-touch-icon.png`, `public/icon-192.png`, `public/icon-512.png`, `public/icon-maskable-512.png` y `public/notification-badge.png` se generan con `node scripts/generate-icons.mjs` desde `public/brand/docentetuc-mark.svg`.
+- `android/app/src/main/res/values/colors.xml` y `styles.xml` usan la paleta lavanda/violeta (`#FBF7FF`, `#5B3FCE`, `#6B4EE6`) y el icono oficial aprobado.
+- `public/brand/docentetuc-favicon.png`, `public/brand/docentetuc-icon-192.png`, `public/brand/docentetuc-icon-512.png`, `public/brand/docentetuc-maskable-512.png`, `public/brand/docentetuc-apple-touch.png` y `public/brand/docentetuc-notification-badge.png` se generan con `node scripts/generate-icons.mjs` desde las imágenes oficiales originales `brand/docentetuc-icono-final.png` y `brand/docentetuc-logo-final.png`, sin recrear el logo como SVG.
 
 Los iconos y assets se pueden regenerar de forma reproducible con:
 

@@ -10,7 +10,7 @@ export const SITE_OPEN_GRAPH = {
   siteName: SITE_NAME,
   title: SITE_TITLE,
   description: SITE_DESCRIPTION,
-  images: [{ url: `${SITE_URL}/icon-512.png`, width: 512, height: 512, alt: SITE_NAME }],
+  images: [{ url: `${SITE_URL}/brand/docentetuc-icon-512.png`, width: 512, height: 512, alt: SITE_NAME }],
 };
 
 export const WEBSITE_JSON_LD = {

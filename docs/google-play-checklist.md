@@ -10,7 +10,7 @@ Verificación de cierre: GET sin credenciales a `/`, `/privacidad` y `/eliminar-
 - [x] Correo de soporte: `soporte.docentetuc@gmail.com`.
 - [x] Procedimiento administrativo de eliminación D1 documentado en `docs/data-deletion.md`; requiere verificación de titularidad, no es borrado automático.
 - [x] Borradores de Data Safety, información gubernamental, ficha y assets en `docs/google-play-*.md`, basados en el código actual.
-- [x] Icono 512 × 512 candidato en `public/icon-512.png`; pendiente validación visual en Console y teléfono.
+- [x] Icono 512 × 512 candidato en `public/brand/docentetuc-icon-512.png`; pendiente validación visual en Console y teléfono.
 - [x] No hay cuenta propia con contraseña en la arquitectura inspeccionada; existe UUID local de instalación e integración opcional de identidad.
 
 ## PENDIENTE

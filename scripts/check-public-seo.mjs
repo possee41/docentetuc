@@ -57,7 +57,7 @@ assert.equal(manifest.name, SITE_NAME);
 assert.equal(manifest.short_name, SITE_NAME);
 assert.equal(manifest.description, SITE_DESCRIPTION);
 assert.equal(manifest.start_url, "/");
-const image = await fetch(new URL("/icon-512.png", base), { redirect: "manual" });
+const image = await fetch(new URL("/brand/docentetuc-icon-512.png", base), { redirect: "manual" });
 assert.equal(image.status, 200);
 assert.match(image.headers.get("content-type") || "", /image\/png/);
 console.log(JSON.stringify({ ok: true, localOnly: true, publicHtml: "SSR without JavaScript", canonical: `${SITE_URL}/`,

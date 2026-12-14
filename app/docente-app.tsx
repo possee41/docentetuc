@@ -623,7 +623,6 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
           <div className="topbar-main">
             <AppSidebarTrigger pinned={sidebar.pinned} open={sidebar.open} onTogglePin={sidebar.togglePin} />
             <TopbarBrand onHome={() => navigateToView("inicio")} />
-            <div className="topbar-wordmark" aria-hidden="true"><span>DocenteTuc</span><small>Tu espacio docente, más cerca, más simple.</small></div>
             <div className="topbar-actions">
               <TopbarContext />
               <InstallNavButton />

@@ -29,8 +29,8 @@ function tucumanTime(now: Date) {
 
 export function TopbarBrand({ onHome }: { onHome: () => void }) {
   return <button type="button" className="topbar-brand" onClick={onHome} aria-label="Ir a Inicio">
-    <Image src="/brand/docentetuc-mark.svg" alt="" width={52} height={52} unoptimized className="topbar-brand-mark" />
-    <span className="topbar-brand-copy"><strong>DocenteTuc</strong><small>PLATAFORMA EDUCATIVA<br />DE TUCUMÁN</small></span>
+    <Image src="/brand/docentetuc-logo.webp" alt="" width={1200} height={274} unoptimized className="topbar-brand-logo" />
+    <Image src="/brand/docentetuc-icono.webp" alt="" width={512} height={512} unoptimized className="topbar-brand-icon" />
   </button>;
 }
 

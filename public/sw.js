@@ -1,5 +1,5 @@
-const CACHE = "docentetuc-v10";
-const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/favicon.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png", "/notification-badge.png", "/brand/docentetuc-mark.svg", "/brand/docentetuc-mark-maskable.svg"];
+const CACHE = "docentetuc-v11";
+const SHELL = ["/", "/manifest.webmanifest", "/brand/docentetuc-favicon.png", "/brand/docentetuc-icon-192.png", "/brand/docentetuc-icon-512.png", "/brand/docentetuc-maskable-512.png", "/brand/docentetuc-apple-touch.png", "/brand/docentetuc-notification-badge.png", "/brand/docentetuc-logo.webp", "/brand/docentetuc-icono.webp"];
 self.addEventListener("install", (event) => event.waitUntil(caches.open(CACHE).then(async (cache) => {
   await Promise.all(SHELL.map(async (url) => {
     const response = await fetch(new Request(url, { cache: "reload" }));
@@ -23,8 +23,8 @@ self.addEventListener("push", (event) => {
   try { message = event.data.json(); } catch { message = { title: "DocenteTuc", body: event.data.text(), url: "/" }; }
   event.waitUntil(self.registration.showNotification(message.title || "DocenteTuc", {
     body: message.body || "Tenés una nueva alerta docente.",
-    icon: "/icon-192.png",
-    badge: "/notification-badge.png",
+    icon: "/brand/docentetuc-icon-192.png",
+    badge: "/brand/docentetuc-notification-badge.png",
     tag: message.tag,
     data: { url: message.url || "/" },
   }));
