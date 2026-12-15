@@ -169,7 +169,7 @@ function sourceReferenceFiles(source: string) {
   if (source === "SIME") return ["scripts/daily-sources.mjs", "workers/sime-receiver.mjs", "lib/admin-console.ts"];
   if (["INFoD / AulaS-TIC", "CeNET / INET"].includes(source)) return ["scripts/daily-sources.mjs", "workers/source-import-gateway.mjs", "workers/turso-public-owner.mjs"];
   if (["Padrones", "Comunicados", "Padrones y Comunicados", "Llamados abiertos"].includes(source)) return ["scripts/juntas-maintenance.mjs", "scripts/juntas-production.mjs", "workers/juntas-checkpoint-gateway.mjs", "lib/admin-console.ts"];
-  if (source === "Capacitación Docente") return ["workers/fdci-receiver.mjs", "scripts/import-gate.mjs", "lib/admin-console.ts"];
+  if (source === "Capacitación Docente") return ["workers/fdci-receiver.mjs", "workers/fdci-automation.mjs", "scripts/fdci-automation.mjs", "scripts/fdci-incremental.mjs", ".github/workflows/fdci-automation.yml", "lib/admin-console.ts"];
   return ["lib/admin-console.ts", "lib/admin-operations.ts"];
 }
 
@@ -386,8 +386,11 @@ async function sourceDiagnosticChecks(database: CommunityDatabase, publicDatabas
 
   if (row.source === "Capacitación Docente") {
     const fdci = sourcesResult.fdci;
-    push("fdci-control", "Control del importador FDCI", fdci.controlStatus === "HALTED" ? "disabled" : fdci.controlStatus === "OK" || fdci.controlStatus === "ACTIVE" ? "ok" : "warning",
-      fdci.controlStatus === "HALTED" ? "Control HALTED: importador manual deshabilitado intencionalmente; no hay cron activo." : `Control FDCI en estado ${fdci.controlStatus}${fdci.lastResult ? ` · último resultado ${fdci.lastResult}` : ""}.`);
+    const fdciActive = ["IDLE", "RUNNING", "OK", "ACTIVE"].includes(fdci.controlStatus);
+    push("fdci-control", "Control del importador FDCI", fdci.controlStatus === "HALTED" ? "disabled" : fdciActive ? "ok" : "warning",
+      fdci.controlStatus === "HALTED" ? "Control HALTED: automatización programada detenida; la ejecución manual acotada conserva las protecciones del gateway."
+        : fdciActive ? `Control FDCI ${fdci.controlStatus}${fdci.lastResult ? ` · último resultado ${fdci.lastResult}` : ""}; automatización incremental con cupo máximo de 2 publicaciones y 6 solicitudes por corrida.`
+        : `Control FDCI en estado ${fdci.controlStatus}${fdci.lastResult ? ` · último resultado ${fdci.lastResult}` : ""}; requiere revisión.`);
     push("fdci-checkpoint", "Último ciclo FDCI", fdci.lastCycleStatus === "OK" ? "ok" : fdci.lastCycleStatus ? "warning" : "not_verified",
       `Revisión ${fdci.checkpointRevision}, ciclo ${fdci.checkpointCycle}, estado ${fdci.lastCycleStatus || "sin registro"}, último ciclo completado ${displayDateTime(fdci.lastCompletedAt)}.`);
     push("fdci-queue", "Cola pendiente FDCI", fdci.pendingQueue === 0 ? "ok" : fdci.pendingQueue == null ? "not_verified" : "warning",

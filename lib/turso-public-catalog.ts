@@ -2,6 +2,7 @@ import { createClient } from "@libsql/client/web";
 import { APP_PUBLICATIONS_QUERY } from "./app-publications-query.ts";
 import { PUBLIC_COLUMNS } from "./public-app-columns.ts";
 import type { PublicAppSettings } from "./public-app.ts";
+import { TRAINING_PUBLICATION_ELIGIBILITY_SQL } from "./training-publication.ts";
 
 // D1's independently enforced daily budget is the primary ingestion ceiling.
 // This guard is only a fail-closed memory bound; it is intentionally much larger
@@ -121,6 +122,7 @@ export async function readTursoTrainingCatalog(settings: PublicAppSettings): Pro
     const result = await client.execute(`SELECT json_object(${PUBLIC_COLUMNS.map(column => `'${column}',${column}`).join(",")}) AS row_json
       FROM (SELECT * FROM publications WHERE kind='capacitacion'
         AND (CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.canonicalId') IS NULL ELSE 1 END)
+        AND ${TRAINING_PUBLICATION_ELIGIBILITY_SQL}
         ORDER BY id)`);
     return result.rows.map(row => String(row.row_json ?? ""));
   } finally { client.close(); }

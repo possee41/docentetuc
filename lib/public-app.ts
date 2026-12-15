@@ -2,6 +2,7 @@ import { APP_PUBLICATIONS_QUERY } from "./app-publications-query.ts";
 import { Buffer } from 'node:buffer';
 import { publicCatalogBackend, readTursoPublicCatalog, readTursoTrainingCatalog } from "./turso-public-catalog.ts";
 import { PUBLIC_COLUMNS } from "./public-app-columns.ts";
+import { isCurrentPublicTraining, TRAINING_PUBLICATION_ELIGIBILITY_SQL } from "./training-publication.ts";
 export { PUBLIC_COLUMNS } from "./public-app-columns.ts";
 export type PublicAppSettings = {
   PUBLIC_APP_CACHE_ENABLED?: string;
@@ -30,6 +31,7 @@ export const PUBLIC_APP_TRAINING_ROWS_QUERY = `SELECT json_object(${PUBLIC_COLUM
   FROM (SELECT * FROM publications
     WHERE kind='capacitacion'
       AND (CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.official.canonicalId') IS NULL ELSE 1 END)
+      AND ${TRAINING_PUBLICATION_ELIGIBILITY_SQL}
     ORDER BY id)`;
 export const PUBLIC_APP_TRAINING_TRANSPORT_QUERY = `SELECT hex(row_json) AS row_hex FROM (${PUBLIC_APP_TRAINING_ROWS_QUERY})`;
 
@@ -84,10 +86,19 @@ export async function getPublicApp(request: Request, getD1: () => D1Database, se
       publicationRows = publications.map(([hex]) => Buffer.from(hex, 'hex'));
       syncRows = sync.results;
     }
+    const now = new Date();
+    const visibleRows = publicationRows.filter((part) => {
+      const text = typeof part === "string" ? part : Buffer.from(part as Uint8Array).toString("utf8");
+      if (!text.includes('"kind":"capacitacion"')) return true;
+      try {
+        const row = JSON.parse(text) as { kind?: string };
+        return row.kind !== "capacitacion" || isCurrentPublicTraining(row as Parameters<typeof isCurrentPublicTraining>[0], now);
+      } catch { return true; }
+    });
     const parts: BlobPart[] = ['{"profile":null,"publicProfile":null,"publications":['];
-    for (let index = 0; index < publicationRows.length; index++) {
+    for (let index = 0; index < visibleRows.length; index++) {
       if (index) parts.push(',');
-      parts.push(publicationRows[index]);
+      parts.push(visibleRows[index]);
     }
     parts.push('],"saved":[],"notifications":[],"reminders":[],"designations":[],"manualEvents":[],"sync":'
       + JSON.stringify(syncRows) + '}');

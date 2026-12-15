@@ -307,7 +307,8 @@ type TrainingsData = {
   summary: { total: number; active: number; unknown: number; closed: number; platforms: { source: string; label: string; total: number; active: number; upcoming: number; unknown: number; closed: number }[] };
   items: TrainingItem[];
   sync: (SourceRow & { label: string })[];
-  fdciControl: { status: string; lastResult: string | null };
+  fdciControl: { status: string; lastResult: string | null; checkpointRevision: number; checkpointCycle: number;
+    lastCycleStatus: string | null; lastCompletedAt: string | null; pendingQueue: number | null };
 };
 
 export function TrainingsSection() {
@@ -341,18 +342,18 @@ export function TrainingsSection() {
         </div>)}
       </div>
     </AdminCard>}
-    <AdminCard title="Automatizaciones de capacitaciones" description="Estado de las fuentes de formación y del importador de FDCI. Los controles operativos se gestionan fuera de este panel.">
+    <AdminCard title="Automatizaciones de capacitaciones" description="Estado de las fuentes de formación y del importador FDCI. El control manual seguro y el seguimiento detallado están en Automatizaciones.">
       {data ? <>
         {data.sync.some((row) => row.health.state !== "operational") && <div className="dt-admin-callouts">
           {data.sync.filter((row) => row.health.state !== "operational").map((row) => <Callout key={row.source} tone={row.health.state === "degraded" ? "warning" : "info"} title={`${row.label}: ${row.health.label} (${SOURCE_STATE_LABELS[row.health.state]})`}>{row.health.reason}{row.pendingNote ? ` · ${row.pendingNote}` : ""} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</Callout>)}
         </div>}
         <div className="dt-admin-status-list">
-          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Control de importación FDCI</p><p className="dt-admin-meta">Estado: {data.fdciControl.status === "HALTED" ? "detenido" : data.fdciControl.status === "ACTIVE" || data.fdciControl.status === "RUNNING" ? "habilitado" : data.fdciControl.status.toLowerCase()}</p></div>
-            <StatusBadge tone={data.fdciControl.status === "HALTED" ? "neutral" : "warning"}>{data.fdciControl.status === "HALTED" ? "Detenido" : data.fdciControl.status}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Control de importación FDCI</p><p className="dt-admin-meta">Estado: {data.fdciControl.status === "HALTED" ? "detenido" : data.fdciControl.status === "IDLE" ? "habilitado" : data.fdciControl.status === "ACTIVE" || data.fdciControl.status === "RUNNING" ? "habilitado" : data.fdciControl.status.toLowerCase()}{data.fdciControl.lastResult ? ` · último resultado ${data.fdciControl.lastResult}` : ""}</p><p className="dt-admin-meta">Checkpoint: revisión {formatNumber(data.fdciControl.checkpointRevision)} · ciclo {formatNumber(data.fdciControl.checkpointCycle)} · estado {data.fdciControl.lastCycleStatus || "sin registro"} · último ciclo completo {formatDate(data.fdciControl.lastCompletedAt, "sin registro")} · cola pendiente {data.fdciControl.pendingQueue == null ? "no informada" : formatNumber(data.fdciControl.pendingQueue)}</p></div>
+            <StatusBadge tone={data.fdciControl.status === "HALTED" ? "neutral" : data.fdciControl.status === "IDLE" || data.fdciControl.status === "ACTIVE" || data.fdciControl.status === "RUNNING" ? "ok" : "warning"}>{data.fdciControl.status === "HALTED" ? "Detenido" : data.fdciControl.status === "IDLE" ? "Habilitado" : data.fdciControl.status}</StatusBadge></div>
         </div>
         <AdvancedDetails title="Diagnóstico técnico de capacitaciones">
           <dl className="dt-admin-dl">
-            <div><dt>Control FDCI</dt><dd>{data.fdciControl.status}{data.fdciControl.lastResult ? ` · ${data.fdciControl.lastResult}` : ""}</dd></div>
+            <div><dt>Control FDCI</dt><dd>{data.fdciControl.status}{data.fdciControl.lastResult ? ` · ${data.fdciControl.lastResult}` : ""} · revisión {formatNumber(data.fdciControl.checkpointRevision)} · ciclo {formatNumber(data.fdciControl.checkpointCycle)} · cola {data.fdciControl.pendingQueue == null ? "no informada" : formatNumber(data.fdciControl.pendingQueue)}</dd></div>
             {data.sync.map((row) => <div key={row.source}><dt>{row.label}</dt><dd>{row.status} · último intento {formatDate(row.lastAttemptAt, "sin registro")} · último éxito {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</dd></div>)}
           </dl>
         </AdvancedDetails>

@@ -3,6 +3,7 @@ import { PUBLICATION_SEARCH_KINDS, PUBLICATION_SEARCH_PAGE_SIZE, publicationSear
 import type { Publication } from "@/lib/types";
 import { getPublicReadDatabase } from "@/lib/turso-public-catalog";
 import type { PublicAppSettings } from "@/lib/public-app";
+import { isCurrentPublicTraining } from "@/lib/training-publication";
 import { env } from "cloudflare:workers";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +17,8 @@ export async function GET(request: Request) {
     if (!id || id.length > 180) return Response.json({ error: "Identificador inválido." }, { status: 400 });
     try {
       const item = await db.prepare("SELECT * FROM publications WHERE id=? AND kind IN ('vacante','capacitacion','junta','informacion')").bind(id).first<Publication>();
-      return Response.json({ items: item ? [item] : [], nextCursor: null });
+      const visible = item && (item.kind !== "capacitacion" || isCurrentPublicTraining(item as Parameters<typeof isCurrentPublicTraining>[0]));
+      return Response.json({ items: visible && item ? [item] : [], nextCursor: null });
     } catch { return Response.json({ error: "No pudimos abrir esta publicación." }, { status: 503 }); }
   }
   const query = url.searchParams.get("q")?.trim() || "";

@@ -1,0 +1,114 @@
+# Automated FDCI incremental import. Inactive until the documented owner
+# activation: repo vars/approval, fdci-automation environment + secret,
+# gateway automation facade enabled and control row authorized.
+name: FDCI automatic import
+on:
+  # Schedule intentionally disabled until the documented owner activation. Keeping
+  # it commented prevents skipped scheduled runs from poisoning the history fuse
+  # before the first approved bootstrap run and the owner enables the cron.
+  # Two daily opportunities: 08:17 and 20:17 Tucumán (11:17 and 23:17 UTC).
+  # Permanent schedule also requires FDCI_CPU_TRACKING_VERIFIED=true after the
+  # CPU observability limitation is resolved and accepted.
+  # schedule:
+  #   - cron: '17 11,23 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: fdci-import
+  cancel-in-progress: false
+jobs:
+  import:
+    if: >-
+      github.repository == 'possee41/docentetuc' &&
+      vars.FDCI_AUTOMATION_ENABLED == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && github.actor_id == '296786704') ||
+       (github.event_name == 'schedule' && vars.FDCI_CPU_TRACKING_VERIFIED == 'true'))
+    environment: fdci-automation
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Validate production destination
+        env:
+          IMPORT_GATEWAY_TARGET: ${{ vars.IMPORT_GATEWAY_TARGET }}
+          IMPORT_GATEWAY_ORIGIN: ${{ vars.IMPORT_GATEWAY_ORIGIN }}
+          IMPORT_GATEWAY_DATABASE_NAME: ${{ vars.IMPORT_GATEWAY_DATABASE_NAME }}
+          IMPORT_GATEWAY_DATABASE_ID: ${{ vars.IMPORT_GATEWAY_DATABASE_ID }}
+          IMPORT_GATEWAY_PRODUCTION_ENABLED: ${{ vars.IMPORT_GATEWAY_PRODUCTION_ENABLED }}
+        run: |
+          set -euo pipefail
+          test "$IMPORT_GATEWAY_TARGET" = production
+          test "$IMPORT_GATEWAY_ORIGIN" = https://docentetuc-import-1-2.possee41.workers.dev
+          test "$IMPORT_GATEWAY_DATABASE_NAME" = docentetuc-private-prod
+          test "$IMPORT_GATEWAY_DATABASE_ID" = 01a2452c-0001-7f7d-b98b-1f14f978b606
+          test "$IMPORT_GATEWAY_PRODUCTION_ENABLED" = true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ vars.FDCI_AUTOMATION_APPROVED_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Verify checked out revision
+        env:
+          APPROVED_SHA: ${{ vars.FDCI_AUTOMATION_APPROVED_SHA }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+      - name: Fail closed after previous failure, including preflight outage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FDCI_AUTOMATION_APPROVED_SHA: ${{ vars.FDCI_AUTOMATION_APPROVED_SHA }}
+          FDCI_AUTOMATION_BOOTSTRAP_SHA: ${{ vars.FDCI_AUTOMATION_BOOTSTRAP_SHA }}
+          FDCI_AUTOMATION_RECOVERY_RUN_ID: ${{ vars.FDCI_AUTOMATION_RECOVERY_RUN_ID }}
+        run: node scripts/fdci-automation-history.mjs
+      - name: One bounded run; no retries
+        timeout-minutes: 5
+        env:
+          SYNC_SOURCE: fdci
+          FDCI_AUTOMATION_ENABLED: 'true'
+          IMPORT_GATEWAY_ENABLED: 'true'
+          IMPORT_GATEWAY_TARGET: production
+          IMPORT_GATEWAY_PRODUCTION_ENABLED: ${{ vars.IMPORT_GATEWAY_PRODUCTION_ENABLED }}
+          IMPORT_GATEWAY_APPROVED_SHA: ${{ vars.FDCI_AUTOMATION_APPROVED_SHA }}
+          IMPORT_GATEWAY_ORIGIN: ${{ vars.IMPORT_GATEWAY_ORIGIN }}
+          IMPORT_GATEWAY_DATABASE_ID: ${{ vars.IMPORT_GATEWAY_DATABASE_ID }}
+          IMPORT_GATEWAY_DATABASE_NAME: ${{ vars.IMPORT_GATEWAY_DATABASE_NAME }}
+          IMPORT_GATE_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          IMPORT_GATE_TTL_SECONDS: '600'
+          FDCI_AUTOMATION_SECRET: ${{ secrets.FDCI_AUTOMATION_SECRET }}
+          FDCI_SCOPE: active
+          FDCI_MAX_PUBLICATIONS: '2'
+          FDCI_MAX_REQUESTS: '6'
+          FDCI_PAUSE_MS: '400'
+          FDCI_DELTA_ENABLED: 'false'
+          # External dashboard observation is allowed only for the approved manual
+          # controlled run. Scheduled runs must not bypass the CPU gate.
+          FDCI_CPU_OBSERVATION: ${{ (github.event_name == 'workflow_dispatch' && 'external_dashboard') || 'not_approved' }}
+        run: |
+          set -o pipefail
+          node --experimental-strip-types scripts/fdci-automation.mjs | tee fdci-automation-result.json
+      - name: Safe result summary
+        if: always()
+        run: |
+          node --input-type=module <<'NODE' >> "$GITHUB_STEP_SUMMARY"
+          import { readFileSync } from 'node:fs';
+          let r = {};
+          try { r = JSON.parse(readFileSync('fdci-automation-result.json', 'utf8')); } catch {}
+          const outcomes = ['CHANGES','NO_CHANGES','NO_ACTIVE_DATA','PARTIAL_PROGRESS','FAILED'];
+          console.log('### FDCI automatic import');
+          console.log('- outcome: ' + (outcomes.includes(r.outcome) ? r.outcome : 'NO_RESULT'));
+          console.log('- status: ' + (['OK','PARTIAL','ERROR'].includes(r.status) ? r.status : 'NO_RESULT'));
+          if (/^[A-Z_0-9]+$/.test(r.code || '')) console.log('- code: ' + r.code);
+          console.log('- suspended: ' + (r.automationSuspended === true));
+          for (const key of ['examined','created','updated','unchanged','rejected','skipped','deferred','uncertain','sourceRequests','batches'])
+            console.log('- ' + key + ': ' + (Number.isSafeInteger(r[key]) && r[key] >= 0 ? r[key] : 'unavailable'));
+          if (r.cursor && Number.isSafeInteger(r.cursor.cycle) && Number.isSafeInteger(r.cursor.revision))
+            console.log('- cycle/revision: ' + r.cursor.cycle + '/' + r.cursor.revision);
+          console.log('- cycleComplete: ' + (r.cycleComplete === true));
+          console.log('- cpu observation: ' + (r.cpuEvidence?.mode === 'external_dashboard' ? 'external_dashboard' : 'not_reported'));
+          NODE

@@ -17,7 +17,7 @@ const training = JSON.stringify({ entity: "commission", trainingId: "course", re
   registrationClosesAt: "2026-11-05T18:00:00-03:00", dateStatus: "confirmed", registrationHasTime: true });
 
 function row(kind: "vacante" | "capacitacion", metadata: string, extra: Partial<Publication> = {}) {
-  return { kind, id: "id", source: kind === "vacante" ? "SIME" : "FDCI", title: kind === "vacante" ? "Escuela X - Profesor de Matemática" : "Matemática docente",
+  return { kind, id: "id", source: kind === "vacante" ? "SIME" : "Capacitación Docente", title: kind === "vacante" ? "Escuela X - Profesor de Matemática" : "Matemática docente",
     summary: "Curso", level: "Secundario", area: "Matemática", junta: "Secundario", location: "", shift: "", character: "",
     metadata, status: "inscripción abierta", normalized_status: "ACTIVE", starts_at: "2026-10-20T09:00:00-03:00",
     ends_at: "2026-11-05T18:00:00-03:00", official_url: "https://example.invalid/oficial", updated_at: "2026-10-26", ...extra } as Publication;

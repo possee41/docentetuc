@@ -1,4 +1,4 @@
-// Narrow automation facade over the existing FDCI gateway; never accepts SQL.
+﻿// Narrow automation facade over the existing FDCI gateway; never accepts SQL.
 const prefix = "/api/internal/fdci-automation/";
 const reply = (status, error) => Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
 const live = row => row && Date.parse(row.lease_until) > Date.now();
@@ -30,6 +30,8 @@ export async function automationRequest(request, env, authorized, delegate) {
   try {
     state = await env.DB.prepare("SELECT * FROM fdci_automation_control WHERE id=1").first();
     const from = Date.parse(state?.not_before), until = Date.parse(state?.not_after), now = Date.now();
+    // Finite <=24 h authorization window only. There is no standing/permanent
+    // bypass: a NULL, expired or overlong window closes before any grant.
     if (!state || state.approved_sha !== sha || !Number.isFinite(from) || !Number.isFinite(until) ||
         from % 7_200_000 !== 0 || until - from > 86_400_000 || until <= from || now < from || now >= until)
       return reply(503, "AUTOMATION_WINDOW_CLOSED");
@@ -121,3 +123,4 @@ export async function automationRequest(request, env, authorized, delegate) {
     return reply(503, "AUTOMATION_STORAGE_UNAVAILABLE");
   }
 }
+

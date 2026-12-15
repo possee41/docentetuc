@@ -34,10 +34,16 @@ export type AutomationOperation = {
 };
 export type AutomationManual = { enabled: boolean; mode: "local_synthetic" | "github" | null; reason?: string; confirmation?: string };
 export type AutomationRetry = { enabled: boolean; reason?: string };
+export type FdciAutomationTracking = {
+  controlStatus: string; lastResult: string | null; haltReason: string | null; lastLeaseUntil: string | null;
+  checkpointRevision: number; checkpointCycle: number; lastCycleStatus: string | null; lastCompletedAt: string | null;
+  pendingQueue: number | null;
+};
 export type AutomationCard = {
   id: string; name: string; category: string; description: string; sourceLabel: string; targetSection: string;
   manual: AutomationManual; retry: AutomationRetry; schedules: AutomationSchedule[]; nextRun: { at: string; tucuman: string; time: string } | null;
   lastRun: AutomationLastRun | null; activeOperation: AutomationOperation | null; limitations: string[];
+  fdci?: FdciAutomationTracking;
 };
 export type ConnectivityCheck = {
   id: string; label: string; host: string; url: string; reachable: boolean; statusCode: number | null;
@@ -121,13 +127,19 @@ const AUTOMATION_DEFINITIONS: AutomationDefinition[] = [
   },
   {
     id: "fdci", name: "FDCI · Capacitación Docente", category: "Capacitación",
-    description: "Control del importador FDCI y su estado operativo. La programación figura deshabilitada en el workflow.",
-    targetSection: "trainings", source: "github", workflowFile: "fdci-gateway-import.yml",
+    description: "Sincronización incremental automática de comisiones FDCI con cursor, deduplicación por hash, cupo acotado y suspensión persistente ante fallos.",
+    targetSection: "trainings", source: "github", workflowFile: "fdci-automation.yml",
     workflowInputs: {},
-    schedules: [], githubManualAllowed: false,
-    githubManualReason: "El workflow FDCI está en modo manual y el control de automatización figura detenido/HALTED; requiere configuración y aprobación específicas.",
-    localManualReason: "El importador FDCI está detenido y no se simula una importación en la vista previa.",
-    limitations: ["No existe una ejecución programada activa para FDCI en este momento."],
+    schedules: [{ cron: "17 11,23 * * *", source: "GitHub Actions · FDCI automatic import" }],
+    githubManualAllowed: true,
+    localManualReason: "El importador FDCI no se simula en la vista previa local; requiere el gateway Turso y GitHub Actions.",
+    limitations: [
+      "Cada corrida examina como máximo 2 comisiones/publicaciones, 6 solicitudes oficiales y pausas de 400 ms; el gateway aplica concesión de 600 s, cupo de publicaciones y bloqueo HALTED.",
+      "Programación prevista: dos oportunidades diarias (08:17 y 20:17, hora de Tucumán). La ventana de autorización es finita (máximo 24 h) y no existe autorización permanente.",
+      "La programación efectiva requiere FDCI_AUTOMATION_ENABLED=true, el entorno fdci-automation, el secreto FDCI_AUTOMATION_SECRET, el gateway FDCI armado y el freno de verificación de CPU; el detalle real se muestra en Seguimiento FDCI.",
+      "El disparo manual desde Administración usa el mismo workflow acotado, con confirmación, auditoría, idempotencia y bloqueo de concurrencia; no altera variables, secretos ni la programación automática.",
+      "El historial y los registros retirados se conservan en la base; el catálogo público solo muestra aperturas FDCI futuras confirmadas.",
+    ],
   },
 ];
 const DEFINITION_BY_ID = new Map(AUTOMATION_DEFINITIONS.map((definition) => [definition.id, definition]));
@@ -289,7 +301,9 @@ function manualState(definition: AutomationDefinition, settings: Settings): Auto
   if (!definition.githubManualAllowed) return { enabled: false, mode: null, reason: definition.githubManualReason || "La ejecución manual no está habilitada por las protecciones del workflow." };
   if (!validToken(githubToken(settings))) return { enabled: false, mode: null, reason: "Falta configurar la credencial de GitHub Actions en el servidor; no se simula la ejecución." };
   return { enabled: true, mode: "github",
-    confirmation: `Se despachará una ejecución manual autorizada de ${definition.name} mediante GitHub Actions con los parámetros fijos del workflow. Las protecciones y revisiones de GitHub se conservan. ¿Continuar?` };
+    confirmation: definition.id === "fdci"
+      ? "Se despachará una ejecución FDCI acotada (máximo 2 publicaciones, 6 solicitudes oficiales, concesión de 600 s, ventana finita máxima de 24 h) con parámetros fijos y las protecciones del gateway. No modifica variables, secretos ni la programación automática. ¿Continuar?"
+      : `Se despachará una ejecución manual autorizada de ${definition.name} mediante GitHub Actions con los parámetros fijos del workflow. Las protecciones y revisiones de GitHub se conservan. ¿Continuar?` };
 }
 
 function countsFromResult(result: Record<string, unknown> | null | undefined): AutomationCounts | null {
@@ -365,9 +379,10 @@ async function lastRunForDefinition(definition: AutomationDefinition, database: 
     const row = await safeFirst<Row>(database, "SELECT status,last_result AS lastResult FROM fdci_automation_control WHERE id=1");
     const checkpoint = await safeFirst<Row>(database, "SELECT revision,cycle,last_cycle_status AS lastCycleStatus,last_completed_at AS lastCompletedAt FROM fdci_import_checkpoint WHERE id=1");
     const status = String(row?.status || "HALTED");
+    const active = status !== "HALTED";
     dbLastRun = {
       at: isoOrNull(checkpoint?.lastCompletedAt), outcome: statusOutcome(status), statusLabel: statusLabelFor(status),
-      summary: `Control ${status}${checkpoint?.lastCompletedAt ? ` · Último ciclo: ${checkpoint.lastCompletedAt}` : " · Sin ciclo reciente"} · Programación deshabilitada.`,
+      summary: `Control ${status}${row?.lastResult ? ` · Último resultado: ${row.lastResult}` : ""}${checkpoint?.lastCompletedAt ? ` · Último ciclo completo: ${checkpoint.lastCompletedAt}` : " · Sin ciclo completo reciente"} · ${active ? "Automatización incremental habilitada." : "Automatización detenida (HALTED); ejecución manual acotada disponible."}`,
       source: "Control FDCI (base privada)",
     };
     dbAttemptMs = dbLastRun.at ? Date.parse(dbLastRun.at) || 0 : 0;
@@ -414,12 +429,35 @@ function lastRunForAutomation(definition: AutomationDefinition, operations: Auto
   return operations.find((item) => (item.kind === "trigger_automation_sync" || item.kind === "retry_automation") && item.target === `automation:${definition.id}`) || null;
 }
 
+async function fdciTrackingState(database: CommunityDatabase): Promise<FdciAutomationTracking> {
+  const row = await safeFirst<Row>(database, "SELECT status,last_result AS lastResult FROM fdci_automation_control WHERE id=1");
+  const detail = await safeFirst<Row>(database, "SELECT halt_reason AS haltReason,lease_until AS leaseUntil FROM fdci_automation_control WHERE id=1");
+  const checkpoint = await safeFirst<Row>(database, "SELECT revision,cycle,last_cycle_status AS lastCycleStatus,last_completed_at AS lastCompletedAt FROM fdci_import_checkpoint WHERE id=1");
+  const queue = await safeFirst<Row>(database, "SELECT COUNT(*) AS count FROM fdci_delta_queue");
+  const safeCode = (value: unknown, max: number) => {
+    const text = typeof value === "string" ? value : "";
+    return text.length <= max && /^[A-Z0-9_]{2,60}$/.test(text) ? text : null;
+  };
+  return {
+    controlStatus: safeCode(row?.status, 30) || "UNKNOWN",
+    lastResult: safeCode(row?.lastResult, 60),
+    haltReason: safeCode(detail?.haltReason, 60),
+    lastLeaseUntil: isoOrNull(detail?.leaseUntil),
+    checkpointRevision: Math.max(0, Number(checkpoint?.revision ?? 0) || 0),
+    checkpointCycle: Math.max(0, Number(checkpoint?.cycle ?? 0) || 0),
+    lastCycleStatus: safeCode(checkpoint?.lastCycleStatus, 30),
+    lastCompletedAt: isoOrNull(checkpoint?.lastCompletedAt),
+    pendingQueue: queue == null ? null : (() => { const count = Number(queue.count ?? Object.values(queue)[0]); return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : null; })(),
+  };
+}
+
 export async function adminAutomations(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date(), fetcher: typeof fetch = fetch): Promise<AutomationsData> {
   await refreshRunningAutomationOperations(database, settings, now, fetcher);
   const operations = await operationRows(database, 80);
   const automationOperations = operations.filter((op) => AUTOMATION_OPERATION_KINDS.includes(op.kind as AutomationOperationKind) || String(op.target || "").startsWith("automation:"));
   const mode = executionMode(settings);
   const tokenConfigured = validToken(githubToken(settings));
+  const fdciTracking = await fdciTrackingState(database);
   const cards: AutomationCard[] = [];
   for (const definition of AUTOMATION_DEFINITIONS) {
     const schedules = definition.schedules.map((schedule) => scheduleFromDefinition(schedule, now));
@@ -440,6 +478,7 @@ export async function adminAutomations(database: CommunityDatabase, publicDataba
         : definition.source === "github" ? "GitHub Actions" : "Cloudflare Worker",
       targetSection: definition.targetSection, manual, retry, schedules, nextRun, lastRun,
       activeOperation, limitations: definition.limitations || [],
+      ...(definition.id === "fdci" ? { fdci: fdciTracking } : {}),
     });
   }
   const notifications = await adminNotificationStatus(database, settings).catch(() => null);

@@ -18,11 +18,11 @@ test('hoy y ayer cambian en medianoche de TucumÃ¡n, sin usar fecha de importaciÃ
 test('API paginada muestra solo avisos individuales recientes y conserva filas antiguas', async () => {
   const db = new DatabaseSync(':memory:');
   try {
-    db.exec('CREATE TABLE publications (id TEXT, source TEXT, kind TEXT, category TEXT, metadata TEXT, removed_at TEXT, source_published_at TEXT, junta TEXT, level TEXT, title TEXT, summary TEXT, updated_at TEXT)');
+    db.exec('CREATE TABLE publications (id TEXT, source TEXT, kind TEXT, category TEXT, metadata TEXT, removed_at TEXT, source_published_at TEXT, junta TEXT, level TEXT, title TEXT, summary TEXT, updated_at TEXT, official_url TEXT, source_status TEXT, normalized_status TEXT); CREATE TABLE sync_state(source TEXT PRIMARY KEY, last_attempt_at TEXT, last_successful_sync_at TEXT)');
     const days = recentComunicadoDays();
     const old = new Date(Date.parse(`${days.yesterday}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
     const meta = JSON.stringify({ official: { sourceCategory: 'Comunicados' } });
-    const insert = db.prepare("INSERT INTO publications VALUES (?,'Padrones y Comunicados','junta','Comunicados',?,NULL,?,'Secundaria','','Aviso','', '2026-11-27')");
+    const insert = db.prepare("INSERT INTO publications VALUES (?,'Padrones y Comunicados','junta','Comunicados',?,NULL,?,'Secundaria','','Aviso','', '2026-11-27','https://official.example/','vigente','ACTIVE')");
     for (const [id, date] of [['notice:today', days.today], ['notice:yesterday', days.yesterday], ['notice:old', old], ['notice:undated', null], ['padrones:folder', days.today]] as const) insert.run(id, meta, date);
     const adapter = { prepare: (sql: string) => ({ bind: (...params: unknown[]) => ({ all: async () => ({ results: db.prepare(sql).all(...params as []) }) }) }) };
     const response = await boardPage(new Request('https://local.invalid/api/boards?view=comunicados'), () => adapter as never);

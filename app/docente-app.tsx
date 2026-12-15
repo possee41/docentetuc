@@ -29,7 +29,8 @@ import { designationRoleFromTitle, isEligibleForPersonalizedHome, isEligibleMatc
 import { isGeneralNotice } from "@/lib/notice-classification";
 import type { MatchResult } from "@/lib/matching";
 import { safeDate } from "@/lib/safe-date";
-import { canScheduleTrainingReminder, isClosingSoon, isFdciUpcomingOpening, isUrgentOpening, openingCountdown, parseTrainingMetadata, removeRedundantCourseFallbacks, summaryText, trainingReminderKey } from "@/lib/training";
+import { canScheduleTrainingReminder, isClosingSoon, isUrgentOpening, openingCountdown, parseTrainingMetadata, removeRedundantCourseFallbacks, summaryText, trainingReminderKey } from "@/lib/training";
+import { isCurrentPublicTraining } from "@/lib/training-publication";
 import { calendarDayDistance, compareHomePriority, homePriority, homeTrainingEnrollmentRank, registrationState } from "@/lib/home-dashboard";
 import { DESIGNATION_STATUSES, designationFacts } from "@/lib/designations";
 import { TUCUMAN_CIRCUITS } from "@/lib/circuits";
@@ -490,9 +491,11 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     let items = (view === "vacantes" ? simeCatalog.items : view === "capacitaciones" ? trainingPilot.publications : displayedData?.publications || []).filter(item => !officialMetadata(item)?.canonicalId || resolveOfficialAlias(item, data?.publications || []).id === item.id);
     if (view === "vacantes") items = items.filter((item) => hasOfficialTopic(item, "INSCRIPCION_SIME") || item.source === "SIME" && hasOfficialTopic(item, "CLASIFICACION_PENDIENTE"));
     if (view === "capacitaciones") items = removeRedundantCourseFallbacks(items.filter((item) => item.kind === "capacitacion"));
-    // FDCI is manual: the public catalogue only shows verified future pre-registration openings.
-    // Historical and finished records stay in the database for administrative use.
-    if (view === "capacitaciones") items = items.filter((item) => trainingPlatform(item.source) !== "fdci" || isFdciUpcomingOpening(item, now));
+    // Criterios públicos vigentes: sin tombstones, sintéticos ni duplicados; FDCI solo aperturas futuras confirmadas.
+    // Los cursos cerrados/finalizados se conservan en la base y se listan únicamente en la pestaña Finalizadas.
+    if (view === "capacitaciones") items = items.filter((item) => isCurrentPublicTraining(item, now));
+    if (view === "capacitaciones" && filter !== "finalizadas") items = items.filter((item) =>
+      !isFinishedTrainingForDisplay(item, now) && !["CLOSED", "EXPIRED", "REMOVED_FROM_SOURCE"].includes(publicationLifecycleForDisplay(item, now)));
     if (view === "junta") items = items.filter((item) => item.kind === "junta");
     if (view === "informacion") items = items.filter((item) => item.kind === "informacion");
     if (view === "guardados") items = items.filter((item) => savedMap.has(item.id));
@@ -501,7 +504,8 @@ export default function DocenteApp({ initialSection }: { initialSection?: string
     if (filter === "proximamente") items = items.filter((item) => view === "capacitaciones" ? !isFinishedTrainingForDisplay(item) && ["ABRE_HOY", "PROXIMAMENTE"].includes(enrollmentForUI(item)) : item.status === "próximamente");
     if (filter === "sin-fecha" && view === "capacitaciones") items = items.filter((item) => enrollmentForUI(item) === "SIN_FECHA_CONFIRMADA");
     if (filter === "hoy") items = items.filter((item) => view === "capacitaciones" ? enrollmentForUI(item) === "ABRE_HOY" || (enrollmentForUI(item) === "ABIERTA" && opensToday(item)) : opensToday(item));
-    if (filter === "finalizadas" && view === "capacitaciones") items = items.filter((item) => isFinishedTrainingForDisplay(item));
+    if (filter === "finalizadas" && view === "capacitaciones") items = items.filter((item) =>
+      isFinishedTrainingForDisplay(item, now) || ["CLOSED", "EXPIRED", "REMOVED_FROM_SOURCE"].includes(publicationLifecycleForDisplay(item, now)));
     else if (filter === "finalizadas" && view !== "vacantes") items = items.filter((item) => ["finalizada", "cerrada", "vencida"].includes(normalize(item.status)));
     if (filter === "guardadas") items = items.filter((item) => savedMap.has(item.id));
     if (filter === "llamados") items = items.filter((item) => normalize(item.category).includes("llamado"));
@@ -940,7 +944,7 @@ function Dashboard({ data, profile, savedMap, reminderMap, matches, matchResult,
     view !== "actos" && view !== "llamados" || boardItems(publications, view, now).some((item) => sourceHealth(healthForPublication(item, sync), now) === "current"));
   const publicationMap = new Map(publications.map((item) => [item.id, item]));
   const currentForHome = (item: Publication) => canRecommendCurrentPublication({ lifecycle: publicationLifecycleForUI(item, now), health: healthForPublication(item, sync), now }) &&
-    (item.kind !== "capacitacion" || parseTrainingMetadata(item.metadata)?.dateStatus === "confirmed" &&
+    (item.kind !== "capacitacion" || isCurrentPublicTraining(item, now) && parseTrainingMetadata(item.metadata)?.dateStatus === "confirmed" &&
       ["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForUI(item, now)));
   const eventDate = (item: Publication) => savedMap.get(item.id)?.agenda_at || officialEventDate(item) || parseTrainingMetadata(item.metadata)?.registrationOpensAt || item.ends_at || item.starts_at;
   const relevant = isEligible || matches;

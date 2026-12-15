@@ -383,8 +383,24 @@ function buildSources(syncRows: Awaited<ReturnType<typeof safePublicSyncRows>>, 
       return {
         ...base, lifecycle: "manual" as SourceLifecycle,
         health: { state: "disabled" as const, label: "Deshabilitado (manual)", subtype: "manual",
-          reason: `El importador FDCI está detenido (HALTED) y no tiene programación automática activa${lastAttemptAge == null ? "" : `; última corrida manual registrada hace ${lastAttemptAge} h`}.` },
-        pendingNote: context.fdciQueue == null ? "No hay cola pendiente verificada; el proceso está deshabilitado intencionalmente." : `Cola FDCI pendiente: ${context.fdciQueue}. La última corrida manual no tuvo descubrimientos; no hay monitoreo automático activo.`,
+          reason: `El importador FDCI está detenido (HALTED); la automatización programada no está habilitada${lastAttemptAge == null ? "" : `; última corrida manual registrada hace ${lastAttemptAge} h`}. La ejecución manual acotada conserva las protecciones del gateway.` },
+        pendingNote: context.fdciQueue == null ? "No hay cola pendiente verificada; el proceso está deshabilitado intencionalmente." : `Cola FDCI pendiente: ${context.fdciQueue}. No hay monitoreo automático activo hasta autorizar la reactivación.`,
+      };
+    }
+    if (source === "Capacitación Docente" && context?.fdciControlStatus) {
+      const status = context.fdciControlStatus;
+      const active = status === "IDLE" || status === "RUNNING" || status === "ACTIVE" || status === "OK";
+      const completedAge = hoursAgo(now, context.fdciCheckpointCompletedAt);
+      return {
+        ...base, lifecycle: "active" as SourceLifecycle,
+        lastAttemptAt: row.lastAttemptAt || context.fdciCheckpointCompletedAt || base.lastAttemptAt,
+        lastSuccessfulSyncAt: row.lastSuccessfulSyncAt || context.fdciCheckpointCompletedAt || base.lastSuccessfulSyncAt,
+        health: active
+          ? { state: "operational" as const, label: status === "RUNNING" ? "Ejecución en curso" : "Automatización habilitada", subtype: "ok",
+              reason: `Control FDCI ${status}; automatización incremental con cupo acotado, concesión temporal y suspensión ante fallos. ${context.fdciCheckpointCompletedAt ? `Último ciclo completo hace ${completedAge == null ? "menos de 1 h" : `${completedAge} h`}.` : "Todavía no hay un ciclo completo registrado tras la reactivación."}` }
+          : { state: "degraded" as const, label: "Estado FDCI requiere revisión", subtype: "manual",
+              reason: `Control FDCI en estado ${status}; revisar Automatizaciones y el diagnóstico específico antes de considerarlo operativo.` },
+        pendingNote: context.fdciQueue == null ? "No se pudo verificar la cola pendiente de FDCI." : `Cola FDCI pendiente: ${context.fdciQueue}. El avance incremental se conserva en el checkpoint (revisión ${context.fdciCheckpointRevision}, ciclo ${context.fdciCheckpointCycle}, estado ${context.fdciCheckpointStatus || "sin registro"}).`,
       };
     }
     if (source === "Padrones" || source === "Comunicados" || source === "Padrones y Comunicados") {
@@ -741,7 +757,10 @@ export async function adminTrainings(privateDatabase: CommunityDatabase, publicD
   return {
     source, status: status || null, q: query, page, hasMore: rows.length > 40,
     summary, items, sync: trainingSources,
-    fdciControl: { status: sourceContext.fdciControlStatus || "HALTED", lastResult: sourceContext.fdciLastResult },
+    fdciControl: { status: sourceContext.fdciControlStatus || "HALTED", lastResult: sourceContext.fdciLastResult,
+      checkpointRevision: sourceContext.fdciCheckpointRevision, checkpointCycle: sourceContext.fdciCheckpointCycle,
+      lastCycleStatus: sourceContext.fdciCheckpointStatus, lastCompletedAt: sourceContext.fdciCheckpointCompletedAt,
+      pendingQueue: sourceContext.fdciQueue },
     generatedAt: now.toISOString(),
   };
 }

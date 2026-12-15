@@ -24,8 +24,12 @@ function createDb() {
       id: `${kind}:${String(n).padStart(5, "0")}`, source, external_id: `external-${n}`, kind,
       category: kind === "capacitacion" ? "Formación docente" : kind, title: `Publicación ${n}`,
       summary: "Resumen de prueba", status: "Vigente", official_url: `https://official.example/${n}`,
-      content_hash: "a".repeat(64), metadata: JSON.stringify({ registrationOpensAt: "2026-12-05T12:00:00.000Z" }),
-      updated_at: updatedAt, ends_at: endsAt, starts_at: null,
+      content_hash: "a".repeat(64),
+      metadata: JSON.stringify(kind === "capacitacion" && source === "Capacitación Docente"
+        ? { entity: "commission", trainingId: `training-${n}`, commissionId: String(n), dateStatus: "confirmed",
+            preinscripcionFechaConfirmada: true, registrationOpensAt: "2099-01-01T12:00:00.000Z", registrationClosesAt: "2099-02-01T12:00:00.000Z" }
+        : { registrationOpensAt: "2026-12-05T12:00:00.000Z" }),
+      updated_at: updatedAt, ends_at: endsAt, starts_at: null, source_status: "vigente", normalized_status: "ACTIVE",
     };
     insert.run(...columns.map(column => (row[column] ?? null) as string | null));
     return row.id as string;
@@ -96,6 +100,26 @@ test("el payload general permanece acotado y la ruta diferida devuelve el catál
   } finally {
     h.sqlite.close();
   }
+});
+
+test("catálogo público de capacitaciones excluye retiradas, vista previa y FDCI no vigente sin borrar historial", async () => {
+  const h = createDb();
+  try {
+    const valid = h.add("capacitacion", "INFoD / AulaS-TIC", "2026-12-01 10:00:00");
+    const removed = h.add("capacitacion", "CeNET / INET", "2026-12-01 10:00:00");
+    const preview = h.add("capacitacion", "INFoD / AulaS-TIC", "2026-12-01 10:00:00");
+    const pastFdci = h.add("capacitacion", "Capacitación Docente", "2026-12-01 10:00:00");
+    h.sqlite.prepare("UPDATE publications SET removed_at=?, normalized_status='REMOVED_FROM_SOURCE' WHERE id=?").run("2026-12-14T00:00:00Z", removed);
+    h.sqlite.prepare("UPDATE publications SET metadata=? WHERE id=?").run(JSON.stringify({ preview: true }), preview);
+    h.sqlite.prepare("UPDATE publications SET metadata=? WHERE id=?").run(JSON.stringify({ entity: "commission", trainingId: "1", commissionId: "1",
+      dateStatus: "confirmed", preinscripcionFechaConfirmada: true, registrationOpensAt: "2020-01-01T12:00:00Z", registrationClosesAt: "2020-02-01T12:00:00Z" }), pastFdci);
+    const response = await getPublicAppTrainings(new Request("https://local.invalid/api/public-app/trainings"),
+      () => h.db, { PUBLIC_APP_CACHE_ENABLED: "false" });
+    assert.equal(response.status, 200);
+    const payload = await response.json() as { items: { id: string }[] };
+    assert.deepEqual(payload.items.map(item => item.id), [valid]);
+    assert.equal((h.sqlite.prepare("SELECT COUNT(*) AS n FROM publications").get() as { n: number }).n, 4);
+  } finally { h.sqlite.close(); }
 });
 
 test("capacitaciones bajo demanda selecciona Turso y no abre D1", async () => {

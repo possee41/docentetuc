@@ -239,6 +239,30 @@ test("capacitaciones resume plataformas, estados y control FDCI saneado", async 
   } finally { raw.close(); }
 });
 
+test("FDCI habilitado muestra seguimiento incremental operativo y cola real", async () => {
+  const { raw, database } = fixture();
+  try {
+    raw.prepare("UPDATE fdci_automation_control SET status='IDLE', last_result='NO_ACTIVE_DATA' WHERE id=1").run();
+    raw.prepare("UPDATE fdci_import_checkpoint SET revision=9, cycle=4, last_cycle_status='OK', last_completed_at=? WHERE id=1").run("2026-12-14T13:00:00.000Z");
+    raw.prepare("INSERT INTO fdci_delta_queue VALUES(1)").run();
+    const sources = await adminSources(database, database, NOW);
+    const fdci = sources.sources.find((row) => row.source === "Capacitación Docente")!;
+    assert.equal(fdci.lifecycle, "active");
+    assert.equal(fdci.health.state, "operational");
+    assert.match(fdci.health.label, /Automatización habilitada/);
+    assert.match(fdci.pendingNote, /Cola FDCI pendiente: 1/);
+    assert.equal(sources.fdci.controlStatus, "IDLE");
+    assert.equal(sources.fdci.lastResult, "NO_ACTIVE_DATA");
+    assert.equal(sources.fdci.checkpointRevision, 9);
+    assert.equal(sources.fdci.pendingQueue, 1);
+    const trainings = await adminTrainings(database, database, new URLSearchParams(), NOW);
+    assert.equal(trainings.fdciControl.status, "IDLE");
+    assert.equal(trainings.fdciControl.checkpointCycle, 4);
+    assert.equal(trainings.fdciControl.pendingQueue, 1);
+    forbidden({ sources, trainings });
+  } finally { raw.close(); }
+});
+
 test("fuentes informa salud, automatizaciones y límites sin prometer horarios", async () => {
   const { raw, database } = fixture();
   try {

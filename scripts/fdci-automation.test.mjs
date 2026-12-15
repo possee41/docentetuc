@@ -153,6 +153,36 @@ test("absolute window and disabled flag are enforced before a grant", async t =>
   assert.equal(f.state().status, "IDLE");
 });
 
+test("no permanent bypass: NULL, expired or overlong windows stay closed before any grant", async t => {
+  const f = fixture(t);
+  f.sqlite.exec("UPDATE fdci_automation_control SET not_after=NULL");
+  f.env.FDCI_AUTOMATION_STANDING_MODE = "true";
+  assert.equal((await f.start()).status, 503, "NULL window is rejected even if a legacy standing flag is present");
+  f.sqlite.exec("UPDATE fdci_automation_control SET not_after='2000-01-01'");
+  assert.equal((await f.start()).status, 503, "expired window is rejected");
+  const from = Math.floor(Date.now() / 7_200_000) * 7_200_000;
+  f.sqlite.exec(`UPDATE fdci_automation_control SET not_before='${new Date(from).toISOString()}', not_after='${new Date(from + 172_800_000).toISOString()}'`);
+  assert.equal((await f.start()).status, 503, "window over 24 hours is rejected");
+  assert.equal(f.state().status, "IDLE");
+  const finite = fixture(t);
+  const opened = await finite.start();
+  assert.equal(opened.status, 200, "finite <=24h window still works");
+  assert.equal((await finite.start("101-1")).status, 409);
+  assert.equal((await finite.post("checkpoint", { op: "get" })).status, 200);
+  assert.equal(finite.state().publication_attempts, 0);
+});
+
+test("external CPU observation mode is explicit and preserves existing default fail-closed behavior", async t => {
+  const f = fixture(t);
+  const r = await runFdciAutomation({ ...base, FDCI_CPU_OBSERVATION: "external_dashboard" }, sha, f.source, f.fetcher);
+  assert.equal(r.status, "OK");
+  assert.equal(r.outcome, "CHANGES");
+  assert.equal(r.automationSuspended, false);
+  assert.deepEqual(r.cpuEvidence, { complete: false, mode: "external_dashboard" });
+  assert.equal(f.state().status, "IDLE");
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) AS n FROM publications").get().n, 2);
+});
+
 test("compromised automatic credential cannot exceed two imports, renew the lease or escape its finite window", async t => {
   const f = fixture(t);await f.start();
   const [item] = await prepareFdciImports([{ capacitacion_id: 42, nombre: "Ficticio", token: "ficticio", slug: "ficticio" }],

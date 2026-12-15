@@ -9,14 +9,19 @@ function fixture() {
   db.exec(`CREATE TABLE publications (
     id TEXT PRIMARY KEY, kind TEXT, source TEXT, category TEXT, title TEXT, summary TEXT,
     level TEXT, area TEXT, junta TEXT, location TEXT, character TEXT, source_circuit_raw TEXT,
-    metadata TEXT, starts_at TEXT, ends_at TEXT, updated_at TEXT, source_published_at TEXT
+    metadata TEXT, starts_at TEXT, ends_at TEXT, updated_at TEXT, source_published_at TEXT,
+    official_url TEXT, source_status TEXT, normalized_status TEXT, removed_at TEXT
   )`);
-  const insert = db.prepare("INSERT INTO publications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL)");
+  const insert = db.prepare(`INSERT INTO publications
+    (id,kind,source,category,title,summary,level,area,junta,location,character,source_circuit_raw,metadata,starts_at,ends_at,updated_at,source_published_at,official_url,source_status,normalized_status,removed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?)`);
   const add = (id: string, title: string, kind = "junta", fields: Record<string, string> = {}) =>
-    insert.run(id, kind, fields.source || "Junta Secundaria", fields.category || "Comunicados", title,
-      fields.summary || "", fields.level || "", fields.area || "", fields.junta || "",
+    insert.run(id, kind, fields.source || (kind === "capacitacion" ? "INFoD / AulaS-TIC" : "Junta Secundaria"),
+      fields.category || "Comunicados", title, fields.summary || "", fields.level || "", fields.area || "", fields.junta || "",
       fields.location || "", fields.character || "", fields.source_circuit_raw || "",
-      fields.metadata || "{}", fields.updated_at || "2026-10-14");
+      fields.metadata || "{}", fields.updated_at || "2026-10-14",
+      fields.official_url || `https://official.example/${id}`, fields.source_status || "vigente",
+      fields.normalized_status || "ACTIVE", fields.removed_at || null);
   const search = (term: string, cursor?: string) => {
     const { sql, params } = publicationSearchQuery(term, cursor);
     return db.prepare(sql).all(...params) as { id: string; updated_at: string }[];
@@ -98,6 +103,19 @@ test("permite recorrer una sección completa sin texto de búsqueda", () => {
   assert.equal(found.length, 48);
   assert.equal(new Set(found).size, 48);
   assert.ok(!found.includes("notice"));
+  db.close();
+});
+
+test("excluye capacitaciones retiradas, sintéticas o con apertura FDCI no vigente", () => {
+  const { db, add, search } = fixture();
+  const future = { entity: "commission", trainingId: "1", commissionId: "1", dateStatus: "confirmed",
+    preinscripcionFechaConfirmada: true, registrationOpensAt: "2099-01-01T12:00:00Z", registrationClosesAt: "2099-02-01T12:00:00Z" };
+  add("valid:fdci", "Curso FDCI vigente", "capacitacion", { source: "Capacitación Docente", metadata: JSON.stringify(future) });
+  add("removed:fdci", "Curso FDCI retirado", "capacitacion", { source: "Capacitación Docente", metadata: JSON.stringify(future), removed_at: "2026-12-01T00:00:00Z", normalized_status: "REMOVED_FROM_SOURCE" });
+  add("past:fdci", "Curso FDCI pasado", "capacitacion", { source: "Capacitación Docente", metadata: JSON.stringify({ ...future, registrationOpensAt: "2000-01-01T12:00:00Z", registrationClosesAt: "2000-02-01T12:00:00Z" }) });
+  add("preview:infd", "Curso vista previa", "capacitacion", { metadata: JSON.stringify({ preview: true }) });
+  add("valid:infd", "Curso INFoD vigente", "capacitacion");
+  assert.deepEqual(search("Curso").map(row => row.id).sort(), ["valid:fdci", "valid:infd"]);
   db.close();
 });
 

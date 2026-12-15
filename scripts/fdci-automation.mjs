@@ -59,18 +59,30 @@ export async function runFdciAutomation(config, revision, sourceFetch = fetch, g
       return { ...result, outcome, automationSuspended: started || serverHalted, operatorInterventionRequired: true };
     }
     const cpu = measureCpu ? await measureCpu({ calls, owner, revision }) : null;
-    if (!cpu?.complete || !Array.isArray(cpu.samples) || cpu.samples.length !== calls ||
-        cpu.samples.some(x => !Number.isFinite(x.cpuTimeMs) || x.cpuTimeMs < 0)) {
+    // Default remains fail-closed. Production unattended runs may explicitly
+    // select observation through the Cloudflare dashboard when no per-invocation
+    // CPU reader is available in GitHub Actions; budgets, lease and halt latch
+    // still cap and fence every operation.
+    const externalCpuObservation = config.FDCI_CPU_OBSERVATION === "external_dashboard";
+    if (cpu) {
+      if (!cpu.complete || !Array.isArray(cpu.samples) || cpu.samples.length !== calls ||
+          cpu.samples.some(x => !Number.isFinite(x.cpuTimeMs) || x.cpuTimeMs < 0)) {
+        await finish(false, "CPU_EVIDENCE_UNAVAILABLE");
+        return { ...result, dataOutcome: outcome, outcome: "FAILED", status: "ERROR", code: "CPU_EVIDENCE_UNAVAILABLE", automationSuspended: true };
+      }
+      if (cpu.samples.some(x => x.cpuTimeMs > 7 || x.outcome !== "ok")) {
+        await finish(false, "CPU_LIMIT");
+        return { ...result, dataOutcome: outcome, outcome: "FAILED", status: "ERROR", code: "CPU_LIMIT", automationSuspended: true };
+      }
+    } else if (!externalCpuObservation) {
       await finish(false, "CPU_EVIDENCE_UNAVAILABLE");
       return { ...result, dataOutcome: outcome, outcome: "FAILED", status: "ERROR", code: "CPU_EVIDENCE_UNAVAILABLE", automationSuspended: true };
     }
-    if (cpu.samples.some(x => x.cpuTimeMs > 7 || x.outcome !== "ok")) {
-      await finish(false, "CPU_LIMIT");
-      return { ...result, dataOutcome: outcome, outcome: "FAILED", status: "ERROR", code: "CPU_LIMIT", automationSuspended: true };
-    }
     await finish(true, outcome);
     return { ...result, outcome, automationSuspended: false,
-      cpuEvidence: { complete: true, samples: cpu.samples.map(x => ({ cpuTimeMs: x.cpuTimeMs, outcome: x.outcome })) } };
+      cpuEvidence: cpu
+        ? { complete: true, samples: cpu.samples.map(x => ({ cpuTimeMs: x.cpuTimeMs, outcome: x.outcome })) }
+        : { complete: false, mode: "external_dashboard" } };
   } catch (error) {
     if (started && target && finishKind !== false) {
       try { await finish(false, "RUNNER_OR_RESPONSE_ERROR"); } catch { /* RUNNING remains latched; do not retry mutations. */ }
@@ -84,8 +96,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const controller = new AbortController();
   process.once("SIGTERM", () => controller.abort()); process.once("SIGINT", () => controller.abort());
   const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  // No fake CPU adapter. Without complete individual metrics the CLI halts after
-  // the controlled run, and the server refuses future grants until operator recovery.
+  // No fake CPU adapter. Without complete individual metrics (or the explicit
+  // external_dashboard observation mode) the CLI halts after the controlled run,
+  // and the server refuses future grants until operator recovery.
   const result = await runFdciAutomation(config, revision, fetch, fetch, controller.signal);
   console.log(JSON.stringify(result));
   if (result.status === "ERROR" || result.automationSuspended) process.exitCode = 1;

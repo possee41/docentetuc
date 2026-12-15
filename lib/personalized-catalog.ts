@@ -3,6 +3,7 @@ import { isEligibleMatchResult, profileMatch, type MatchProfile, type MatchPubli
 import { hasOfficialTopic, officialLifecycle, officialMetadata } from "./official-publication.ts";
 import { publicationLifecycle } from "./publication-lifecycle.ts";
 import { enrollmentState, parseTrainingMetadata, trainingCourseFinished } from "./training.ts";
+import { isPublicTrainingRecord } from "./training-publication.ts";
 import type { Profile, Publication } from "./types.ts";
 
 export type PersonalKind = "vacante" | "capacitacion";
@@ -61,6 +62,7 @@ export function isFinishedTrainingForDisplay(item: Publication, now = new Date()
 
 export function eligiblePersonalPublication(item: Publication, profile: Profile, kind: PersonalKind, now = new Date()) {
   if (item.kind !== kind || officialMetadata(item)?.canonicalId) return false;
+  if (kind === "capacitacion" && !isPublicTrainingRecord(item, now)) return false;
   if (kind === "vacante" && (!hasOfficialTopic(item, "INSCRIPCION_SIME") || !["ACTIVE", "UPCOMING"].includes(publicationLifecycleForDisplay(item, now)))) return false;
   if (kind === "capacitacion" && (trainingCourseFinished(parseTrainingMetadata(item.metadata), now) || !["ABRE_HOY", "PROXIMAMENTE", "ABIERTA"].includes(enrollmentForDisplay(item, now)))) return false;
   const match = profileMatch(publicationForMatch(item), matchProfileFromUser(profile));

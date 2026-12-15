@@ -19,12 +19,17 @@ type LastRun = {
   source: string; counts?: Counts | null; workflowUrl?: string | null; event?: string | null;
 };
 type Schedule = { cron: string; source: string; timesTucuman: string[]; label: string; nextRuns: { at: string; tucuman: string; time: string }[] };
+type FdciTracking = {
+  controlStatus: string; lastResult: string | null; haltReason: string | null; lastLeaseUntil: string | null;
+  checkpointRevision: number; checkpointCycle: number; lastCycleStatus: string | null; lastCompletedAt: string | null;
+  pendingQueue: number | null;
+};
 type AutomationCard = {
   id: string; name: string; category: string; description: string; sourceLabel: string; targetSection: string;
   manual: { enabled: boolean; mode: "local_synthetic" | "github" | null; reason?: string; confirmation?: string };
   retry: { enabled: boolean; reason?: string };
   schedules: Schedule[]; nextRun: { at: string; tucuman: string; time: string } | null;
-  lastRun: LastRun | null; activeOperation: Operation | null; limitations: string[];
+  lastRun: LastRun | null; activeOperation: Operation | null; limitations: string[]; fdci?: FdciTracking;
 };
 type ConnectivityCheck = {
   id: string; label: string; host: string; url: string; reachable: boolean; statusCode: number | null; latencyMs: number; errorType: string | null;
@@ -189,6 +194,15 @@ export function AutomationsSection({ onNavigate }: { onNavigate: Navigate }) {
                 <p className="dt-admin-meta">{active.summary} · {formatNumber(progress)} % · Actualizando automáticamente…</p>
               </div>
               <StatusBadge tone="info">En curso</StatusBadge>
+            </div>}
+            {automation.fdci && <div className="dt-admin-status-row">
+              <div>
+                <p className="dt-admin-status-title">Seguimiento FDCI</p>
+                <p className="dt-admin-meta">Control: {automation.fdci.controlStatus === "HALTED" ? "Detenido (HALTED)" : automation.fdci.controlStatus === "IDLE" ? "Habilitado (IDLE)" : automation.fdci.controlStatus === "RUNNING" ? "En ejecución (RUNNING)" : automation.fdci.controlStatus}{automation.fdci.lastResult ? ` · Último resultado: ${automation.fdci.lastResult}` : ""}{automation.fdci.haltReason ? ` · Motivo: ${automation.fdci.haltReason}` : ""}</p>
+                <p className="dt-admin-meta">Checkpoint: revisión {formatNumber(automation.fdci.checkpointRevision)} · ciclo {formatNumber(automation.fdci.checkpointCycle)} · estado {automation.fdci.lastCycleStatus || "sin registro"} · último ciclo completo {formatDate(automation.fdci.lastCompletedAt, "sin registro")}</p>
+                <p className="dt-admin-meta">Cola pendiente: {automation.fdci.pendingQueue == null ? "No informada" : formatNumber(automation.fdci.pendingQueue)} · Último lease: {formatDate(automation.fdci.lastLeaseUntil, "sin registro")}. La ejecución automática usa cursor incremental, deduplicación por hash y cupo máximo de 2 publicaciones y 6 solicitudes por corrida.</p>
+              </div>
+              <StatusBadge tone={automation.fdci.controlStatus === "IDLE" ? "ok" : automation.fdci.controlStatus === "RUNNING" ? "info" : "neutral"}>{automation.fdci.controlStatus === "HALTED" ? "Detenido" : automation.fdci.controlStatus === "IDLE" ? "Habilitado" : automation.fdci.controlStatus === "RUNNING" ? "En ejecución" : "Sin verificar"}</StatusBadge>
             </div>}
           </div>
           <div className="dt-admin-inline-actions">

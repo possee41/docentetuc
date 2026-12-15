@@ -36,6 +36,7 @@ function fixture() {
     CREATE TABLE sync_state(source TEXT PRIMARY KEY, synced_at TEXT, last_attempt_at TEXT, last_successful_sync_at TEXT, sync_status TEXT, item_count INTEGER, error_code TEXT);
     CREATE TABLE fdci_automation_control(id INTEGER PRIMARY KEY, status TEXT, last_result TEXT);
     CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY, revision INTEGER, cycle INTEGER, last_cycle_status TEXT, last_completed_at TEXT);
+    CREATE TABLE fdci_delta_queue(id INTEGER PRIMARY KEY);
     CREATE TABLE push_deliveries(id INTEGER PRIMARY KEY, endpoint TEXT, notification_id INTEGER, event_key TEXT, status TEXT, attempts INTEGER,
       failure_reason TEXT, created_at TEXT, scheduled_at TEXT, attempted_at TEXT, accepted_at TEXT, sent_at TEXT, next_attempt_at TEXT, last_error TEXT);
     CREATE TABLE push_subscriptions(endpoint TEXT PRIMARY KEY, user_id TEXT, device_id TEXT, user_agent TEXT, active INTEGER);
@@ -352,7 +353,7 @@ test("panel incorpora Automatizaciones con controles y sin exponer el token", ()
   assert.ok(panel.includes('label: "Automatizaciones"'));
   assert.ok(panel.includes('<AutomationsSection onNavigate={changeSection} />'));
   for (const marker of ["Horario programado", "Última ejecución", "Ejecutar sincronización manual", "Reintentar fallo", "Reintentar entregas seguras",
-    "Diagnosticar conectividad", "Nuevos", "Actualizados", "Rechazados", "Duplicados", "Historial de automatizaciones", "Actualizando automáticamente"]) assert.ok(section.includes(marker), marker);
+    "Diagnosticar conectividad", "Nuevos", "Actualizados", "Rechazados", "Duplicados", "Historial de automatizaciones", "Actualizando automáticamente", "Seguimiento FDCI"]) assert.ok(section.includes(marker), marker);
   assert.ok(control.includes("https://api.github.com"));
   assert.ok(control.includes("AUTOMATION_EXECUTION_MODE"));
   assert.ok(control.includes("idx_admin_operations_active_automation") === false);
@@ -360,14 +361,14 @@ test("panel incorpora Automatizaciones con controles y sin exponer el token", ()
   assert.equal(control.includes('redirect: "error"'), false);
 });
 
-test("solo las automatizaciones canónicas autorizadas pueden despacharse; SIME, Juntas y FDCI quedan bloqueadas", async () => {
+test("solo las automatizaciones canónicas autorizadas pueden despacharse; SIME y Juntas quedan bloqueadas y FDCI usa su workflow acotado", async () => {
   const calls: { url: string; method: string }[] = [];
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => { calls.push({ url: String(input), method: init?.method || "GET" }); return Response.json({}, { status: 500 }); }) as typeof fetch;
   const { raw, database } = fixture();
   try {
     // En modo producción con token, las definiciones no autorizadas siguen sin habilitar ejecución manual.
     const data = await adminAutomations(database, database, GITHUB, NOW, fetcher);
-    for (const id of ["sime", "juntas", "fdci"]) {
+    for (const id of ["sime", "juntas"]) {
       const card = data.automations.find((item) => item.id === id)!;
       assert.equal(card.manual.enabled, false, id);
       assert.equal(card.retry.enabled, false, id);
@@ -377,7 +378,18 @@ test("solo las automatizaciones canónicas autorizadas pueden despacharse; SIME,
       assert.equal(outcome.result.phase, "blocked", id);
       assert.equal(outcome.result.errorCode, "AUTOMATION_UNAVAILABLE", id);
     }
-    for (const id of ["news", "infd", "cenet"]) assert.equal(data.automations.find((item) => item.id === id)!.manual.enabled, true, id);
+    const fdci = data.automations.find((item) => item.id === "fdci")!;
+    assert.equal(fdci.manual.enabled, true);
+    assert.equal(fdci.manual.mode, "github");
+    assert.match(fdci.manual.confirmation || "", /máximo 2 publicaciones|maximo 2 publicaciones|2 publicaciones/i);
+    assert.equal(fdci.schedules[0]?.cron, "17 11,23 * * *");
+    assert.deepEqual(fdci.schedules[0]?.timesTucuman, ["08:17", "20:17"]);
+    assert.equal(fdci.fdci?.controlStatus, "HALTED");
+    assert.equal(fdci.fdci?.checkpointRevision, 12);
+    assert.equal(fdci.fdci?.checkpointCycle, 3);
+    assert.equal(fdci.fdci?.pendingQueue, 0);
+    assert.equal(fdci.fdci?.lastCompletedAt, "2026-12-14T21:30:00.000Z");
+    for (const id of ["news", "infd", "cenet", "fdci"]) assert.equal(data.automations.find((item) => item.id === id)!.manual.enabled, true, id);
     assert.equal(calls.every((call) => call.method === "GET" && !call.url.includes("/dispatches")), true, "la evaluación de estado solo lee, nunca despacha");
   } finally { raw.close(); }
   calls.length = 0;
@@ -392,8 +404,34 @@ test("solo las automatizaciones canónicas autorizadas pueden despacharse; SIME,
   assert.equal(blockedSime.ok, false);
   assert.equal(blockedSime.code, "AUTOMATION_NOT_ALLOWED");
   assert.equal(calls.length, 0);
-  for (const id of ["news", "infd", "cenet"]) {
+  const craftedFdci = { ...automationDefinition("fdci")!, workflowFile: "juntas-maintenance-production.yml" } as typeof canonical;
+  const blockedFdci = await dispatchGithubAutomation(craftedFdci, GITHUB, NOW, fetcher);
+  assert.equal(blockedFdci.ok, false);
+  assert.equal(blockedFdci.code, "AUTOMATION_NOT_ALLOWED");
+  assert.equal(calls.length, 0);
+  for (const id of ["news", "infd", "cenet", "fdci"]) {
     const allowed = automationDefinition(id)!;
-    assert.equal(["news-discovery.yml", "daily-production-sources.yml"].includes(allowed.workflowFile || ""), true, id);
+    assert.equal(["news-discovery.yml", "daily-production-sources.yml", "fdci-automation.yml"].includes(allowed.workflowFile || ""), true, id);
   }
+});
+
+test("FDCI manual desde Administración despacha su workflow canónico sin parámetros arbitrarios", async () => {
+  resetAutomationGithubCache();
+  const calls: { url: string; method: string; body: unknown; auth: string | null }[] = [];
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input), headers = new Headers(init?.headers);
+    calls.push({ url, method: init?.method || "GET", body: init?.body ? JSON.parse(String(init.body)) : null, auth: headers.get("authorization") });
+    if (url.endsWith("/repos/possee41/docentetuc")) return Response.json({ default_branch: "fix/navigation-community-1.1" });
+    if (url.includes("/actions/workflows/fdci-automation.yml/runs")) return Response.json({ workflow_runs: [] });
+    if (url.endsWith("/actions/workflows/fdci-automation.yml/dispatches")) return new Response(null, { status: 204 });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch;
+  const result = await dispatchGithubAutomation(automationDefinition("fdci")!, GITHUB, NOW, fetcher);
+  assert.equal(result.ok, true);
+  const dispatchCall = calls.find((call) => call.url.endsWith("/dispatches"));
+  assert.ok(dispatchCall);
+  assert.match(dispatchCall.url, /fdci-automation\.yml\/dispatches$/);
+  assert.deepEqual(dispatchCall.body, { ref: "fix/navigation-community-1.1", inputs: {} });
+  assert.equal(dispatchCall.auth, `Bearer ${GITHUB.GITHUB_AUTOMATION_TOKEN}`);
+  assert.equal(JSON.stringify(result).includes(GITHUB.GITHUB_AUTOMATION_TOKEN), false);
 });
