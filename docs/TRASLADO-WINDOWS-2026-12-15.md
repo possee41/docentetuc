@@ -126,7 +126,9 @@ En Debian, sin borrar originales:
    cd C:\temp\docentetuc-recuperado
    git branch --all
    git log --oneline -3
-   git show backup/debian-worktree-20261215 --stat
+   git show origin/backup/debian-worktree-20261215 --stat
+   # Opcional: crear rama local desde ese snapshot
+   git switch -c backup/debian-worktree-20261215 origin/backup/debian-worktree-20261215
    ```
 3. Verificar que el clon de GitHub tiene el tag `production-2026-12-15-a89fce9` en `a89fce9`, que el bundle recupera `backup/debian-worktree-20261215` y que el archivo de evidencia se descomprime con hashes correctos.
 4. Ejecutar `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm start` y abrir `http://localhost:8787/`.
