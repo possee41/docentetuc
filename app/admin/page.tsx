@@ -5,6 +5,7 @@ import { accountFromValidatedSession } from "@/lib/auth-identity";
 import { communityDatabase } from "@/lib/community-route";
 import { isCommunityAdmin } from "@/lib/community-admin";
 import { AdminPanel } from "@/components/admin-panel";
+import "./admin.css";
 
 export const dynamic = "force-dynamic";
 

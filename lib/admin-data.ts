@@ -44,15 +44,28 @@ export async function adminDashboard(database: CommunityDatabase, publicDatabase
 }
 
 export async function adminSyncStatus(database: CommunityDatabase) {
-  const rows = await database.prepare(`SELECT source, synced_at AS syncedAt, last_attempt_at AS lastAttemptAt,
-    last_successful_sync_at AS lastSuccessfulSyncAt, sync_status AS status, item_count AS itemCount,
-    error_code AS errorCode FROM sync_state ORDER BY source`).bind().all<Row>();
-  const bySource = new Map((rows.results || []).map((row) => [String(row.source), row]));
+  let results: Row[] = [];
+  try {
+    const rows = await database.prepare(`SELECT source, synced_at AS syncedAt, last_attempt_at AS lastAttemptAt,
+      last_successful_sync_at AS lastSuccessfulSyncAt, sync_status AS status, item_count AS itemCount,
+      error_code AS errorCode FROM sync_state ORDER BY source`).bind().all<Row>();
+    results = rows.results || [];
+  } catch {
+    // La proyección pública de Turso no conserva item_count/error_code; el panel debe seguir disponible.
+    const rows = await database.prepare(`SELECT source, synced_at AS syncedAt, last_attempt_at AS lastAttemptAt,
+      last_successful_sync_at AS lastSuccessfulSyncAt, sync_status AS status FROM sync_state ORDER BY source`).bind().all<Row>();
+    results = (rows.results || []).map((row) => ({
+      ...row,
+      itemCount: null,
+      errorCode: ["OK", "PARTIAL", "UNKNOWN", "SIN DATOS"].includes(String(row.status || "").toUpperCase()) ? null : row.status,
+    }));
+  }
+  const bySource = new Map(results.map((row) => [String(row.source), row]));
   return [...SOURCES.map((source) => bySource.get(source) || { source, status: "SIN DATOS", itemCount: 0 }),
-    ...(rows.results || []).filter((row) => !SOURCES.includes(String(row.source)))].map((row) => ({
+    ...results.filter((row) => !SOURCES.includes(String(row.source)))].map((row) => ({
       source: String(row.source), lastAttemptAt: row.lastAttemptAt || null,
       lastSuccessfulSyncAt: row.lastSuccessfulSyncAt || null, status: String(row.status || "UNKNOWN"),
-      itemCount: Number(row.itemCount || 0),
+      itemCount: row.itemCount == null ? null : Number(row.itemCount || 0),
       // Raw error_message may contain URLs/headers; only controlled error codes reach Admin.
       errorCode: typeof row.errorCode === "string" && /^[A-Z0-9_]{2,60}$/.test(row.errorCode) ? row.errorCode : null,
     }));

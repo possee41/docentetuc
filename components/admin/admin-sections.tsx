@@ -1,0 +1,735 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { ArrowRight, ExternalLink, Search, ShieldCheck } from "lucide-react";
+import {
+  ActivityList, AdminCard, AdvancedDetails, Callout, EmptyState, ErrorMessage, formatBytes, formatDate, formatDay, formatNumber,
+  LoadingMessage, Metric, Pagination, ProgressBar, safeHttpsUrl, SectionHeader, StatusBadge, statusLabel, statusTone,
+  useAdminSection,
+} from "@/components/admin/admin-ui";
+
+export type Navigate = (section: string) => void;
+
+type SourceRow = {
+  source: string; label: string; status: string; health: { state: "operational" | "attention" | "unknown"; label: string; reason: string };
+  lastAttemptAt: string | null; lastSuccessfulSyncAt: string | null; syncedAt: string | null; itemCount: number | null;
+  errorCode: string | null;
+};
+type Activity = { area: string; actionLabel: string; actor: string; createdAt: string | null };
+type ResourceMetric = { key: string; label: string; unit: string; used: number; limit: number; remaining: number; percent: number };
+type ResourceUsage = {
+  available: boolean; source: string; checkedAt: string; plan: string | null; freeTier: boolean | null; overages: boolean | null;
+  reason: string | null; message: string; metrics: ResourceMetric[];
+};
+type Task = { id: string; label: string; count: number; detail: string; section: string; tone: string };
+
+type OverviewData = {
+  generatedAt: string;
+  counts: {
+    users: number; activeSessions: number; profiles: number; linkedInstallations: number; publicProfiles: number;
+    communityPosts: number; communityComments: number; openReports: number; pendingPreModeration: number;
+    newsPublished: number; newsCandidates: number; newsApproved: number; newsRejected: number; newsArchived: number;
+    activeNotices: number; pushSubscriptionsActive: number; savedPublications: number; manualEvents: number;
+  };
+  opportunities: { total: number; sime: { total: number; active: number; toReview: number }; acts: { total: number; current: number };
+    calls: { total: number; active: number }; padrones: { total: number }; comunicados: { total: number };
+    boardsOther: { total: number }; pendingClassification: { total: number } };
+  trainings: { total: number; active: number; unknown: number; closed: number; platforms: { source: string; label: string; total: number; active: number; closed: number }[] };
+  sources: { rows: SourceRow[]; operational: number; attention: number };
+  services: {
+    publicCatalog: { status: string; detail: string };
+    news: { status: string; lastAttemptAt: string | null; lastSuccessfulAt: string | null; pendingCandidates: number; autoPublishEnabled: boolean; policyVersion: string };
+    notifications: { mode: string; workerDispatchEnabled: boolean; deliveries: Record<string, number>; lastAcceptedAt: string | null; lastAttemptAt: string | null; recentErrorCodes: string[] };
+    ai: { configured: boolean; provider: string; model: string };
+    dataAuthority: { publicCatalog: string; auth: string };
+  };
+  tasks: Task[]; recent: Activity[]; resources: ResourceUsage;
+};
+
+const MODE_LABELS: Record<string, string> = { worker: "Worker de DocenteTuc", external: "Ejecutor externo", disabled: "Deshabilitado" };
+const ACTIVITY_SECTIONS: Record<string, string> = {
+  news: "news", "news-candidates": "news", "news-unknown": "news", "community-reports": "community", "community-pre": "community",
+  sources: "sources", push: "notifications", notifications: "notifications",
+};
+
+export function OverviewSection({ onNavigate }: { onNavigate: Navigate }) {
+  const { data, loading, error, reload } = useAdminSection<OverviewData>("overview");
+  if (loading && !data) return <><SectionHeader title="Resumen general" description="Estado operativo y tareas pendientes de DocenteTuc." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="Resumen general" description="Estado operativo y tareas pendientes de DocenteTuc." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  const pendingTasks = data.tasks.filter((task) => task.count > 0);
+  const activeOpportunities = data.opportunities.sime.active + data.opportunities.acts.current + data.opportunities.calls.active;
+  const attentionSources = data.sources.rows.filter((row) => row.health.state === "attention");
+  const deliveries = data.services.notifications.deliveries;
+  return <>
+    <SectionHeader title="Resumen general" description="Estado operativo, tareas pendientes y actividad reciente en un solo lugar." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+
+    <div className="dt-admin-metrics dt-admin-metrics-6">
+      <Metric label="Usuarios registrados" value={formatNumber(data.counts.users)} hint={`${formatNumber(data.counts.activeSessions)} con sesión vigente`} />
+      <Metric label="Perfiles docentes" value={formatNumber(data.counts.profiles)} hint={`${formatNumber(data.counts.publicProfiles)} perfiles públicos · ${formatNumber(data.counts.linkedInstallations)} instalaciones vinculadas`} />
+      <Metric label="Oportunidades vigentes" value={formatNumber(activeOpportunities)} hint={`${formatNumber(data.opportunities.sime.total + data.opportunities.acts.total + data.opportunities.calls.total)} documentos de SIME, actos y llamados`} tone={activeOpportunities > 0 ? "ok" : "neutral"} />
+      <Metric label="Capacitaciones vigentes" value={formatNumber(data.trainings.active)} hint={`${formatNumber(data.trainings.total)} registradas · ${formatNumber(data.trainings.unknown)} sin fecha confirmada`} />
+      <Metric label="Noticias publicadas" value={formatNumber(data.counts.newsPublished)} hint={`${formatNumber(data.counts.newsCandidates)} candidatas · ${formatNumber(data.counts.newsApproved)} aprobadas sin publicar`} />
+      <Metric label="Suscripciones push activas" value={formatNumber(data.counts.pushSubscriptionsActive)} hint={`${formatNumber(data.counts.activeNotices)} avisos activos en Inicio`} />
+    </div>
+
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Tareas que requieren atención" description={pendingTasks.length === 0 ? "No hay tareas pendientes registradas en las áreas revisadas." : `${pendingTasks.length} ${pendingTasks.length === 1 ? "área requiere" : "áreas requieren"} revisión.`}>
+        <div className="dt-admin-tasks">
+          {data.tasks.map((task) => <div key={task.id} className={`dt-admin-task ${task.count > 0 ? "is-pending" : ""}`}>
+            <div>
+              <p className="dt-admin-task-title">{task.label}</p>
+              <p className="dt-admin-meta">{task.detail}</p>
+            </div>
+            <div className="dt-admin-task-side">
+              <StatusBadge tone={task.count > 0 ? (task.tone === "danger" ? "danger" : "warning") : "ok"}>{task.count > 0 ? `${formatNumber(task.count)} pendiente${task.count === 1 ? "" : "s"}` : "Sin pendientes"}</StatusBadge>
+              {task.count > 0 && <button type="button" className="dt-admin-link-btn" onClick={() => onNavigate(ACTIVITY_SECTIONS[task.section] || task.section)}>Revisar<ArrowRight aria-hidden="true" /></button>}
+            </div>
+          </div>)}
+        </div>
+      </AdminCard>
+
+      <AdminCard title="Servicios y automatizaciones" description="Estado resumido de los componentes principales.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row">
+            <div><p className="dt-admin-status-title">Catálogo público</p><p className="dt-admin-meta">{data.services.publicCatalog.detail}</p></div>
+            <StatusBadge tone={data.services.publicCatalog.status === "operational" ? "ok" : "warning"}>{data.services.publicCatalog.status === "operational" ? "Operativo" : "Requiere atención"}</StatusBadge>
+          </div>
+          <div className="dt-admin-status-row">
+            <div><p className="dt-admin-status-title">Noticias y publicación automática</p><p className="dt-admin-meta">Última sincronización: {formatDate(data.services.news.lastSuccessfulAt || data.services.news.lastAttemptAt)} · Publicación automática {data.services.news.autoPublishEnabled ? "activada" : "desactivada"}</p></div>
+            <button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("news")}>Abrir<ArrowRight aria-hidden="true" /></button>
+          </div>
+          <div className="dt-admin-status-row">
+            <div><p className="dt-admin-status-title">Notificaciones push</p><p className="dt-admin-meta">{MODE_LABELS[data.services.notifications.mode] || "Sin configurar"} · {formatNumber(deliveries.sent || 0)} aceptadas · {formatNumber(deliveries.failed || 0)} fallidas</p></div>
+            <button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("notifications")}>Ver<ArrowRight aria-hidden="true" /></button>
+          </div>
+          <div className="dt-admin-status-row">
+            <div><p className="dt-admin-status-title">Asistente de IA</p><p className="dt-admin-meta">{data.services.ai.configured ? "Configurado para responder consultas" : "No configurado en este entorno"}</p></div>
+            <StatusBadge tone={data.services.ai.configured ? "ok" : "neutral"}>{data.services.ai.configured ? "Disponible" : "Sin configurar"}</StatusBadge>
+          </div>
+          <div className="dt-admin-status-row">
+            <div><p className="dt-admin-status-title">Autoridad de datos</p><p className="dt-admin-meta">Catálogo público: {data.services.dataAuthority.publicCatalog} · Autenticación: {data.services.dataAuthority.auth}</p></div>
+            <button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("infrastructure")}>Infraestructura<ArrowRight aria-hidden="true" /></button>
+          </div>
+        </div>
+      </AdminCard>
+    </div>
+
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Fuentes oficiales" description={`${formatNumber(data.sources.operational)} operativas · ${formatNumber(data.sources.attention)} requieren atención`} action={<button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("sources")}>Ver todas<ArrowRight aria-hidden="true" /></button>}>
+        {attentionSources.length === 0 ? <Callout tone="ok">Todas las fuentes registradas se encuentran operativas y con actualización reciente.</Callout> : <div className="dt-admin-status-list">
+          {attentionSources.slice(0, 6).map((row) => <div key={row.source} className="dt-admin-status-row">
+            <div><p className="dt-admin-status-title">{row.label}</p><p className="dt-admin-meta">{row.health.reason} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</p></div>
+            <StatusBadge tone={row.health.state === "attention" ? "warning" : "neutral"}>{row.health.label}</StatusBadge>
+          </div>)}
+        </div>}
+      </AdminCard>
+
+      <AdminCard title="Actividad reciente" description="Últimos movimientos registrados en Noticias, Avisos y Comunidad.">
+        <ActivityList items={data.recent} />
+      </AdminCard>
+    </div>
+
+    <AdminCard title="Consumo de Turso" description="Resumen del consumo verificado del plan gratuito." action={<button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("infrastructure")}>Ver detalle<ArrowRight aria-hidden="true" /></button>}>
+      {data.resources.available ? <div className="dt-admin-resource-grid">
+        {data.resources.metrics.map((metric) => <div key={metric.key} className="dt-admin-resource">
+          <div className="dt-admin-resource-head"><span>{metric.label}</span><strong>{Math.round(metric.percent)} %</strong></div>
+          <ProgressBar percent={metric.percent} />
+          <p className="dt-admin-meta">{formatNumber(metric.used)} de {formatNumber(metric.limit)} {metric.unit}</p>
+        </div>)}
+      </div> : <Callout tone="warning" title="Consumo no verificado en este entorno">{data.resources.message} Podés ver el detalle en Infraestructura y consumo.</Callout>}
+    </AdminCard>
+  </>;
+}
+
+type UsersData = {
+  generatedAt: string;
+  items: { name: string; email: string; createdAt: string | null; status: string; role: string; lastAccess: null;
+    hasPrivateProfile: boolean; hasPublicProfile: boolean; hasGoogleAccount: boolean; linkedInstallations: number }[];
+  stats: { total: number; activeSessions: number; last7: number; last30: number; admins: number; moderators: number;
+    linkedInstallations: number; privateProfiles: number; publicProfiles: number };
+};
+
+export function UsersSection() {
+  const [query, setQuery] = useState(""), [submitted, setSubmitted] = useState("");
+  const params = new URLSearchParams();
+  if (submitted) params.set("q", submitted);
+  const { data, loading, error, reload } = useAdminSection<UsersData>("directory", params);
+  return <>
+    <SectionHeader title="Usuarios" description="Cuentas registradas, perfiles y sesiones vigentes. Esta sección es de consulta: los roles y estados de cuenta se administran fuera del panel." generatedAt={data?.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <ErrorMessage message={error} />
+    {data && <div className="dt-admin-metrics dt-admin-metrics-6">
+      <Metric label="Cuentas totales" value={formatNumber(data.stats.total)} />
+      <Metric label="Sesiones vigentes" value={formatNumber(data.stats.activeSessions)} />
+      <Metric label="Altas últimos 7 días" value={formatNumber(data.stats.last7)} />
+      <Metric label="Altas últimos 30 días" value={formatNumber(data.stats.last30)} />
+      <Metric label="Perfiles docentes" value={formatNumber(data.stats.privateProfiles)} hint={`${formatNumber(data.stats.publicProfiles)} públicos`} />
+      <Metric label="Roles administrativos" value={formatNumber(data.stats.admins + data.stats.moderators)} hint={`${formatNumber(data.stats.admins)} admin · ${formatNumber(data.stats.moderators)} moderación`} />
+    </div>}
+    <AdminCard title="Directorio de cuentas" description="Hasta 100 cuentas por búsqueda. El último acceso no está disponible porque no se registra de forma confiable.">
+      <form className="dt-admin-search" onSubmit={(event) => { event.preventDefault(); setSubmitted(query.trim()); }}>
+        <label htmlFor="admin-user-search">Buscar por nombre o correo</label>
+        <div className="dt-admin-search-row">
+          <input id="admin-user-search" className="dt-admin-input" value={query} maxLength={120} onChange={(event) => setQuery(event.target.value)} placeholder="Nombre o correo electrónico" />
+          <button className="dt-admin-btn dt-admin-btn-primary" disabled={loading}><Search aria-hidden="true" />Buscar</button>
+          {submitted && <button type="button" className="dt-admin-btn" onClick={() => { setQuery(""); setSubmitted(""); }}>Limpiar</button>}
+        </div>
+      </form>
+      {loading && !data && <LoadingMessage />}
+      {data && data.items.length === 0 && <EmptyState>No se encontraron usuarios con esa búsqueda.</EmptyState>}
+      {data && data.items.length > 0 && <div className="dt-admin-list">
+        {data.items.map((user, index) => <article key={`${user.email}-${index}`} className="dt-admin-row-card">
+          <div className="dt-admin-row-main">
+            <div className="dt-admin-row-title-line">
+              <h3>{user.name || "Sin nombre"}</h3>
+              <StatusBadge tone={user.role === "admin" ? "info" : user.role === "moderator" ? "neutral" : "neutral"}>{user.role === "admin" ? "Administración" : user.role === "moderator" ? "Moderación" : "Docente"}</StatusBadge>
+              <StatusBadge tone={user.status.startsWith("Con") ? "ok" : "neutral"}>{user.status}</StatusBadge>
+            </div>
+            <p className="dt-admin-row-email">{user.email || "Sin correo registrado"}</p>
+            <p className="dt-admin-meta">Registro: {formatDate(user.createdAt)} · Último acceso: no disponible</p>
+            <div className="dt-admin-tags">
+              <span className={`dt-admin-tag ${user.hasPrivateProfile ? "is-on" : ""}`}>{user.hasPrivateProfile ? "Perfil docente completo" : "Sin perfil docente"}</span>
+              <span className={`dt-admin-tag ${user.hasPublicProfile ? "is-on" : ""}`}>{user.hasPublicProfile ? "Perfil público activo" : "Sin perfil público"}</span>
+              <span className={`dt-admin-tag ${user.hasGoogleAccount ? "is-on" : ""}`}>{user.hasGoogleAccount ? "Cuenta vinculada" : "Sin cuenta vinculada"}</span>
+              <span className={`dt-admin-tag ${user.linkedInstallations > 0 ? "is-on" : ""}`}>{user.linkedInstallations > 0 ? `${user.linkedInstallations} instalación${user.linkedInstallations === 1 ? "" : "es"} vinculada${user.linkedInstallations === 1 ? "" : "s"}` : "Sin instalaciones vinculadas"}</span>
+            </div>
+          </div>
+        </article>)}
+      </div>}
+      <Callout tone="info" title="Acciones no disponibles">No existe una API para cambiar roles, suspender cuentas ni consultar un historial completo de accesos. No se muestran botones simulados para esas tareas.</Callout>
+    </AdminCard>
+  </>;
+}
+
+type OpportunityItem = {
+  id: string; title: string; kind: string; category: string; source: string; sourceLabel: string; junta: string; level: string;
+  location: string; character: string; status: string; sourceStatus: string; startsAt: string | null; endsAt: string | null;
+  officialUrl: string | null; sourcePublishedAt: string | null; updatedAt: string | null; issues: string[]; dateStatus: string | null;
+};
+type OpportunitiesData = {
+  generatedAt: string; tab: string; status: string | null; q: string; page: number; hasMore: boolean; items: OpportunityItem[];
+  summary: OverviewData["opportunities"];
+  issues: { id: string; label: string; count: number; detail: string }[];
+};
+const OPPORTUNITY_TABS: [string, string][] = [["sime", "SIME"], ["actos", "Actos de designación"], ["llamados", "Llamados abiertos"],
+  ["padrones", "Padrones"], ["comunicados", "Comunicados"], ["juntas_otros", "Otras de Juntas"], ["all", "Todo"]];
+const OPPORTUNITY_STATUSES = ["ACTIVE", "UPCOMING", "CLOSED", "EXPIRED", "UNKNOWN"];
+
+export function OpportunitiesSection() {
+  const [tab, setTab] = useState("sime"), [status, setStatus] = useState(""), [query, setQuery] = useState(""), [submitted, setSubmitted] = useState(""), [page, setPage] = useState(0);
+  const params = new URLSearchParams({ tab, page: String(page) });
+  if (status) params.set("status", status);
+  if (submitted) params.set("q", submitted);
+  const { data, loading, error, reload } = useAdminSection<OpportunitiesData>("opportunities", params);
+  const summary = data?.summary;
+  const summaryCards = tab === "sime" && summary ? [
+    ["Total SIME", summary.sime.total, "Registros en el catálogo"],
+    ["Vigentes", summary.sime.active, "Inscripciones activas o próximas"],
+    ["Requieren verificación", summary.sime.toReview, "Procedimientos pendientes de verificar"],
+  ] : tab === "actos" && summary ? [["Actos indexados", summary.acts.total, "Incluye históricos"], ["Vigentes o próximos", summary.acts.current, "Según estado normalizado"]]
+    : tab === "llamados" && summary ? [["Llamados indexados", summary.calls.total, "Incluye históricos"], ["Vigentes o próximos", summary.calls.active, "Según estado normalizado"]]
+    : tab === "padrones" && summary ? [["Padrones", summary.padrones.total, "Documentos indexados"]]
+    : tab === "comunicados" && summary ? [["Comunicados", summary.comunicados.total, "Documentos indexados"]]
+    : summary ? [["Documentos totales", summary.total, "Todas las fuentes del catálogo"], ["Clasificación pendiente", summary.pendingClassification.total, "Documentos de Juntas por clasificar"], ["Otras de Juntas", summary.boardsOther.total, "Resoluciones y otros documentos"]] : [];
+  return <>
+    <SectionHeader title="Oportunidades docentes" description="Vacantes SIME, actos de designación, llamados abiertos y documentos de Juntas. Consulta de solo lectura del catálogo público." generatedAt={data?.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <ErrorMessage message={error} />
+    <div className="dt-admin-tabs" role="tablist" aria-label="Tipos de oportunidades">
+      {OPPORTUNITY_TABS.map(([value, label]) => <button key={value} type="button" role="tab" aria-selected={tab === value}
+        className={tab === value ? "is-active" : ""} onClick={() => { setTab(value); setPage(0); }}>{label}</button>)}
+    </div>
+    {summaryCards.length > 0 && <div className="dt-admin-metrics dt-admin-metrics-3">
+      {summaryCards.map(([label, value, hint]) => <Metric key={String(label)} label={String(label)} value={formatNumber(Number(value))} hint={String(hint)} />)}
+    </div>}
+    {data && data.issues.length > 0 && <div className="dt-admin-callouts">
+      {data.issues.map((issue) => <Callout key={issue.id} tone="warning" title={`${issue.label}: ${formatNumber(issue.count)}`}>{issue.detail}</Callout>)}
+    </div>}
+    <AdminCard title="Publicaciones del catálogo" description="Los datos provienen de la base pública de Turso. Desde aquí no se editan ni se eliminan publicaciones.">
+      <div className="dt-admin-filters">
+        <label>Estado<select className="dt-admin-input" value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); }}>
+          <option value="">Todos</option>{OPPORTUNITY_STATUSES.map((value) => <option key={value} value={value}>{statusLabel(value)}</option>)}
+        </select></label>
+        <form className="dt-admin-filter-search" onSubmit={(event) => { event.preventDefault(); setSubmitted(query.trim()); setPage(0); }}>
+          <label htmlFor="opportunity-search">Buscar en el catálogo</label>
+          <div className="dt-admin-search-row"><input id="opportunity-search" className="dt-admin-input" value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} placeholder="Título, fuente o categoría" />
+            <button className="dt-admin-btn" disabled={loading}><Search aria-hidden="true" />Buscar</button></div>
+        </form>
+      </div>
+      {loading && !data && <LoadingMessage />}
+      {data && data.items.length === 0 && <EmptyState>No se encontraron publicaciones con estos filtros.</EmptyState>}
+      {data && <div className="dt-admin-list">
+        {data.items.map((item) => {
+          const url = safeHttpsUrl(item.officialUrl);
+          return <article key={item.id} className="dt-admin-row-card">
+            <div className="dt-admin-row-main">
+              <div className="dt-admin-row-title-line"><h3>{item.title}</h3><StatusBadge tone={statusTone(item.status)}>{statusLabel(item.status)}</StatusBadge></div>
+              <p className="dt-admin-meta">{item.sourceLabel || item.source} · {item.category || "Sin categoría"}{item.level ? ` · Nivel ${item.level}` : ""}{item.location ? ` · ${item.location}` : ""}</p>
+              <p className="dt-admin-meta">Publicado en la fuente: {formatDay(item.sourcePublishedAt, "sin fecha informada")} · Actualizado: {formatDate(item.updatedAt)}</p>
+              {item.endsAt && <p className="dt-admin-meta">Cierre informado: {formatDate(item.endsAt)}</p>}
+              {item.issues.length > 0 && <div className="dt-admin-tags">{item.issues.map((issue) => <span key={issue} className="dt-admin-tag is-warning">{issue}</span>)}</div>}
+              {url && <a className="dt-admin-source-link" href={url} target="_blank" rel="noreferrer">Abrir fuente oficial<ExternalLink aria-hidden="true" /></a>}
+            </div>
+          </article>;
+        })}
+      </div>}
+      {data && <Pagination page={data.page} hasMore={data.hasMore} disabled={loading} onChange={setPage} />}
+    </AdminCard>
+  </>;
+}
+
+type TrainingItem = { id: string; title: string; category: string; source: string; sourceLabel: string; status: string;
+  startsAt: string | null; endsAt: string | null; registrationOpenAt: string | null; registrationCloseAt: string | null;
+  expiresAt: string | null; sourcePublishedAt: string | null; updatedAt: string | null; officialUrl: string | null };
+type TrainingsData = {
+  generatedAt: string; source: string; status: string | null; q: string; page: number; hasMore: boolean;
+  summary: { total: number; active: number; unknown: number; closed: number; platforms: { source: string; label: string; total: number; active: number; upcoming: number; unknown: number; closed: number }[] };
+  items: TrainingItem[];
+  sync: (SourceRow & { label: string })[];
+  fdciControl: { status: string; lastResult: string | null };
+};
+
+export function TrainingsSection() {
+  const [source, setSource] = useState(""), [status, setStatus] = useState(""), [query, setQuery] = useState(""), [submitted, setSubmitted] = useState(""), [page, setPage] = useState(0);
+  const params = new URLSearchParams({ page: String(page) });
+  if (source) params.set("source", source);
+  if (status) params.set("status", status);
+  if (submitted) params.set("q", submitted);
+  const { data, loading, error, reload } = useAdminSection<TrainingsData>("trainings", params);
+  return <>
+    <SectionHeader title="Capacitaciones" description="Cursos y formaciones de FDCI, INFoD y CeNET/INET. La vigencia depende de la información que publica cada plataforma." generatedAt={data?.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <ErrorMessage message={error} />
+    {data && <div className="dt-admin-metrics dt-admin-metrics-4">
+      <Metric label="Total de capacitaciones" value={formatNumber(data.summary.total)} />
+      <Metric label="Vigentes o próximas" value={formatNumber(data.summary.active)} tone={data.summary.active > 0 ? "ok" : "neutral"} />
+      <Metric label="Sin fecha confirmada" value={formatNumber(data.summary.unknown)} hint="No se presentan como aperturas vigentes" tone={data.summary.unknown > 0 ? "warning" : "neutral"} />
+      <Metric label="Finalizadas o retiradas" value={formatNumber(data.summary.closed)} />
+    </div>}
+    {data && data.summary.platforms.length > 0 && <AdminCard title="Estado por plataforma" description="Distribución de cursos y capacitaciones según la fuente.">
+      <div className="dt-admin-platform-grid">
+        {data.summary.platforms.map((platform) => <div key={platform.source} className="dt-admin-platform">
+          <h3>{platform.label}</h3>
+          <p className="dt-admin-platform-total">{formatNumber(platform.total)} registros</p>
+          <p className="dt-admin-meta">{formatNumber(platform.active + platform.upcoming)} vigentes o próximos · {formatNumber(platform.unknown)} sin confirmar · {formatNumber(platform.closed)} finalizados</p>
+        </div>)}
+      </div>
+    </AdminCard>}
+    <AdminCard title="Automatizaciones de capacitaciones" description="Estado de las fuentes de formación y del importador de FDCI. Los controles operativos se gestionan fuera de este panel.">
+      {data ? <>
+        {data.sync.some((row) => row.health.state !== "operational") && <div className="dt-admin-callouts">
+          {data.sync.filter((row) => row.health.state !== "operational").map((row) => <Callout key={row.source} tone="warning" title={`${row.label}: ${row.health.label}`}>{row.health.reason} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</Callout>)}
+        </div>}
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Control de importación FDCI</p><p className="dt-admin-meta">Estado: {data.fdciControl.status === "HALTED" ? "detenido" : data.fdciControl.status === "ACTIVE" || data.fdciControl.status === "RUNNING" ? "habilitado" : data.fdciControl.status.toLowerCase()}</p></div>
+            <StatusBadge tone={data.fdciControl.status === "HALTED" ? "neutral" : "warning"}>{data.fdciControl.status === "HALTED" ? "Detenido" : data.fdciControl.status}</StatusBadge></div>
+        </div>
+        <AdvancedDetails title="Diagnóstico técnico de capacitaciones">
+          <dl className="dt-admin-dl">
+            <div><dt>Control FDCI</dt><dd>{data.fdciControl.status}{data.fdciControl.lastResult ? ` · ${data.fdciControl.lastResult}` : ""}</dd></div>
+            {data.sync.map((row) => <div key={row.source}><dt>{row.label}</dt><dd>{row.status} · último intento {formatDate(row.lastAttemptAt, "sin registro")} · último éxito {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</dd></div>)}
+          </dl>
+        </AdvancedDetails>
+      </> : loading && <LoadingMessage />}
+    </AdminCard>
+    <AdminCard title="Listado de capacitaciones" description="Hasta 40 resultados por página.">
+      <div className="dt-admin-filters">
+        <label>Plataforma<select className="dt-admin-input" value={source} onChange={(event) => { setSource(event.target.value); setPage(0); }}>
+          <option value="">Todas</option><option value="Capacitación Docente">FDCI · Capacitación Docente</option><option value="INFoD">INFoD / AulaS-TIC</option><option value="CeNET">CeNET / INET</option>
+        </select></label>
+        <label>Estado<select className="dt-admin-input" value={status} onChange={(event) => { setStatus(event.target.value); setPage(0); }}>
+          <option value="">Todos</option>{OPPORTUNITY_STATUSES.map((value) => <option key={value} value={value}>{statusLabel(value)}</option>)}
+        </select></label>
+        <form className="dt-admin-filter-search" onSubmit={(event) => { event.preventDefault(); setSubmitted(query.trim()); setPage(0); }}>
+          <label htmlFor="training-search">Buscar</label>
+          <div className="dt-admin-search-row"><input id="training-search" className="dt-admin-input" value={query} maxLength={100} onChange={(event) => setQuery(event.target.value)} placeholder="Título, plataforma o categoría" />
+            <button className="dt-admin-btn" disabled={loading}><Search aria-hidden="true" />Buscar</button></div>
+        </form>
+      </div>
+      {loading && !data && <LoadingMessage />}
+      {data && data.items.length === 0 && <EmptyState>No se encontraron capacitaciones con estos filtros.</EmptyState>}
+      {data && <div className="dt-admin-list">
+        {data.items.map((item) => {
+          const url = safeHttpsUrl(item.officialUrl);
+          return <article key={item.id} className="dt-admin-row-card"><div className="dt-admin-row-main">
+            <div className="dt-admin-row-title-line"><h3>{item.title}</h3><StatusBadge tone={statusTone(item.status)}>{statusLabel(item.status)}</StatusBadge></div>
+            <p className="dt-admin-meta">{item.sourceLabel} · {item.category || "Sin categoría"}</p>
+            <p className="dt-admin-meta">Inscripción: {formatDate(item.registrationOpenAt, "sin fecha")} → {formatDate(item.registrationCloseAt, "sin fecha")} · Curso: {formatDate(item.startsAt, "sin fecha")} → {formatDate(item.endsAt, "sin fecha")}</p>
+            <p className="dt-admin-meta">Publicado en la fuente: {formatDay(item.sourcePublishedAt, "sin fecha informada")} · Actualizado: {formatDate(item.updatedAt)}</p>
+            {url && <a className="dt-admin-source-link" href={url} target="_blank" rel="noreferrer">Abrir plataforma oficial<ExternalLink aria-hidden="true" /></a>}
+          </div></article>;
+        })}
+      </div>}
+      {data && <Pagination page={data.page} hasMore={data.hasMore} disabled={loading} onChange={setPage} />}
+    </AdminCard>
+  </>;
+}
+
+type SourcesData = {
+  generatedAt: string; sources: SourceRow[];
+  news: { lastAttemptAt: string | null; lastSuccessfulAt: string | null; status: string; pendingCandidates: number; autoPublishEnabled: boolean; policyVersion: string; updatedAt: string | null };
+  fdci: { controlStatus: string; lastResult: string | null; checkpointRevision: number; checkpointCycle: number; lastCycleStatus: string | null; lastCompletedAt: string | null };
+  notes: string[];
+};
+
+export function SourcesSection({ onNavigate }: { onNavigate: Navigate }) {
+  const { data, loading, error, reload } = useAdminSection<SourcesData>("sources");
+  if (loading && !data) return <><SectionHeader title="Fuentes y automatizaciones" description="Estado de sincronización de fuentes oficiales y automatizaciones." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="Fuentes y automatizaciones" description="Estado de sincronización de fuentes oficiales y automatizaciones." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  const operational = data.sources.filter((row) => row.health.state === "operational").length;
+  const attention = data.sources.filter((row) => row.health.state === "attention").length;
+  const unknown = data.sources.filter((row) => row.health.state === "unknown").length;
+  return <>
+    <SectionHeader title="Fuentes y automatizaciones" description="Estado de sincronización de las fuentes oficiales y de los controles automáticos existentes. Esta vista es de solo lectura." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <div className="dt-admin-metrics dt-admin-metrics-3">
+      <Metric label="Fuentes operativas" value={formatNumber(operational)} tone={operational > 0 ? "ok" : "neutral"} />
+      <Metric label="Requieren atención" value={formatNumber(attention)} tone={attention > 0 ? "warning" : "ok"} />
+      <Metric label="Sin verificación" value={formatNumber(unknown)} hint="Sin registro reciente de sincronización" />
+    </div>
+    <AdminCard title="Fuentes oficiales" description="La próxima ejecución por fuente no se puede inferir desde el estado disponible; no se muestran horarios estimados.">
+      <div className="dt-admin-list">
+        {data.sources.map((row) => <article key={row.source} className="dt-admin-row-card">
+          <div className="dt-admin-row-main">
+            <div className="dt-admin-row-title-line"><h3>{row.label || row.source}</h3><StatusBadge tone={row.health.state === "operational" ? "ok" : row.health.state === "attention" ? "warning" : "neutral"}>{row.health.label}</StatusBadge></div>
+            <p className="dt-admin-meta">{row.health.reason}</p>
+            <p className="dt-admin-meta">Último intento: {formatDate(row.lastAttemptAt, "sin registro")} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</p>
+            <p className="dt-admin-meta">Registros en el catálogo: {row.itemCount == null ? "No informado en la proyección pública" : formatNumber(row.itemCount)}</p>
+          </div>
+        </article>)}
+      </div>
+      <AdvancedDetails title="Diagnóstico técnico de fuentes">
+        <div className="dt-admin-table-wrap"><table className="dt-admin-table">
+          <thead><tr><th>Fuente técnica</th><th>Estado</th><th>Código de error</th><th>Último intento</th></tr></thead>
+          <tbody>{data.sources.map((row) => <tr key={row.source}><td>{row.source}</td><td>{row.status}</td><td>{row.errorCode || "—"}</td><td>{formatDate(row.lastAttemptAt)}</td></tr>)}</tbody>
+        </table></div>
+        <p className="dt-admin-meta">El historial de corridas y los contadores de altas, cambios y bajas no están expuestos en la proyección pública de estado.</p>
+      </AdvancedDetails>
+    </AdminCard>
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Noticias · publicación automática" description="Estado del control editorial automático.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Publicación automática</p><p className="dt-admin-meta">Política {data.news.policyVersion} · Actualizado: {formatDate(data.news.updatedAt)}</p></div>
+            <StatusBadge tone={data.news.autoPublishEnabled ? "ok" : "neutral"}>{data.news.autoPublishEnabled ? "Activada" : "Desactivada"}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Última sincronización de noticias</p><p className="dt-admin-meta">Último intento: {formatDate(data.news.lastAttemptAt, "sin registro")} · Último éxito: {formatDate(data.news.lastSuccessfulAt, "sin registro")}</p></div>
+            <StatusBadge tone={statusTone(data.news.status)}>{statusLabel(data.news.status)}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Candidatas pendientes</p><p className="dt-admin-meta">Se revisan y publican desde la sección Noticias.</p></div><strong>{formatNumber(data.news.pendingCandidates)}</strong></div>
+        </div>
+        <div className="dt-admin-inline-actions"><button type="button" className="dt-admin-btn dt-admin-btn-primary" onClick={() => onNavigate("news")}>Ir a Noticias<ArrowRight aria-hidden="true" /></button></div>
+      </AdminCard>
+      <AdminCard title="Importador FDCI" description="Control de la importación de Capacitación Docente.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Estado del control</p><p className="dt-admin-meta">Último resultado: {data.fdci.lastResult || "sin registro"}</p></div>
+            <StatusBadge tone={data.fdci.controlStatus === "HALTED" ? "neutral" : "warning"}>{data.fdci.controlStatus === "HALTED" ? "Detenido" : data.fdci.controlStatus}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Último ciclo completado</p><p className="dt-admin-meta">{formatDate(data.fdci.lastCompletedAt, "sin registro")} · Estado: {data.fdci.lastCycleStatus || "sin registro"}</p></div>
+            <span className="dt-admin-meta">Revisión {data.fdci.checkpointRevision} · ciclo {data.fdci.checkpointCycle}</span></div>
+        </div>
+      </AdminCard>
+    </div>
+    <Callout tone="info" title="Qué se puede hacer desde Administración">
+      <ul className="dt-admin-plain-list">{data.notes.map((note) => <li key={note}>{note}</li>)}</ul>
+    </Callout>
+  </>;
+}
+
+type NotificationsData = {
+  mode: string; workerDispatchEnabled: boolean; externalExecutionVerified: boolean; simulation: string;
+  deliveries: Record<string, number>; recentErrorCodes: string[]; lastAttemptAt: string | null; lastAcceptedAt: string | null; lastJobRunAt: string | null;
+  history: { status: string; attempts: number; errorCode: string | null; attemptedAt: string | null; acceptedAt: string | null; category: string }[];
+  subscriptions: { total: number; active: number; byPlatform: { android: number; ios: number; desktop: number; unknown: number }; preferencesEnabled: number };
+  segmentationNote: string; massSendAvailable: boolean; generatedAt: string;
+};
+
+export function NotificationsSection() {
+  const { data, loading, error, reload } = useAdminSection<NotificationsData>("notifications");
+  if (loading && !data) return <><SectionHeader title="Notificaciones" description="Estado del servicio push, entregas recientes y suscripciones." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="Notificaciones" description="Estado del servicio push, entregas recientes y suscripciones." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  const d = data.deliveries;
+  return <>
+    <SectionHeader title="Notificaciones" description="Estado del servicio de notificaciones push, entregas recientes y suscripciones activas." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <div className="dt-admin-metrics dt-admin-metrics-4">
+      <Metric label="Despacho configurado" value={MODE_LABELS[data.mode] || "Sin configurar"} hint={data.workerDispatchEnabled ? "El Worker despacha los envíos" : "El Worker no despacha envíos en este modo"} />
+      <Metric label="Entregas aceptadas" value={formatNumber(d.sent || 0)} hint={`Última aceptación: ${formatDate(data.lastAcceptedAt, "sin registro")}`} tone={(d.failed || 0) > 0 ? "warning" : "ok"} />
+      <Metric label="Entregas con error" value={formatNumber(d.failed || 0)} hint={`Pendientes: ${formatNumber(d.pending || 0)} · Omitidas: ${formatNumber(d.skipped || 0)}`} tone={(d.failed || 0) > 0 ? "danger" : "ok"} />
+      <Metric label="Suscripciones activas" value={formatNumber(data.subscriptions.active)} hint={`${formatNumber(data.subscriptions.total)} totales · ${formatNumber(data.subscriptions.preferencesEnabled)} con preferencias activas`} />
+    </div>
+    <Callout tone="info" title="Envío masivo no disponible">No existe una interfaz para enviar notificaciones masivas ni segmentos guardados. No se muestra un botón simulado. {data.segmentationNote}</Callout>
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Entregas recientes" description="Últimos 25 intentos registrados. Los códigos técnicos están en el diagnóstico avanzado.">
+        {data.history.length === 0 ? <EmptyState>Todavía no hay entregas registradas.</EmptyState> : <div className="dt-admin-list">
+          {data.history.map((item, index) => <article key={`${item.attemptedAt}-${index}`} className="dt-admin-row-card dt-admin-row-compact">
+            <div className="dt-admin-row-main">
+              <div className="dt-admin-row-title-line"><h3>{item.category}</h3><StatusBadge tone={statusTone(item.status)}>{statusLabel(item.status)}</StatusBadge></div>
+              <p className="dt-admin-meta">Intento: {formatDate(item.attemptedAt || item.acceptedAt, "sin fecha")} · Intentos realizados: {item.attempts}</p>
+            </div>
+          </article>)}
+        </div>}
+        <AdvancedDetails title="Diagnóstico técnico de notificaciones">
+          {data.recentErrorCodes.length > 0 && <p className="dt-admin-meta">Códigos de error recientes: {data.recentErrorCodes.join(", ")}</p>}
+          <p className="dt-admin-meta">Ejecutor externo: {data.externalExecutionVerified ? "verificado" : "sin ejecución verificada en esta base"} · Último intento: {formatDate(data.lastAttemptAt)} · Última ejecución del job: {formatDate(data.lastJobRunAt)}</p>
+          <p className="dt-admin-meta">{data.simulation}</p>
+          <div className="dt-admin-table-wrap"><table className="dt-admin-table">
+            <thead><tr><th>Fecha</th><th>Categoría</th><th>Estado técnico</th><th>Intentos</th><th>Error</th></tr></thead>
+            <tbody>{data.history.map((item, index) => <tr key={index}><td>{formatDate(item.attemptedAt || item.acceptedAt)}</td><td>{item.category}</td><td>{item.status}</td><td>{item.attempts}</td><td>{item.errorCode || "—"}</td></tr>)}</tbody>
+          </table></div>
+        </AdvancedDetails>
+      </AdminCard>
+      <AdminCard title="Suscripciones y preferencias" description="Datos agregados; no se muestran destinatarios ni credenciales.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Suscripciones activas</p><p className="dt-admin-meta">Dispositivos o navegadores habilitados para recibir avisos</p></div><strong>{formatNumber(data.subscriptions.active)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Preferencias activas</p><p className="dt-admin-meta">Personas con notificaciones habilitadas</p></div><strong>{formatNumber(data.subscriptions.preferencesEnabled)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Plataforma aproximada</p><p className="dt-admin-meta">Android: {formatNumber(data.subscriptions.byPlatform.android)} · iOS: {formatNumber(data.subscriptions.byPlatform.ios)} · Escritorio: {formatNumber(data.subscriptions.byPlatform.desktop)} · Sin dato: {formatNumber(data.subscriptions.byPlatform.unknown)}</p></div></div>
+        </div>
+        <p className="dt-admin-meta">La plataforma se estima según el navegador que registró la suscripción; puede no coincidir con el dispositivo actual.</p>
+      </AdminCard>
+    </div>
+  </>;
+}
+
+type AIData = {
+  available: boolean; provider: string; model: string; recentRequests: number; requestWindow: string; recentErrors: string; webFallback: string;
+  knowledgeSources: { label: string; detail: string; available: boolean }[];
+  privacyNote: string; generatedAt: string;
+};
+
+export function AISection() {
+  const { data, loading, error, reload } = useAdminSection<AIData>("ai");
+  if (loading && !data) return <><SectionHeader title="IA" description="Estado del asistente y fuentes de conocimiento disponibles." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="IA" description="Estado del asistente y fuentes de conocimiento disponibles." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  return <>
+    <SectionHeader title="IA" description="Estado de configuración del asistente de DocenteTuc y fuentes de conocimiento disponibles." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <Callout tone="info" title="Privacidad y alcance">{data.privacyNote}</Callout>
+    <div className="dt-admin-metrics dt-admin-metrics-4">
+      <Metric label="Asistente" value={data.available ? "Configurado" : "Sin configurar"} hint="Disponibilidad por configuración, no una prueba de conectividad" tone={data.available ? "ok" : "neutral"} />
+      <Metric label="Consultas recientes" value={formatNumber(data.recentRequests)} hint={data.requestWindow} />
+      <Metric label="Búsqueda web" value={data.webFallback === "Desactivado" ? "Desactivada" : "Configurada"} hint={data.webFallback === "Desactivado" ? "El asistente no consulta la web" : "Puede utilizarse como complemento"} />
+      <Metric label="Errores recientes" value="Sin historial" hint="No se conserva un historial de errores de IA" />
+    </div>
+    <AdminCard title="Fuentes de conocimiento" description="Información disponible para responder consultas dentro de DocenteTuc.">
+      <div className="dt-admin-status-list">
+        {data.knowledgeSources.map((source) => <div key={source.label} className="dt-admin-status-row">
+          <div><p className="dt-admin-status-title">{source.label}</p><p className="dt-admin-meta">{source.detail}</p></div>
+          <StatusBadge tone={source.available ? "ok" : "neutral"}>{source.available ? "Disponible" : "No disponible"}</StatusBadge>
+        </div>)}
+      </div>
+      <AdvancedDetails title="Configuración técnica del asistente">
+        <dl className="dt-admin-dl">
+          <div><dt>Proveedor</dt><dd>{data.provider}</dd></div>
+          <div><dt>Modelo</dt><dd>{data.model}</dd></div>
+          <div><dt>Búsqueda web</dt><dd>{data.webFallback}</dd></div>
+          <div><dt>Errores recientes</dt><dd>{data.recentErrors}</dd></div>
+        </dl>
+      </AdvancedDetails>
+    </AdminCard>
+  </>;
+}
+
+type AndroidData = {
+  packageId: string; versionName: string; versionCode: number; distribution: string; testingUrl: string; supportEmail: string;
+  publicListingConfigured: boolean; publicListingUrl: string | null; features: string[]; exclusiveFeatures: string[];
+  metrics: { installations: null; androidUsers: null; webUsers: null }; notes: string[]; generatedAt: string;
+};
+
+export function AndroidSection() {
+  const { data, loading, error, reload } = useAdminSection<AndroidData>("android");
+  if (loading && !data) return <><SectionHeader title="Android" description="Aplicación Android y su relación con la experiencia web." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="Android" description="Aplicación Android y su relación con la experiencia web." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  const testingUrl = safeHttpsUrl(data.testingUrl), listingUrl = safeHttpsUrl(data.publicListingUrl);
+  return <>
+    <SectionHeader title="Android" description="Estado de la aplicación Android de DocenteTuc, su distribución y sus diferencias con la experiencia web." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <Callout tone="warning" title="Sin métricas nativas de Android">La aplicación no envía telemetría al panel. No se puede diferenciar con fiabilidad cuántas personas usan la web o Android, por lo que no se muestran cifras estimadas.</Callout>
+    <div className="dt-admin-metrics dt-admin-metrics-4">
+      <Metric label="Versión" value={data.versionName} hint={`Código de versión ${data.versionCode}`} />
+      <Metric label="Distribución" value={data.distribution} hint="Acceso mediante invitación para testers" />
+      <Metric label="Listado público" value={data.publicListingConfigured ? "Configurado" : "No configurado"} hint={data.publicListingConfigured ? "Enlace de tienda disponible" : "No hay enlace público de tienda"} tone="neutral" />
+      <Metric label="Instalaciones" value="No disponible" hint="La app no envía telemetría de instalación" />
+    </div>
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Qué incluye la app" description="La app abre la misma experiencia web de DocenteTuc mediante Trusted Web Activity.">
+        <ul className="dt-admin-plain-list">{data.features.map((feature) => <li key={feature}>{feature}</li>)}</ul>
+        <Callout tone="info" title="Sin funcionalidades exclusivas">{data.exclusiveFeatures.length === 0 ? "Esta versión no tiene funciones exclusivas de Android." : data.exclusiveFeatures.join(" · ")}</Callout>
+      </AdminCard>
+      <AdminCard title="Acceso y soporte" description="Canales disponibles para personas testers.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Prueba cerrada</p><p className="dt-admin-meta">La invitación se gestiona con el correo de soporte.</p></div>
+            {testingUrl && <a className="dt-admin-btn" href={testingUrl} target="_blank" rel="noreferrer">Abrir prueba<ExternalLink aria-hidden="true" /></a>}</div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Correo de soporte</p><p className="dt-admin-meta">{data.supportEmail}</p></div>
+            <a className="dt-admin-btn" href={`mailto:${data.supportEmail}?subject=${encodeURIComponent("Consulta sobre la app Android de DocenteTuc")}`}>Escribir</a></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Tienda pública</p><p className="dt-admin-meta">{listingUrl ? "Listado disponible" : "La app todavía no tiene listado público configurado"}</p></div>
+            {listingUrl && <a className="dt-admin-btn" href={listingUrl} target="_blank" rel="noreferrer">Ver en Play<ExternalLink aria-hidden="true" /></a>}</div>
+        </div>
+        <ul className="dt-admin-plain-list dt-admin-notes-list">{data.notes.map((note) => <li key={note}>{note}</li>)}</ul>
+      </AdminCard>
+    </div>
+    <AdvancedDetails title="Datos técnicos de la aplicación">
+      <dl className="dt-admin-dl">
+        <div><dt>Paquete</dt><dd>{data.packageId}</dd></div>
+        <div><dt>Versión</dt><dd>{data.versionName} · código {data.versionCode}</dd></div>
+        <div><dt>URL de pruebas</dt><dd>{data.testingUrl}</dd></div>
+        <div><dt>Listado público</dt><dd>{data.publicListingUrl || "No configurado"}</dd></div>
+      </dl>
+    </AdvancedDetails>
+  </>;
+}
+
+type MonetizationData = {
+  status: string; title: string; description: string; planned: { label: string; detail: string; active: boolean }[];
+  activePlans: string[]; paymentsEnabled: boolean; generatedAt: string;
+};
+
+export function MonetizationSection() {
+  const { data, loading, error, reload } = useAdminSection<MonetizationData>("monetization");
+  if (loading && !data) return <><SectionHeader title="Monetización futura" description="Etapa futura de funcionalidades Plus y suscripciones." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="Monetización futura" description="Etapa futura de funcionalidades Plus y suscripciones." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  return <>
+    <SectionHeader title={data.title} description={data.description} generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <Callout tone="info" title="Monetización no activada">No hay cobros, planes comerciales definitivos ni integraciones de pago activas. Esta sección es solo informativa y no tiene botones para activar cobros.</Callout>
+    <div className="dt-admin-metrics dt-admin-metrics-3">
+      <Metric label="Estado" value="No activada" hint="Pendiente de definición y autorización" />
+      <Metric label="Planes activos" value={formatNumber(data.activePlans.length)} hint="No hay planes comerciales vigentes" />
+      <Metric label="Pagos" value={data.paymentsEnabled ? "Habilitados" : "Deshabilitados"} hint="No se realizan cobros" tone={data.paymentsEnabled ? "warning" : "neutral"} />
+    </div>
+    <AdminCard title="Componentes previstos" description="Elementos que se evaluarán en una etapa futura. Ninguno está activo.">
+      <div className="dt-admin-status-list">
+        {data.planned.map((item) => <div key={item.label} className="dt-admin-status-row">
+          <div><p className="dt-admin-status-title">{item.label}</p><p className="dt-admin-meta">{item.detail}</p></div>
+          <StatusBadge tone={item.active ? "ok" : "neutral"}>{item.active ? "Activo" : "Pendiente"}</StatusBadge>
+        </div>)}
+      </div>
+    </AdminCard>
+  </>;
+}
+
+type InfrastructureData = {
+  generatedAt: string; resources: ResourceUsage;
+  backends: { publicCatalog: string; auth: string; news: string };
+  worker: { name: string; runtime: string; version: string | null; note: string };
+  dataVolume: { publicRecords: number; users: number; profiles: number; news: number };
+  services: { sourcesOperational: number; sourcesAttention: number; sourcesTotal: number };
+  limits: { label: string; value: string; note: string }[];
+};
+
+export function InfrastructureSection() {
+  const { data, loading, error, reload } = useAdminSection<InfrastructureData>("infrastructure");
+  if (loading && !data) return <><SectionHeader title="Infraestructura y consumo" description="Consumo verificado de Turso y estado de la infraestructura." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="Infraestructura y consumo" description="Consumo verificado de Turso y estado de la infraestructura." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  const resources = data.resources;
+  return <>
+    <SectionHeader title="Infraestructura y consumo" description="Consumo de recursos de Turso y estado general de la infraestructura, con fuente y fecha de consulta." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <AdminCard title="Consumo de Turso" description={`Fuente: ${resources.source} · Consultado: ${formatDate(resources.checkedAt)}`}>
+      {resources.available ? <>
+        <div className="dt-admin-resource-meta">
+          <StatusBadge tone="ok">Verificado</StatusBadge>
+          <span className="dt-admin-meta">Plan: {resources.plan || "No informado"} · Plan gratuito: {resources.freeTier ? "sí" : "no verificado"} · Excesos habilitados: {resources.overages ? "sí" : "no"}</span>
+        </div>
+        <div className="dt-admin-resource-grid">
+          {resources.metrics.map((metric) => <div key={metric.key} className="dt-admin-resource">
+            <div className="dt-admin-resource-head"><span>{metric.label}</span><strong>{metric.percent.toLocaleString("es-AR", { maximumFractionDigits: 1 })} %</strong></div>
+            <ProgressBar percent={metric.percent} />
+            <p className="dt-admin-meta">{metric.key === "storage_bytes" || metric.key === "bytes_synced"
+              ? `${formatBytes(metric.used)} de ${formatBytes(metric.limit)}`
+              : `${formatNumber(metric.used)} de ${formatNumber(metric.limit)} ${metric.unit}`} · Restante: {metric.key === "storage_bytes" || metric.key === "bytes_synced" ? formatBytes(metric.remaining) : formatNumber(metric.remaining)}</p>
+          </div>)}
+        </div>
+        <p className="dt-admin-meta">Los valores provienen de la API de organización de Turso y pueden ser estimaciones del proveedor. El panel no consulta la API de facturación de Cloudflare.</p>
+      </> : <Callout tone="warning" title="Consumo no verificado">{resources.message} No se muestran cifras estimadas como si fueran reales.
+        <AdvancedDetails title="Detalle técnico de la consulta"><p className="dt-admin-meta">Motivo: {resources.reason || "No informado"} · Fuente: {resources.source} · Consultado: {formatDate(resources.checkedAt)}</p></AdvancedDetails>
+      </Callout>}
+    </AdminCard>
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Bases de datos y servicios" description="Autoridad de datos configurada para cada área.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Catálogo público</p><p className="dt-admin-meta">Publicaciones, fuentes y estado de sincronización</p></div><StatusBadge tone="info">{data.backends.publicCatalog}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Autenticación y datos privados</p><p className="dt-admin-meta">Cuentas, perfiles, Comunidad y avisos</p></div><StatusBadge tone="info">{data.backends.auth}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Noticias</p><p className="dt-admin-meta">Contenido editorial y auditoría</p></div><StatusBadge tone="info">{data.backends.news}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Fuentes operativas</p><p className="dt-admin-meta">{formatNumber(data.services.sourcesOperational)} operativas · {formatNumber(data.services.sourcesAttention)} requieren atención · {formatNumber(data.services.sourcesTotal)} en total</p></div></div>
+        </div>
+      </AdminCard>
+      <AdminCard title="Volumen de datos" description="Cantidades registradas; no se exponen identificadores ni contenidos privados.">
+        <div className="dt-admin-metrics dt-admin-metrics-2">
+          <Metric label="Registros públicos" value={formatNumber(data.dataVolume.publicRecords)} />
+          <Metric label="Usuarios" value={formatNumber(data.dataVolume.users)} />
+          <Metric label="Perfiles docentes" value={formatNumber(data.dataVolume.profiles)} />
+          <Metric label="Noticias" value={formatNumber(data.dataVolume.news)} />
+        </div>
+      </AdminCard>
+    </div>
+    <AdminCard title="Plataforma y límites" description="Información general de infraestructura y costos.">
+      <div className="dt-admin-status-list">
+        {data.limits.map((limit) => <div key={limit.label} className="dt-admin-status-row">
+          <div><p className="dt-admin-status-title">{limit.label}</p><p className="dt-admin-meta">{limit.note}</p></div>
+          <span className="dt-admin-meta">{limit.value}</span>
+        </div>)}
+        <div className="dt-admin-status-row">
+          <div><p className="dt-admin-status-title">Worker</p><p className="dt-admin-meta">{data.worker.note}</p></div>
+          <span className="dt-admin-meta">{data.worker.name} · {data.worker.runtime} · versión {data.worker.version ? data.worker.version : "no disponible"}</span>
+        </div>
+      </div>
+    </AdminCard>
+  </>;
+}
+
+type SecurityData = {
+  generatedAt: string;
+  admins: { name: string; email: string; role: string; addedAt: string | null }[];
+  recent: Activity[];
+  config: { databaseAvailable: boolean; pushMode: string; legacySyncPaused: boolean; note: string };
+  controls: string[]; unavailable: string[];
+};
+
+export function SecuritySection() {
+  const { data, loading, error, reload } = useAdminSection<SecurityData>("security");
+  if (loading && !data) return <><SectionHeader title="Seguridad y configuración" description="Permisos administrativos, controles de seguridad y configuración de solo lectura." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="Seguridad y configuración" description="Permisos administrativos, controles de seguridad y configuración de solo lectura." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  return <>
+    <SectionHeader title="Seguridad y configuración" description="Permisos administrativos, controles de seguridad y configuración operativa de solo lectura." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Cuentas con permisos administrativos" description="El acceso a Administración exige sesión válida y rol admin verificado en el servidor.">
+        {data.admins.length === 0 ? <EmptyState>No se encontraron cuentas administrativas.</EmptyState> : <div className="dt-admin-list">
+          {data.admins.map((admin, index) => <article key={`${admin.email}-${index}`} className="dt-admin-row-card dt-admin-row-compact">
+            <div className="dt-admin-row-main">
+              <div className="dt-admin-row-title-line"><h3>{admin.name}</h3><StatusBadge tone={admin.role === "admin" ? "info" : "neutral"}>{admin.role === "admin" ? "Administración" : "Moderación"}</StatusBadge></div>
+              <p className="dt-admin-row-email">{admin.email || "Sin correo registrado"}</p>
+              <p className="dt-admin-meta">Alta en el rol: {formatDate(admin.addedAt)}</p>
+            </div>
+          </article>)}
+        </div>}
+        <Callout tone="info" title="Permisos fuera del panel">No existe una API para asignarse roles, elevar privilegios ni cambiar permisos desde Administración. Los permisos se administran fuera del panel.</Callout>
+      </AdminCard>
+      <AdminCard title="Configuración operativa" description="Resumen de solo lectura.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Base de datos privada</p><p className="dt-admin-meta">Vinculación disponible para la sesión administrativa</p></div><StatusBadge tone={data.config.databaseAvailable ? "ok" : "warning"}>{data.config.databaseAvailable ? "Disponible" : "No disponible"}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Despacho de notificaciones</p><p className="dt-admin-meta">Modo configurado</p></div><StatusBadge tone="neutral">{MODE_LABELS[data.config.pushMode] || data.config.pushMode}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Pausa de sincronización heredada</p><p className="dt-admin-meta">Indicador de configuración; no confirma si hay una tarea en curso</p></div><StatusBadge tone={data.config.legacySyncPaused ? "warning" : "neutral"}>{data.config.legacySyncPaused ? "Configurada" : "No configurada"}</StatusBadge></div>
+        </div>
+        <Callout tone="info">{data.config.note} No se exponen claves, tokens ni identificadores de bases.</Callout>
+        <AdvancedDetails title="Diagnóstico de configuración">
+          <dl className="dt-admin-dl">
+            <div><dt>Vinculación de base privada</dt><dd>{data.config.databaseAvailable ? "databaseAvailable=true" : "databaseAvailable=false"}</dd></div>
+            <div><dt>Modo push</dt><dd>{data.config.pushMode}</dd></div>
+            <div><dt>Pausa legacy</dt><dd>{data.config.legacySyncPaused ? "LEGACY_SYNC_PAUSED=true" : "LEGACY_SYNC_PAUSED=false"}</dd></div>
+          </dl>
+        </AdvancedDetails>
+      </AdminCard>
+    </div>
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Controles de seguridad vigentes" description="Protecciones aplicadas a las rutas administrativas.">
+        <ul className="dt-admin-check-list">{data.controls.map((control) => <li key={control}><ShieldCheck aria-hidden="true" /><span>{control}</span></li>)}</ul>
+      </AdminCard>
+      <AdminCard title="Acciones no disponibles" description="Se informan explícitamente para evitar expectativas incorrectas.">
+        <ul className="dt-admin-plain-list">{data.unavailable.map((item) => <li key={item}>{item}</li>)}</ul>
+      </AdminCard>
+    </div>
+    <AdminCard title="Actividad administrativa reciente" description="Últimos movimientos auditados en Noticias, Avisos y Comunidad.">
+      <ActivityList items={data.recent} />
+    </AdminCard>
+  </>;
+}
+
+export function useDocumentTitle(title: string) {
+  useEffect(() => { document.title = `${title} · Administración · DocenteTuc`; }, [title]);
+}
