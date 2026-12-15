@@ -140,6 +140,65 @@ export function useAdminSection<T>(section: string, params?: URLSearchParams | s
   return { data, loading, error, reload };
 }
 
+export function createOperationKey() {
+  try {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return `op-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  } catch {
+    return `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+  }
+}
+
+export function usePersistentState<T>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(initial);
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    queueMicrotask(() => {
+      try {
+        const raw = window.sessionStorage.getItem(`dt-admin:${key}`);
+        if (raw !== null) setValue(JSON.parse(raw) as T);
+      } catch { /* sessionStorage no disponible */ }
+      setRestored(true);
+    });
+  }, [key]);
+  useEffect(() => {
+    if (!restored) return;
+    try { window.sessionStorage.setItem(`dt-admin:${key}`, JSON.stringify(value)); } catch { /* sin persistencia */ }
+  }, [key, value, restored]);
+  return [value, setValue, restored] as const;
+}
+
+export function QuickDiagnosticButton({ onDone, label = "Ejecutar diagnóstico" }: { onDone?: () => void; label?: string }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [tone, setTone] = useState<Tone>("info");
+  const run = async () => {
+    if (busy) return;
+    setBusy(true); setMessage("");
+    try {
+      const response = await fetch("/api/admin/operations", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run_diagnostics", idempotencyKey: createOperationKey(), target: "diagnostico" }),
+      });
+      const data = await response.json().catch(() => ({})) as { operation?: { summary?: string; status?: string }; error?: string };
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "No se pudo ejecutar el diagnóstico.");
+      setMessage(data.operation?.summary || "Diagnóstico completado.");
+      setTone(data.operation?.status === "success" ? "ok" : data.operation?.status === "failed" ? "danger" : "warning");
+      onDone?.();
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : "No se pudo ejecutar el diagnóstico.");
+      setTone("danger");
+    } finally { setBusy(false); }
+  };
+  return <div className="dt-admin-quick-op">
+    <button type="button" className="dt-admin-btn" onClick={() => void run()} disabled={busy}>
+      <RefreshCw className={busy ? "dt-admin-spin" : ""} aria-hidden="true" />{busy ? "Diagnosticando…" : label}
+    </button>
+    {message && <span role="status" className={`dt-admin-quick-msg dt-admin-quick-msg-${tone}`}>{message}</span>}
+  </div>;
+}
+
 export function SectionHeader({ title, description, generatedAt, loading, onRefresh, children }: {
   title: string; description: string; generatedAt?: string | null; loading?: boolean; onRefresh?: () => void; children?: ReactNode;
 }) {

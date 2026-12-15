@@ -15,7 +15,7 @@ const PRIVATE_ORDER = [
   "community_rate_limits", "community_saved_posts", "community_report_reviews", "community_pre_moderation",
   "community_pre_moderation_events", "community_user_restrictions", "community_user_restriction_events",
   "push_subscriptions", "push_preferences", "push_deliveries", "push_rate_limits", "ai_rate_limits",
-  "admin_notices", "admin_notice_events", "news_items", "news_sources", "news_events", "news_automation_control",
+  "admin_notices", "admin_notice_events", "admin_operations", "news_items", "news_sources", "news_events", "news_automation_control",
   "news_sync_status", "fdci_import_checkpoint", "fdci_automation_control",
 ];
 const PUBLIC_COLUMNS = {

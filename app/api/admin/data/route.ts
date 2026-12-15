@@ -5,6 +5,7 @@ import {
   adminAISection, adminAndroid, adminConsoleOverview, adminInfrastructure, adminMonetization, adminNotifications,
   adminOpportunities, adminSecurity, adminSources, adminTrainings, adminUsersDirectory,
 } from "@/lib/admin-console";
+import { adminIncidents } from "@/lib/admin-operations";
 import { communityErrorResponse } from "@/lib/community";
 import { getD1 } from "@/db";
 import { getPublicReadDatabase } from "@/lib/turso-public-catalog";
@@ -17,11 +18,12 @@ export async function GET(request: Request) {
     const { database } = await authorizedAdmin(request);
     const url = new URL(request.url), section = url.searchParams.get("section") || "dashboard";
     const settings = env as unknown as Record<string, string | undefined>;
-    const needsCatalog = ["dashboard", "publications", "sync", "overview", "opportunities", "trainings", "sources", "ai", "infrastructure"].includes(section);
+    const needsCatalog = ["dashboard", "publications", "sync", "overview", "opportunities", "trainings", "sources", "ai", "infrastructure", "incidents"].includes(section);
     const catalogDatabase = needsCatalog
-      ? getPublicReadDatabase(getD1, env as PublicAppSettings) as unknown as typeof database : database;
+      ? getPublicReadDatabase(getD1, env as PublicAppSettings, section === "incidents" ? "news" : undefined) as unknown as typeof database : database;
     const result = section === "dashboard" ? await adminDashboard(database, catalogDatabase)
       : section === "overview" ? await adminConsoleOverview(database, catalogDatabase, settings)
+      : section === "incidents" ? await adminIncidents(database, catalogDatabase, settings)
       : section === "users" ? await adminUsers(database, url.searchParams.get("q") || "")
       : section === "directory" ? await adminUsersDirectory(database, url.searchParams.get("q") || "")
       : section === "opportunities" ? await adminOpportunities(catalogDatabase, url.searchParams)

@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { ArrowRight, ExternalLink, Search, ShieldCheck } from "lucide-react";
 import {
   ActivityList, AdminCard, AdvancedDetails, Callout, EmptyState, ErrorMessage, formatBytes, formatDate, formatDay, formatNumber,
-  LoadingMessage, Metric, Pagination, ProgressBar, safeHttpsUrl, SectionHeader, StatusBadge, statusLabel, statusTone,
-  useAdminSection,
+  LoadingMessage, Metric, Pagination, ProgressBar, QuickDiagnosticButton, safeHttpsUrl, SectionHeader, StatusBadge, statusLabel, statusTone,
+  useAdminSection, usePersistentState,
 } from "@/components/admin/admin-ui";
 
 export type Navigate = (section: string) => void;
@@ -62,7 +62,9 @@ export function OverviewSection({ onNavigate }: { onNavigate: Navigate }) {
   const attentionSources = data.sources.rows.filter((row) => row.health.state === "attention");
   const deliveries = data.services.notifications.deliveries;
   return <>
-    <SectionHeader title="Resumen general" description="Estado operativo, tareas pendientes y actividad reciente en un solo lugar." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <SectionHeader title="Resumen general" description="Estado operativo, tareas pendientes y actividad reciente en un solo lugar." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()}>
+      <button type="button" className="dt-admin-btn dt-admin-btn-primary" onClick={() => onNavigate("incidents")}>Abrir centro de incidencias</button>
+    </SectionHeader>
 
     <div className="dt-admin-metrics dt-admin-metrics-6">
       <Metric label="Usuarios registrados" value={formatNumber(data.counts.users)} hint={`${formatNumber(data.counts.activeSessions)} con sesión vigente`} />
@@ -151,7 +153,10 @@ type UsersData = {
 };
 
 export function UsersSection() {
-  const [query, setQuery] = useState(""), [submitted, setSubmitted] = useState("");
+  const [filters, setFilters] = usePersistentState("users-filters", { query: "", submitted: "" });
+  const query = filters.query, submitted = filters.submitted;
+  const setQuery = (value: string) => setFilters((current) => ({ ...current, query: value }));
+  const setSubmitted = (value: string) => setFilters((current) => ({ ...current, submitted: value }));
   const params = new URLSearchParams();
   if (submitted) params.set("q", submitted);
   const { data, loading, error, reload } = useAdminSection<UsersData>("directory", params);
@@ -216,7 +221,13 @@ const OPPORTUNITY_TABS: [string, string][] = [["sime", "SIME"], ["actos", "Actos
 const OPPORTUNITY_STATUSES = ["ACTIVE", "UPCOMING", "CLOSED", "EXPIRED", "UNKNOWN"];
 
 export function OpportunitiesSection() {
-  const [tab, setTab] = useState("sime"), [status, setStatus] = useState(""), [query, setQuery] = useState(""), [submitted, setSubmitted] = useState(""), [page, setPage] = useState(0);
+  const [filters, setFilters] = usePersistentState("opportunities-filters", { tab: "sime", status: "", query: "", submitted: "", page: 0 });
+  const { tab, status, query, submitted, page } = filters;
+  const setTab = (value: string) => setFilters((current) => ({ ...current, tab: value }));
+  const setStatus = (value: string) => setFilters((current) => ({ ...current, status: value }));
+  const setQuery = (value: string) => setFilters((current) => ({ ...current, query: value }));
+  const setSubmitted = (value: string) => setFilters((current) => ({ ...current, submitted: value }));
+  const setPage = (value: number) => setFilters((current) => ({ ...current, page: value }));
   const params = new URLSearchParams({ tab, page: String(page) });
   if (status) params.set("status", status);
   if (submitted) params.set("q", submitted);
@@ -289,7 +300,13 @@ type TrainingsData = {
 };
 
 export function TrainingsSection() {
-  const [source, setSource] = useState(""), [status, setStatus] = useState(""), [query, setQuery] = useState(""), [submitted, setSubmitted] = useState(""), [page, setPage] = useState(0);
+  const [filters, setFilters] = usePersistentState("trainings-filters", { source: "", status: "", query: "", submitted: "", page: 0 });
+  const { source, status, query, submitted, page } = filters;
+  const setSource = (value: string) => setFilters((current) => ({ ...current, source: value }));
+  const setStatus = (value: string) => setFilters((current) => ({ ...current, status: value }));
+  const setQuery = (value: string) => setFilters((current) => ({ ...current, query: value }));
+  const setSubmitted = (value: string) => setFilters((current) => ({ ...current, submitted: value }));
+  const setPage = (value: number) => setFilters((current) => ({ ...current, page: value }));
   const params = new URLSearchParams({ page: String(page) });
   if (source) params.set("source", source);
   if (status) params.set("status", status);
@@ -379,7 +396,10 @@ export function SourcesSection({ onNavigate }: { onNavigate: Navigate }) {
   const attention = data.sources.filter((row) => row.health.state === "attention").length;
   const unknown = data.sources.filter((row) => row.health.state === "unknown").length;
   return <>
-    <SectionHeader title="Fuentes y automatizaciones" description="Estado de sincronización de las fuentes oficiales y de los controles automáticos existentes. Esta vista es de solo lectura." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <SectionHeader title="Fuentes y automatizaciones" description="Estado de sincronización de las fuentes oficiales y de los controles automáticos existentes. Esta vista es de solo lectura." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()}>
+      <QuickDiagnosticButton onDone={() => void reload()} />
+      <button type="button" className="dt-admin-btn" onClick={() => onNavigate("incidents")}>Centro de incidencias</button>
+    </SectionHeader>
     <div className="dt-admin-metrics dt-admin-metrics-3">
       <Metric label="Fuentes operativas" value={formatNumber(operational)} tone={operational > 0 ? "ok" : "neutral"} />
       <Metric label="Requieren atención" value={formatNumber(attention)} tone={attention > 0 ? "warning" : "ok"} />
@@ -438,14 +458,16 @@ type NotificationsData = {
   segmentationNote: string; massSendAvailable: boolean; generatedAt: string;
 };
 
-export function NotificationsSection() {
+export function NotificationsSection({ onNavigate }: { onNavigate?: Navigate }) {
   const { data, loading, error, reload } = useAdminSection<NotificationsData>("notifications");
   if (loading && !data) return <><SectionHeader title="Notificaciones" description="Estado del servicio push, entregas recientes y suscripciones." loading={loading} /><LoadingMessage /></>;
   if (error && !data) return <><SectionHeader title="Notificaciones" description="Estado del servicio push, entregas recientes y suscripciones." /><ErrorMessage message={error} /></>;
   if (!data) return null;
   const d = data.deliveries;
   return <>
-    <SectionHeader title="Notificaciones" description="Estado del servicio de notificaciones push, entregas recientes y suscripciones activas." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <SectionHeader title="Notificaciones" description="Estado del servicio de notificaciones push, entregas recientes y suscripciones activas." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()}>
+      {onNavigate && <button type="button" className="dt-admin-btn" onClick={() => onNavigate("incidents")}>Ver incidencias relacionadas</button>}
+    </SectionHeader>
     <div className="dt-admin-metrics dt-admin-metrics-4">
       <Metric label="Despacho configurado" value={MODE_LABELS[data.mode] || "Sin configurar"} hint={data.workerDispatchEnabled ? "El Worker despacha los envíos" : "El Worker no despacha envíos en este modo"} />
       <Metric label="Entregas aceptadas" value={formatNumber(d.sent || 0)} hint={`Última aceptación: ${formatDate(data.lastAcceptedAt, "sin registro")}`} tone={(d.failed || 0) > 0 ? "warning" : "ok"} />
@@ -611,14 +633,17 @@ type InfrastructureData = {
   limits: { label: string; value: string; note: string }[];
 };
 
-export function InfrastructureSection() {
+export function InfrastructureSection({ onNavigate }: { onNavigate: Navigate }) {
   const { data, loading, error, reload } = useAdminSection<InfrastructureData>("infrastructure");
   if (loading && !data) return <><SectionHeader title="Infraestructura y consumo" description="Consumo verificado de Turso y estado de la infraestructura." loading={loading} /><LoadingMessage /></>;
   if (error && !data) return <><SectionHeader title="Infraestructura y consumo" description="Consumo verificado de Turso y estado de la infraestructura." /><ErrorMessage message={error} /></>;
   if (!data) return null;
   const resources = data.resources;
   return <>
-    <SectionHeader title="Infraestructura y consumo" description="Consumo de recursos de Turso y estado general de la infraestructura, con fuente y fecha de consulta." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <SectionHeader title="Infraestructura y consumo" description="Consumo de recursos de Turso y estado general de la infraestructura, con fuente y fecha de consulta." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()}>
+      <QuickDiagnosticButton onDone={() => void reload()} />
+      <button type="button" className="dt-admin-btn" onClick={() => onNavigate("incidents")}>Centro de incidencias</button>
+    </SectionHeader>
     <AdminCard title="Consumo de Turso" description={`Fuente: ${resources.source} · Consultado: ${formatDate(resources.checkedAt)}`}>
       {resources.available ? <>
         <div className="dt-admin-resource-meta">

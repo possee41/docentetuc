@@ -106,7 +106,7 @@ test("full synthetic inventory imports and reconciles against an initialized emp
         operationId: "synthetic-full-inventory", owner: "synthetic", authorized: true,
         maxCumulativeRows: 1000, maxCumulativeBytes: 10_000_000, authorizeBatch: async () => {} });
       assert.equal(result.status, "reconciled");
-      assert.equal(result.reconciliation.tables, 64);
+      assert.equal(result.reconciliation.tables, 65);
       assert.ok(result.rows > 0);
       assert.equal((await privateDb.execute("PRAGMA foreign_key_check")).rows.length, 0);
       assert.equal((await publicDb.execute("PRAGMA foreign_key_check")).rows.length, 0);

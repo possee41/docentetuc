@@ -34,11 +34,23 @@
   "expectedAuthUrl": "https://docentetuc.com.ar",
   "expectedDatabaseName": "docentetuc-db",
   "expectedDatabaseId": "baaf5886-0123-4948-96da-aa7106424549",
-  "expectedCrons": ["*/5 * * * *"],
-  "requiredArtifact": ["dist/server/worker-entry.mjs", "dist/server/index.js", "dist/client/_next/static"],
-  "functionalTests": ["lib/news-admin.test.ts", "lib/news-discovery.test.ts", "lib/public-news.test.ts", "lib/board-page.test.ts", "lib/legacy-recovery-ui.test.ts"],
-  "migrationDigest": "d25cb15533fef3717c85973d08957918ae16f7274ee97efdbba756f6567fe705",
-  "migrationCount": 38,
+  "expectedCrons": [
+    "*/5 * * * *"
+  ],
+  "requiredArtifact": [
+    "dist/server/worker-entry.mjs",
+    "dist/server/index.js",
+    "dist/client/_next/static"
+  ],
+  "functionalTests": [
+    "lib/news-admin.test.ts",
+    "lib/news-discovery.test.ts",
+    "lib/public-news.test.ts",
+    "lib/board-page.test.ts",
+    "lib/legacy-recovery-ui.test.ts"
+  ],
+  "migrationDigest": "4dc51d6ce86938c4c59accef741e33f2374e6db6f2ad764c2b9a88bdb1fb7e31",
+  "migrationCount": 39,
   "migrationBaseline": {
     "ref": "origin/release/production-consolidated-20261202",
     "count": 34,
@@ -60,6 +72,10 @@
     {
       "path": "migrations/0039_turso_news_outbox_only.sql",
       "sha256": "7a2870f9b7a82e34cb56fee04258dadd2a81b492b20c5f162ca92ea88d78a35e"
+    },
+    {
+      "path": "migrations/0040_admin_operations.sql",
+      "sha256": "33d51cc97b3dd421180b5441f34ca59297c3cdb093f2a9bf87e9a891e389b22f"
     }
   ]
 }
