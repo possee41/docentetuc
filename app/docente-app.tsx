@@ -1067,7 +1067,7 @@ function HomeSkeleton() { return <div className="home-skeleton" aria-label="Carg
 function ReminderDialog({ publication, advances, onAdvances, onClose, onSave }: { publication: Publication | null; advances: number[]; onAdvances: (value: number[]) => void; onClose: () => void; onSave: () => void }) {
   const metadata = publication ? parseTrainingMetadata(publication.metadata) : null;
   const options: [number, string][] = [[10080, "7 días antes"], [4320, "3 días antes"], [1440, "1 día antes"], [60, "1 hora antes"], [0, "Cuando abra"]];
-  return <Dialog open={Boolean(publication)} onOpenChange={(open) => !open && onClose()}><DialogContent><DialogHeader><DialogTitle className="flex items-center gap-2 text-[#062b55]"><Bell className="size-5 text-[#0878be]" />Avisarme cuando abra</DialogTitle><DialogDescription>{publication?.title}</DialogDescription></DialogHeader>{metadata?.registrationOpensAt && <div className="rounded-2xl bg-[#edf6fc] p-4 text-sm text-[#335f7d]"><strong className="block">Apertura: {dateLabel(metadata.registrationOpensAt, Boolean(metadata.registrationHasTime))}</strong>{metadata.dateStatus === "tentative" ? <span>Fecha tentativa según {metadata.source}.</span> : !metadata.registrationHasTime && <span>La fuente oficial informa la fecha pero no el horario exacto.</span>}</div>}<fieldset className="space-y-2"><Label asChild><legend>Podés elegir más de un aviso</legend></Label>{options.map(([minutes, label]) => <button type="button" key={minutes} aria-pressed={advances.includes(minutes)} onClick={() => onAdvances(advances.includes(minutes) ? advances.filter((value) => value !== minutes) : [...advances, minutes])} className={`flex min-h-11 w-full items-center justify-between rounded-xl border px-4 text-left font-semibold ${advances.includes(minutes) ? "border-[#0878be] bg-[#edf6fc] text-[#075c91]" : "border-[var(--border)] bg-[var(--surface-primary)] text-[var(--text-secondary)]"}`}><span>{label}</span><span>{advances.includes(minutes) ? "✓" : ""}</span></button>)}</fieldset><DialogFooter><Button variant="outline" onClick={onClose}>Cancelar</Button><Button onClick={onSave} disabled={!advances.length} className="bg-[#0878be] text-white"><Bell className="size-4" />Activar {advances.length || ""} {advances.length === 1 ? "aviso" : "avisos"}</Button></DialogFooter></DialogContent></Dialog>;
+  return <Dialog open={Boolean(publication)} onOpenChange={(open) => !open && onClose()}><DialogContent><DialogHeader><DialogTitle className="flex items-center gap-2 text-[#062b55]"><Bell className="size-5 text-[#0878be]" />Avisarme cuando abra</DialogTitle><DialogDescription>{publication?.title}</DialogDescription></DialogHeader>{metadata?.registrationOpensAt && <div className="rounded-2xl bg-[#edf6fc] p-4 text-sm text-[#335f7d]"><strong className="block">Apertura: {dateLabel(metadata.registrationOpensAt, Boolean(metadata.registrationHasTime))}</strong>{metadata.dateStatus === "tentative" ? <span>Fecha tentativa según {metadata.source}.</span> : !metadata.registrationHasTime && <span>La fuente oficial informa la fecha pero no el horario exacto.</span>}</div>}<fieldset className="space-y-2"><Label asChild><legend>Podés elegir más de un aviso</legend></Label>{options.map(([minutes, label]) => <button type="button" key={minutes} aria-pressed={advances.includes(minutes)} onClick={() => onAdvances(advances.includes(minutes) ? advances.filter((value) => value !== minutes) : [...advances, minutes])} className="dt-select-row flex min-h-11 w-full items-center justify-between rounded-xl border px-4 text-left font-semibold"><span>{label}</span><span aria-hidden="true">{advances.includes(minutes) ? "✓" : ""}</span></button>)}</fieldset><DialogFooter><Button variant="outline" onClick={onClose}>Cancelar</Button><Button onClick={onSave} disabled={!advances.length} className="bg-[#0878be] text-white"><Bell className="size-4" />Activar {advances.length || ""} {advances.length === 1 ? "aviso" : "avisos"}</Button></DialogFooter></DialogContent></Dialog>;
 }
 
 function AgendaDialog({ publication, at, notes, reminder, onAt, onNotes, onReminder, onClose, onSave }: { publication: Publication | null; at: string; notes: string; reminder: string; onAt: (value: string) => void; onNotes: (value: string) => void; onReminder: (value: string) => void; onClose: () => void; onSave: () => void }) {
@@ -1295,7 +1295,7 @@ function ProfileForm({ profile, roleOptions, onSaved }: { profile?: Profile; rol
           <legend className="text-sm font-bold">Niveles en los que trabajo / puedo trabajar</legend>
           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
             {EDUCATION_LEVELS.map((level) => (
-              <button type="button" key={level} aria-pressed={hasLevel(level)} onClick={() => toggleLevel(level)} className={`min-h-11 rounded-full border px-3 text-sm font-bold sm:px-4 ${hasLevel(level) ? "border-[#0878be] bg-[#0878be] text-white" : "border-[var(--border)] bg-[var(--surface-secondary)] text-[var(--text-secondary)]"}`}>
+              <button type="button" key={level} aria-pressed={hasLevel(level)} onClick={() => toggleLevel(level)} className="dt-profile-chip">
                 {hasLevel(level) ? "✓ " : ""}{level}
               </button>
             ))}
@@ -1316,7 +1316,10 @@ function ProfileForm({ profile, roleOptions, onSaved }: { profile?: Profile; rol
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {OFFICIAL_JUNTAS.map((item) => {
               const selected = form.boards.some((value) => normalizeJunta(value) === item.id);
-              return <button key={item.id} type="button" aria-pressed={selected} onClick={() => toggleBoard(item.id, item.label)} className={`min-h-11 rounded-xl border px-3 text-left text-sm font-bold ${selected ? "border-[#0878be] bg-[#e8f6ff] text-[#075f9b]" : "border-[var(--border)] bg-[var(--surface-secondary)] text-[var(--text-secondary)]"}`}>{selected ? "✓ " : ""}{item.label}</button>;
+              return <button key={item.id} type="button" aria-pressed={selected} onClick={() => toggleBoard(item.id, item.label)} className="dt-profile-option dt-profile-board">
+                <span className="dt-profile-option-mark" aria-hidden="true">{selected ? "✓" : ""}</span>
+                <span className="dt-profile-option-label">{item.label}</span>
+              </button>;
             })}
           </div>
           <p className="text-xs text-[var(--text-muted)]">La junta no se deduce de manera única solo por nivel o cargo, por eso se conserva como elección explícita.</p>
@@ -1326,9 +1329,12 @@ function ProfileForm({ profile, roleOptions, onSaved }: { profile?: Profile; rol
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {TUCUMAN_CIRCUITS.map((item) => {
               const selected = form.circuits.includes(item.id);
-              return <button key={item.id} type="button" aria-pressed={selected} onClick={() => toggleList("circuits", item.id)} className={`min-h-16 rounded-xl border p-3 text-left ${selected ? "border-[#0878be] bg-[#e8f6ff]" : "border-[var(--border)] bg-[var(--surface-secondary)]"}`}>
-                <strong className="block text-sm">{selected ? "☑ " : "☐ "}Circuito {item.id}</strong>
-                <span className="mt-1 block text-xs text-[var(--text-secondary)]">{item.departments.join(" · ")}</span>
+              return <button key={item.id} type="button" aria-pressed={selected} onClick={() => toggleList("circuits", item.id)} className="dt-profile-option dt-profile-circuit">
+                <span className="dt-profile-circuit-head">
+                  <span className="dt-profile-option-mark" aria-hidden="true">{selected ? "✓" : ""}</span>
+                  <strong>Circuito {item.id}</strong>
+                </span>
+                <span className="dt-profile-circuit-departments">{item.departments.join(" · ")}</span>
               </button>;
             })}
           </div>
@@ -1339,7 +1345,7 @@ function ProfileForm({ profile, roleOptions, onSaved }: { profile?: Profile; rol
           <legend className="text-sm font-bold">Carácter de designación</legend>
           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
             {OFFICIAL_CHARACTERS.map((item) => (
-              <button key={item} type="button" aria-pressed={form.characters.includes(item)} onClick={() => toggleList("characters", item)} className={`min-h-11 rounded-full border px-3 text-sm font-bold ${form.characters.includes(item) ? "border-[#0878be] bg-[#0878be] text-white" : "border-[var(--border)] bg-[var(--surface-secondary)] text-[var(--text-secondary)]"}`}>
+              <button key={item} type="button" aria-pressed={form.characters.includes(item)} onClick={() => toggleList("characters", item)} className="dt-profile-chip">
                 {form.characters.includes(item) ? "✓ " : ""}{item}
               </button>
             ))}
@@ -1351,7 +1357,7 @@ function ProfileForm({ profile, roleOptions, onSaved }: { profile?: Profile; rol
         </div>
         <label className="space-y-2 md:col-span-2">
           <span className="flex items-center justify-between text-sm font-bold"><span>Umbral de compatibilidad</span><span className="text-[var(--accent-text)]">{form.personal_match_threshold}%</span></span>
-          <input aria-label="Umbral de compatibilidad" type="range" min="70" max="100" step="5" value={form.personal_match_threshold} onChange={(event) => setForm({ ...form, personal_match_threshold: Number(event.target.value) })} className="w-full accent-[#0878be]" />
+          <input aria-label="Umbral de compatibilidad" type="range" min="70" max="100" step="5" value={form.personal_match_threshold} onChange={(event) => setForm({ ...form, personal_match_threshold: Number(event.target.value) })} className="w-full" />
           <span className="block text-xs text-[var(--text-muted)]">Por defecto: 85%. Las fuentes con información desconocida no se descartan automáticamente.</span>
         </label>
         <div className="flex flex-col gap-3 border-t border-[var(--border)] pt-4 sm:flex-row sm:items-center sm:justify-between md:col-span-2">

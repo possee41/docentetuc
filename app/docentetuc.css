@@ -287,8 +287,9 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 }
 .dt-card { border-radius: 1.6rem; box-shadow: 0 2px 3px rgb(74 47 174 / .03), 0 24px 54px -46px rgb(74 47 174 / .42); }
 .dt-filter-chip { border-color: color-mix(in srgb, var(--dt-lilac) 48%, var(--border)); background: color-mix(in srgb, var(--dt-lavender) 58%, var(--surface-primary)); color: var(--accent-text); }
-.dt-filter-chip.is-selected { border-color: transparent; background: linear-gradient(135deg, var(--dt-violet), #9a4fb8 64%, var(--dt-rose)); box-shadow: 0 8px 18px -12px rgb(107 78 230 / .8); }
+.dt-filter-chip.is-selected { border-color: transparent; color: #fff; background: linear-gradient(135deg, #5b3fce, #8a4bb0); box-shadow: 0 8px 18px -12px rgb(107 78 230 / .8); }
 .dt-filter-chip:hover { background: color-mix(in srgb, var(--dt-lavender) 82%, var(--surface-primary)); }
+.dt-filter-chip.is-selected:hover { color: #fff; background: linear-gradient(135deg, #5137c4, #7f43a5); }
 .dt-empty-state { border-radius: 1.6rem; border-left: 3px solid var(--dt-violet); background: linear-gradient(135deg, color-mix(in srgb, var(--dt-lavender) 34%, var(--surface-primary)), var(--surface-primary)); }
 .dt-eyebrow { color: var(--accent-text); }
 .dt-theme-menu [data-slot="dropdown-menu-radio-item"] { border-radius: .75rem; }
@@ -655,7 +656,7 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 .dt13-panel-head h2 { font-weight: 700; }
 .dt13-toggle { border-radius: 999px; background: var(--muted); }
 .dt13-toggle button { border-radius: 999px; }
-.dt13-toggle button[aria-pressed="true"] { background: linear-gradient(135deg, var(--dt-violet), #9a4fb8); }
+.dt13-toggle button[aria-pressed="true"] { color: #fff; background: linear-gradient(135deg, #5b3fce, #8a4bb0); box-shadow: 0 6px 14px -10px rgb(74 47 174 / .8); }
 .dt13-opportunity-main { padding-top: .95rem; }
 .dt13-opportunity-index { border-radius: .6rem .6rem .6rem 1rem; background: linear-gradient(135deg, var(--dt-lavender), color-mix(in srgb, var(--dt-rose-soft) 52%, var(--surface-primary))); color: var(--accent-text); }
 .dt13-opportunity:hover { background: color-mix(in srgb, var(--dt-lavender) 24%, var(--surface-primary)); }
@@ -740,6 +741,102 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 .agenda-ui-date { border-radius: .9rem .9rem .9rem 1.25rem; background: linear-gradient(145deg, var(--dt-lavender), #e7d8ff); }
 .agenda-ui-count { background: color-mix(in srgb, var(--dt-lilac) 30%, var(--surface-primary)); }
 .dt-profile-form { border-top: 3px solid var(--dt-violet) !important; border-radius: 0 0 1.5rem 2.2rem !important; }
+/* Perfil docente: selecciones consistentes en violeta/lavanda, claro y oscuro. */
+.dt-profile-form { gap: 1.25rem; align-items: start; }
+.dt-profile-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.dt-profile-form legend { margin-bottom: .55rem; color: var(--text-primary); font-size: .88rem; font-weight: 800; letter-spacing: -.01em; line-height: 1.3; }
+.dt-profile-form fieldset > p { margin-top: .55rem; line-height: 1.5; }
+.dt-profile-form input[type="range"] { accent-color: var(--dt-violet); }
+.dt-profile-chip {
+  display: inline-flex;
+  min-height: 2.8rem;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  border: 1px solid color-mix(in srgb, var(--dt-lilac) 36%, var(--border));
+  border-radius: 999px;
+  padding: .45rem .95rem;
+  color: var(--text-secondary);
+  background: var(--surface-secondary);
+  font-size: .86rem;
+  font-weight: 800;
+  line-height: 1.2;
+  text-align: center;
+  transition: background-color .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+.dt-profile-chip:hover {
+  border-color: color-mix(in srgb, var(--dt-violet) 55%, var(--border));
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--dt-lavender) 42%, var(--surface-primary));
+}
+.dt-profile-chip[aria-pressed="true"] {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(135deg, #5b3fce, #8a4bb0);
+  box-shadow: 0 10px 22px -16px rgb(74 47 174 / .85), inset 0 1px 0 rgb(255 255 255 / .25);
+}
+.dt-profile-chip[aria-pressed="true"]:hover {
+  color: #fff;
+  background: linear-gradient(135deg, #5137c4, #7f43a5);
+}
+.dt-profile-option {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: .4rem;
+  border: 1px solid color-mix(in srgb, var(--dt-lilac) 36%, var(--border));
+  border-radius: 1rem;
+  padding: .75rem .9rem;
+  color: var(--text-primary);
+  background: var(--surface-secondary);
+  line-height: 1.35;
+  text-align: left;
+  transition: background-color .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+.dt-profile-option:hover {
+  border-color: color-mix(in srgb, var(--dt-violet) 55%, var(--border));
+  background: color-mix(in srgb, var(--dt-lavender) 34%, var(--surface-primary));
+}
+.dt-profile-option[aria-pressed="true"] {
+  border-color: transparent;
+  color: #fff;
+  background: linear-gradient(135deg, #5b3fce, #8a4bb0);
+  box-shadow: 0 12px 26px -18px rgb(74 47 174 / .9), inset 0 1px 0 rgb(255 255 255 / .22);
+}
+.dt-profile-option[aria-pressed="true"]:hover { background: linear-gradient(135deg, #5137c4, #7f43a5); }
+.dt-profile-board { min-height: 3.3rem; flex-direction: row; align-items: center; gap: .6rem; }
+.dt-profile-option-mark {
+  display: grid;
+  width: 1.35rem;
+  height: 1.35rem;
+  flex: none;
+  place-items: center;
+  border: 1.5px solid color-mix(in srgb, var(--dt-violet) 44%, var(--border));
+  border-radius: .45rem;
+  color: transparent;
+  background: var(--surface-primary);
+  font-size: .78rem;
+  font-weight: 900;
+  line-height: 1;
+}
+.dt-profile-circuit .dt-profile-option-mark { border-radius: 999px; }
+.dt-profile-option[aria-pressed="true"] .dt-profile-option-mark { border-color: rgb(255 255 255 / .66); color: #fff; background: rgb(255 255 255 / .18); }
+.dt-profile-option-label { min-width: 0; flex: 1; font-size: .86rem; font-weight: 800; line-height: 1.3; }
+.dt-profile-circuit { min-height: 4.35rem; justify-content: flex-start; }
+.dt-profile-circuit-head { display: flex; width: 100%; align-items: center; gap: .55rem; }
+.dt-profile-circuit-head strong { color: inherit; font-size: .88rem; font-weight: 850; line-height: 1.25; }
+.dt-profile-circuit-departments { display: block; padding-left: 1.9rem; color: var(--text-secondary); font-size: .72rem; line-height: 1.4; }
+.dt-profile-option[aria-pressed="true"] .dt-profile-circuit-departments { color: #f4ecff; }
+.dt-profile-chip:focus-visible, .dt-profile-option:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.dt-select-row { border-color: var(--border); color: var(--text-secondary); background: var(--surface-primary); transition: background-color .18s ease, border-color .18s ease, color .18s ease; }
+.dt-select-row:hover { border-color: color-mix(in srgb, var(--dt-violet) 48%, var(--border)); color: var(--text-primary); }
+.dt-select-row[aria-pressed="true"] { border-color: transparent; color: #fff; background: linear-gradient(135deg, #5b3fce, #8a4bb0); box-shadow: 0 8px 18px -14px rgb(74 47 174 / .85); }
+.dt-select-row[aria-pressed="true"]:hover { color: #fff; background: linear-gradient(135deg, #5137c4, #7f43a5); }
+.dt-select-row:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 [aria-labelledby="padrones-title"] .grid > article { border-top: 3px solid var(--dt-violet); border-radius: .5rem 1.5rem 1.5rem 1.5rem; background: linear-gradient(150deg, color-mix(in srgb, var(--dt-lavender) 38%, var(--surface-primary)), var(--surface-primary)); }
 [aria-labelledby="padrones-title"] .grid > article:nth-child(2n) { border-top-color: var(--dt-rose); background: linear-gradient(150deg, color-mix(in srgb, var(--dt-rose-soft) 32%, var(--surface-primary)), var(--surface-primary)); }
 [aria-labelledby="padrones-title"] .grid > article:nth-child(3n) { border-top-color: var(--dt-peach); background: linear-gradient(150deg, color-mix(in srgb, var(--dt-peach-soft) 40%, var(--surface-primary)), var(--surface-primary)); }
