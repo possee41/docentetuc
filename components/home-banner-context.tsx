@@ -3,19 +3,45 @@
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { HorizontalBrandLogo } from "@/components/docentetuc-logo";
-import { ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
+import { refreshHomeWeather, useHomeWeather, useWeatherClock } from "@/components/home-weather-store";
+import { WeatherDetailContent, WeatherDetailsModal } from "@/components/weather-detail";
+import { ArrowRight, ChevronLeft, ChevronRight, CloudSun } from "lucide-react";
 import { sectionUrl } from "@/lib/app-navigation";
-import { cachedWeather } from "@/lib/home-context";
+import { formatWeatherTime, isDaylightTucuman, weatherIcon } from "@/lib/weather";
 import type { PublicNewsItem } from "@/lib/public-news";
 
-const WEATHER_CACHE_KEY = "docentetuc-weather-tucuman-v1";
-
 export function HomeBannerContext({ active = true }: { active?: boolean }) {
+  const now = useWeatherClock();
+  const { weather, fetchedAt, loading } = useHomeWeather();
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const isDay = now ? isDaylightTucuman(now) : Boolean(weather?.isDay);
+  const model = weather?.source.kind === "model";
+
+  const weatherSummary = weather
+    ? `${weather.temperature} °C, ${weather.condition}, ${weather.location.name}, ${model ? "estimación del modelo" : "observación meteorológica"}`
+    : "Clima no disponible";
+
   return <div className="home-hero-context">
     <p className="home-hero-brandline"><HorizontalBrandLogo className="home-hero-brand-logo" alt="DocenteTuc" /></p>
     <h2 className="home-hero-greeting">Bienvenida a <em>DocenteTuc</em></h2>
     <p className="home-hero-sub">La plataforma integral de la docencia tucumana.</p>
     <p className="home-hero-lead">Información, herramientas y acompañamiento para tu desarrollo profesional docente en toda la provincia.</p>
+    <div className="home-hero-weather-wrap">
+      <button type="button" className="home-hero-weather-card" tabIndex={active ? undefined : -1}
+        onClick={() => setDetailsOpen(true)} aria-label={`Consultar clima: ${weatherSummary}`}>
+        <span className="home-hero-weather-icon" aria-hidden="true">{weather ? weatherIcon(weather, isDay) : <CloudSun className="size-5" />}</span>
+        <span className="home-hero-weather-copy">
+          <strong>{weather ? `${weather.temperature} °C · ${weather.condition}` : loading ? "-- °C · Consultando clima…" : "-- °C · Clima no disponible"}</strong>
+          <small>{weather
+            ? `${model ? "Estimación · no confirmada" : "Observación"} · ${weather.location.name} · ${formatWeatherTime(weather.observedAt)}`
+            : "San Miguel de Tucumán · referencia fija"}</small>
+        </span>
+      </button>
+      <WeatherDetailsModal open={detailsOpen} onClose={() => setDetailsOpen(false)}>
+        <WeatherDetailContent weather={weather} fetchedAt={fetchedAt} now={now}
+          onRefresh={() => refreshHomeWeather(true)} refreshing={loading} />
+      </WeatherDetailsModal>
+    </div>
     <div className="home-hero-actions">
       <a href="#home-accesos" className="home-hero-action" tabIndex={active ? undefined : -1}>Explorar la plataforma <ArrowRight className="size-4" /></a>
       <span className="home-hero-hint">Todo lo que necesitás, en un solo lugar.</span>
@@ -23,38 +49,16 @@ export function HomeBannerContext({ active = true }: { active?: boolean }) {
   </div>;
 }
 
-type SceneWeather = "clear" | "cloud" | "rain" | "snow" | "fog" | "storm";
-
-function sceneWeatherFor(condition = ""): SceneWeather {
-  if (/tormenta/i.test(condition)) return "storm";
-  if (/nieve/i.test(condition)) return "snow";
-  if (/lluvia|llovizna/i.test(condition)) return "rain";
-  if (/niebla/i.test(condition)) return "fog";
-  if (/nublado/i.test(condition)) return "cloud";
-  return "clear";
-}
-
 export function HomeHeroBackdrop() {
-  const [sceneWeather, setSceneWeather] = useState<SceneWeather>("clear");
+  const now = useWeatherClock();
+  const { weather } = useHomeWeather();
+  const isDay = now ? isDaylightTucuman(now) : Boolean(weather?.isDay);
+  const sceneWeather = weather?.scene ?? "clear";
+  const sceneLabel = weather
+    ? `${weather.source.kind === "model" ? "EST." : "OBS."} ${formatWeatherTime(weather.observedAt)}`
+    : "CLIMA NO DISPONIBLE";
 
-  useEffect(() => {
-    const readCache = () => {
-      try {
-        const stored = localStorage.getItem(WEATHER_CACHE_KEY);
-        const cached = stored ? cachedWeather(JSON.parse(stored), Date.now()) : null;
-        if (cached) setSceneWeather(sceneWeatherFor(cached.condition));
-      } catch { /* The illustrated scene keeps its clear-sky default. */ }
-    };
-    const onWeather = (event: Event) => {
-      const detail = (event as CustomEvent<{ condition?: string }>).detail;
-      setSceneWeather(sceneWeatherFor(detail?.condition || ""));
-    };
-    readCache();
-    window.addEventListener("docentetuc:weather", onWeather);
-    return () => window.removeEventListener("docentetuc:weather", onWeather);
-  }, []);
-
-  return <div className="home-hero-scene" data-weather={sceneWeather} aria-hidden="true">
+  return <div className="home-hero-scene" data-weather={sceneWeather} data-daylight={isDay ? "day" : "night"} aria-hidden="true">
     <span className="home-hero-aurora home-hero-aurora-a" />
     <span className="home-hero-aurora home-hero-aurora-b" />
     <span className="home-hero-aurora home-hero-aurora-c" />
@@ -106,7 +110,7 @@ export function HomeHeroBackdrop() {
       </g>
       <path className="home-hero-field" d="M0 354 Q210 334 400 354 T800 348 L900 354 L900 380 L0 380 Z" />
     </svg>
-    <span className="home-hero-scene-label">TUCUMÁN · ARGENTINA</span>
+    <span className="home-hero-scene-label">SAN MIGUEL DE TUCUMÁN · {sceneLabel}</span>
   </div>;
 }
 
