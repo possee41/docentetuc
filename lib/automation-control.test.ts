@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import {
-  adminAutomations, automationDefinition, dispatchGithubAutomation, nextRunsForCron, recoverFailedPushNotifications,
+  adminAutomations, automationDefinition, dispatchGithubAutomation, executeAutomationOperation, nextRunsForCron, recoverFailedPushNotifications,
   refreshRunningAutomationOperations, resetAutomationGithubCache, runConnectivityDiagnostic, tucumanTimesForCron,
 } from "./automation-control.ts";
 import { runAdminOperation, listAdminOperations, adminIncidents } from "./admin-operations.ts";
@@ -358,4 +358,42 @@ test("panel incorpora Automatizaciones con controles y sin exponer el token", ()
   assert.ok(control.includes("idx_admin_operations_active_automation") === false);
   assert.equal(control.includes("console.log(token"), false);
   assert.equal(control.includes('redirect: "error"'), false);
+});
+
+test("solo las automatizaciones canónicas autorizadas pueden despacharse; SIME, Juntas y FDCI quedan bloqueadas", async () => {
+  const calls: { url: string; method: string }[] = [];
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => { calls.push({ url: String(input), method: init?.method || "GET" }); return Response.json({}, { status: 500 }); }) as typeof fetch;
+  const { raw, database } = fixture();
+  try {
+    // En modo producción con token, las definiciones no autorizadas siguen sin habilitar ejecución manual.
+    const data = await adminAutomations(database, database, GITHUB, NOW, fetcher);
+    for (const id of ["sime", "juntas", "fdci"]) {
+      const card = data.automations.find((item) => item.id === id)!;
+      assert.equal(card.manual.enabled, false, id);
+      assert.equal(card.retry.enabled, false, id);
+      assert.match(card.manual.reason || "", /workflow|propietario|HALTED/i);
+      const outcome = await executeAutomationOperation("trigger_automation_sync", database, database, GITHUB, { automationId: id }, NOW, fetcher);
+      assert.equal(outcome.status, "no_change", id);
+      assert.equal(outcome.result.phase, "blocked", id);
+      assert.equal(outcome.result.errorCode, "AUTOMATION_UNAVAILABLE", id);
+    }
+    for (const id of ["news", "infd", "cenet"]) assert.equal(data.automations.find((item) => item.id === id)!.manual.enabled, true, id);
+    assert.equal(calls.every((call) => call.method === "GET" && !call.url.includes("/dispatches")), true, "la evaluación de estado solo lee, nunca despacha");
+  } finally { raw.close(); }
+  calls.length = 0;
+  const canonical = automationDefinition("news")!;
+  const crafted = { ...canonical, workflowFile: "juntas-maintenance-production.yml", githubManualAllowed: true } as typeof canonical;
+  const blocked = await dispatchGithubAutomation(crafted, GITHUB, NOW, fetcher);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, "AUTOMATION_NOT_ALLOWED");
+  assert.equal(calls.length, 0);
+  const disallowed = { ...automationDefinition("sime")!, githubManualAllowed: true } as typeof canonical;
+  const blockedSime = await dispatchGithubAutomation(disallowed, GITHUB, NOW, fetcher);
+  assert.equal(blockedSime.ok, false);
+  assert.equal(blockedSime.code, "AUTOMATION_NOT_ALLOWED");
+  assert.equal(calls.length, 0);
+  for (const id of ["news", "infd", "cenet"]) {
+    const allowed = automationDefinition(id)!;
+    assert.equal(["news-discovery.yml", "daily-production-sources.yml"].includes(allowed.workflowFile || ""), true, id);
+  }
 });

@@ -131,6 +131,8 @@ const AUTOMATION_DEFINITIONS: AutomationDefinition[] = [
   },
 ];
 const DEFINITION_BY_ID = new Map(AUTOMATION_DEFINITIONS.map((definition) => [definition.id, definition]));
+const ALLOWED_MANUAL_WORKFLOWS = new Set(AUTOMATION_DEFINITIONS.filter((definition) => definition.githubManualAllowed && definition.workflowFile)
+  .map((definition) => definition.workflowFile as string));
 
 export function automationDefinition(id: string) { return DEFINITION_BY_ID.get(id) || null; }
 export function automationName(id: string) { return automationDefinition(id)?.name || id; }
@@ -667,30 +669,37 @@ export async function getGithubLatestRun(workflowFile: string, settings: Setting
 const DEFINITION_BY_WORKFLOW = new Map(AUTOMATION_DEFINITIONS.filter((definition) => definition.workflowFile).map((definition) => [definition.workflowFile as string, definition]));
 
 export async function dispatchGithubAutomation(definition: AutomationDefinition, settings: Settings, now: Date, fetcher: typeof fetch = fetch) {
+  const canonical = DEFINITION_BY_ID.get(definition?.id);
+  if (!canonical || canonical !== definition || !canonical.githubManualAllowed || !canonical.workflowFile ||
+      !ALLOWED_MANUAL_WORKFLOWS.has(canonical.workflowFile)) {
+    return { ok: false as const, status: "no_change" as const, code: "AUTOMATION_NOT_ALLOWED",
+      summary: "Esta automatización no está autorizada para despacho manual desde Administración.",
+      result: { automationId: typeof definition?.id === "string" ? definition.id : "", mode: "github", phase: "blocked", progress: 0, counts: null, errorCode: "AUTOMATION_NOT_ALLOWED" } };
+  }
   const token = githubToken(settings);
-  if (!validToken(token) || !definition.workflowFile) {
+  if (!validToken(token)) {
     return { ok: false as const, status: "no_change" as const, code: "GITHUB_CREDENTIAL_MISSING",
       summary: "Falta configurar la credencial de GitHub Actions en el servidor; no se ejecutó la sincronización.",
-      result: { automationId: definition.id, mode: "github", phase: "blocked", progress: 0, counts: null, errorCode: "GITHUB_CREDENTIAL_MISSING" } };
+      result: { automationId: canonical.id, mode: "github", phase: "blocked", progress: 0, counts: null, errorCode: "GITHUB_CREDENTIAL_MISSING" } };
   }
   try {
     const ref = await githubDefaultBranch(token, fetcher, now);
-    const runs = await githubWorkflowRuns(definition.workflowFile, token, fetcher, now, true);
+    const runs = await githubWorkflowRuns(canonical.workflowFile, token, fetcher, now, true);
     const active = runs.find((run) => ["queued", "in_progress", "waiting", "requested", "pending"].includes(run.status));
     if (active) {
       return { ok: false as const, status: "no_change" as const, code: "AUTOMATION_BUSY",
         summary: "Ya hay una ejecución de este workflow en curso en GitHub Actions. Esperá a que termine antes de iniciar otra.",
-        result: { automationId: definition.id, mode: "github", phase: "blocked", progress: 0, counts: null, errorCode: "AUTOMATION_BUSY", activeRunId: active.id, workflowUrl: active.htmlUrl } };
+        result: { automationId: canonical.id, mode: "github", phase: "blocked", progress: 0, counts: null, errorCode: "AUTOMATION_BUSY", activeRunId: active.id, workflowUrl: active.htmlUrl } };
     }
-    await githubRequest(`/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/actions/workflows/${encodeURIComponent(definition.workflowFile)}/dispatches`, token, fetcher, {
-      method: "POST", body: JSON.stringify({ ref, inputs: definition.workflowInputs || {} }),
+    await githubRequest(`/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/actions/workflows/${encodeURIComponent(canonical.workflowFile)}/dispatches`, token, fetcher, {
+      method: "POST", body: JSON.stringify({ ref, inputs: canonical.workflowInputs || {} }),
     });
-    githubCache.delete(`runs:${definition.workflowFile}`);
+    githubCache.delete(`runs:${canonical.workflowFile}`);
     const dispatchedAt = now.toISOString();
     return { ok: true as const, status: "running" as const,
       summary: "Sincronización manual encolada en GitHub Actions. Esperando ejecución…",
-      result: { automationId: definition.id, mode: "github", phase: "dispatched", progress: 15,
-        counts: { new: null, updated: null, rejected: null, duplicates: null }, workflowFile: definition.workflowFile, ref,
+      result: { automationId: canonical.id, mode: "github", phase: "dispatched", progress: 15,
+        counts: { new: null, updated: null, rejected: null, duplicates: null }, workflowFile: canonical.workflowFile, ref,
         dispatchedAt, startedAt: dispatchedAt, githubRunId: null, workflowUrl: null, conclusion: null, event: "workflow_dispatch" } };
   } catch (error) {
     const code = error instanceof GithubAdapterError ? error.code : "GITHUB_DISPATCH_FAILED";
@@ -698,7 +707,7 @@ export async function dispatchGithubAutomation(definition: AutomationDefinition,
       ? "GitHub rechazó la credencial o no tiene permiso para despachar workflows; revisá la configuración del servidor."
       : code === "GITHUB_HTTP_404" ? "El workflow no está disponible en el repositorio configurado." : "No se pudo despachar el workflow en GitHub Actions.";
     return { ok: false as const, status: "failed" as const, code,
-      summary: message, result: { automationId: definition.id, mode: "github", phase: "failed", progress: 0, counts: null, errorCode: code } };
+      summary: message, result: { automationId: canonical.id, mode: "github", phase: "failed", progress: 0, counts: null, errorCode: code } };
   }
 }
 

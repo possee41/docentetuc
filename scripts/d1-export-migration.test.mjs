@@ -13,7 +13,7 @@ import { PRIVATE_SOURCE_ARCHIVE_SCHEMA } from "./private-source-archive-schema.m
 import { initializePrivateMigrationLedger } from "./run-d1-turso-migration.mjs";
 
 const root = new URL("../", import.meta.url);
-const privateMigrations = ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql"];
+const privateMigrations = ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql", "0006_admin_operations.sql"];
 const publicMigrations = ["0001_public_catalog.sql", "0002_full_public_catalog.sql", "0002_public_news_sync_status.sql", "0003_public_catalog_source_health.sql", "0004_catalog_transfer_state.sql"];
 
 async function target(files, folder) {

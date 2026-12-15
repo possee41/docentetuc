@@ -2,6 +2,7 @@
 
 **Estado:** candidata local en revisión. **No desplegada en producción.**
 **Base:** candidata de la segunda etapa (`5a0c6b0`) sobre `feat/docentetuc-1.3-experience`.
+**Commit candidata:** `f95f250` en `feat/docentetuc-1.3-experience`.
 **Producción:** sin cambios, sin migraciones aplicadas, sin credenciales de producción usadas y sin modificar workflows de GitHub.
 
 ## 1. Capacidades de control de automatizaciones
@@ -70,7 +71,8 @@ Nueva operación `diagnose_connectivity`:
 
 ## 3. Migraciones y compatibilidad Turso
 - `migrations/0041_admin_automation_lock.sql`: índice parcial único aditivo, compatible con SQLite/libSQL/Turso.
-- `turso/private-migrations/0004_private_runtime_state.sql`: se agregó el mismo índice al esquema del destino privado del importador.
+- `turso/private-migrations/0004_private_runtime_state.sql`: restaurado a su contenido aplicado en producción.
+- `turso/private-migrations/0006_admin_operations.sql`: migración aditiva nueva para Turso privado ya inicializado, con la tabla `admin_operations` y sus tres índices (compatibilidad y rollback verificados en prueba libSQL/Turso). No aplicada en producción.
 - `config/production-release.json`: manifiesto actualizado (`migrationCount=40`, `migrationDigest=36a1f1e6f2fa31175c781d5cf8dc61d68ba2c36aaa7af5a5a21326fb38b6adab`, adición `migrations/0041_admin_automation_lock.sql` con SHA-256 `ee9f38aeb737c32b10d5f8b18a96158cc0d32f59b9081bf9d0d08a1760fb48ad`).
 - Prueba `lib/admin-operations-turso.test.ts` con `@libsql/client` sobre archivo local verifica: columnas, checks, índices únicos, idempotencia con claves nulas múltiples permitidas, bloqueo parcial de automatización, rechazo de fila duplicada en ejecución, convivencia con diagnóstico activo, integridad de checks y `ON DELETE SET NULL` al eliminar el actor.
 - **Procedimiento seguro de migración/recuperación**: las migraciones son aditivas; antes de aplicar en un destino se recomienda copia/backup verificable (la prueba usa copia del archivo y comprueba que las tablas existentes conservan datos). Revertir solo requiere retirar el índice nuevo y, si se desea, la tabla aditiva `admin_operations`, sin tocar tablas de negocio; la prueba de recuperación valida que las tablas previas mantienen sus filas. **No se aplicó ninguna migración a producción ni a Turso de producción.**
@@ -94,7 +96,7 @@ Al finalizar la verificación se detuvo el Worker, se restauró la semilla sint�
 - **Seguridad de API:** 32/32 OK — 401 sin sesión, 403 para moderador no admin en operaciones y automatizaciones, 403 sin Origin/Origin ajeno, 400 acción arbitraria/automatización fuera de lista blanca/ruta inyección/idempotencyKey inválida, 413 cuerpo excesivo, SIME bloqueada sin simular y sin cambios de estado, diagnóstico con URL/comando arbitrarios en el cuerpo ignorado y limitado a 6 hosts fijos, cabeceras `no-store, private`, idempotencia sin duplicar, proxy Tailscale 200 sin exponer secretos/cookies/endpoints.
 - **Accesibilidad axe WCAG 2.1 AA:** 0 violaciones en 5 escenarios (Automatizaciones escritorio claro, escritorio oscuro, móvil claro, Centro de incidencias con fallos de conectividad y detalle de incidencia de conectividad), sin desborde horizontal.
 - **Confirmación:** verificado en navegador que el diálogo aparece y que cancelar no crea ni ejecuta la operación (`opsBefore=opsAfter`).
-- **Evidencia:** `evidencia-1.3/admin-3.0-e2e.json`, `admin-3.0-security.json`, `admin-3.0-axe.json`, `admin-3.0-targeted-tests.log`, `admin-3.0-full-tests.log`, `admin-3.0-release-guard.log`, `admin-3.0-final-preview-state.json`, `admin-3.0-tsc.log`, `admin-3.0-lint.log` y capturas `admin-3.0-automations-desktop-light.png`, `admin-3.0-automations-results-desktop-light.png`, `admin-3.0-automations-desktop-dark.png`, `admin-3.0-automations-mobile-light.png`, `admin-3.0-incidents-connectivity-desktop-light.png`, `admin-3.0-incident-connectivity-desktop-light.png`.
+- **Evidencia:** `evidencia-1.3/admin-3.0-e2e.json`, `admin-3.0-security.json`, `admin-3.0-axe.json`, `admin-3.0-targeted-tests.log`, `admin-3.0-full-tests.log`, `admin-3.0-release-guard.log`, `admin-3.0-final-preview-state.json`, `admin-3.0-production-check.json`, `admin-3.0-tsc.log`, `admin-3.0-lint.log` y capturas `admin-3.0-automations-desktop-light.png`, `admin-3.0-automations-results-desktop-light.png`, `admin-3.0-automations-desktop-dark.png`, `admin-3.0-automations-mobile-light.png`, `admin-3.0-incidents-connectivity-desktop-light.png`, `admin-3.0-incident-connectivity-desktop-light.png`.
 - **Producción:** verificada por HTTP 200 con los mismos assets públicos (`index.NZNvNF0z.css`, `docente-app-C5DR4Nz6.js`); sin despliegue ni cambios.
 
 ## 6. Operativo vs. limitaciones reales
@@ -130,5 +132,12 @@ Al finalizar la verificación se detuvo el Worker, se restauró la semilla sint�
   - `components/admin/admin-sections.tsx`: acceso a Automatizaciones desde Fuentes y automatizaciones.
   - `components/admin/admin-incidents-section.tsx`: etiquetas de nuevas operaciones.
   - `config/production-release.json`: manifiesto de migración 0041.
-  - `turso/private-migrations/0004_private_runtime_state.sql`: índice homólogo en esquema privado.
+  - `turso/private-migrations/0004_private_runtime_state.sql`: restaurado al contenido ya aplicado en producción.
+  - `turso/private-migrations/0006_admin_operations.sql`: tabla e índices aditivos para Turso privado existente.
+  - `scripts/run-d1-turso-migration.mjs` y pruebas de migración asociadas: incorporan `0006` para inicialización/actualización aditiva.
+  - `lib/automation-control.ts`: validación canónica de allowlist en el despacho (solo `news`, `infd`, `cenet`; `AUTOMATION_NOT_ALLOWED` para definiciones no autorizadas).
 - **No modifica** workflows de GitHub, secretos, bindings, crons, `wrangler.cloudflare.jsonc`, la experiencia pública 1.3, Turso como autoridad productiva ni datos de producción. **No desplegar sin aprobación explícita.**
+
+
+## Actualización de preparación final de producción (misma fecha)
+Se verificó la arquitectura real de Turso en solo lectura y se detectó que el privado de producción ya tenía aplicado `0004` sin `admin_operations`. Por eso se restauró `0004` y se trasladó la creación de `admin_operations` + sus índices a `turso/private-migrations/0006_admin_operations.sql`, con prueba de compatibilidad, respaldo, preservación de datos y rollback selectivo. También se endureció el despacho GitHub para aceptar únicamente definiciones canónicas autorizadas. La publicación automática real de Noticias permanece activada (`auto_publish_enabled=1`) y no se trasladó ningún dato o configuración sintética. El procedimiento completo de publicación, secreto mínimo, migración y rollback está en `docs/ADMIN-3.0-PUBLICACION-PRODUCCION-2026-12-15.md`. No se modificó producción.

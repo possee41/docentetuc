@@ -64,14 +64,24 @@ export async function initializePrivateMigrationLedger(client, readMigration = p
     const triggers = await client.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_private_news_%'");
     if (!core.every(name => names.has(name)) || !names.has("d1_migration_receipts") || !triggers.rows.length ||
       triggers.rows.some(row => !String(row.sql || "").includes("d1_migration_runs WHERE status='importing'"))) fail("D1_MIGRATION_PRIVATE_SCHEMA_PARTIAL");
+    let upgraded = false;
     if (!names.has("juntas_document_revisions") || !names.has("sync_state")) {
       await migrationStage("private_archive_schema", () => client.executeMultiple(PRIVATE_SOURCE_ARCHIVE_SCHEMA));
-      return { initialized: true, mode: "additive-archive-upgrade" };
+      upgraded = true;
+    }
+    if (!names.has("admin_operations")) {
+      await migrationStage("private_admin_operations", async () => client.executeMultiple(await readMigration("0006_admin_operations.sql")));
+      upgraded = true;
+    }
+    if (upgraded) {
+      const archiveUpgrade = !names.has("juntas_document_revisions") || !names.has("sync_state");
+      return { initialized: true, mode: !names.has("admin_operations") && !archiveUpgrade ? "additive-admin-upgrade"
+        : archiveUpgrade && names.has("admin_operations") ? "additive-archive-upgrade" : "additive-schema-upgrade" };
     }
     return { initialized: false, mode: "already-ready" };
   }
-  const migrations = names.size === 0 ? ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql"]
-    : core.every(name => names.has(name)) ? ["0005_d1_migration_control.sql"] : null;
+  const migrations = names.size === 0 ? ["0001_auth_identity.sql", "0002_private_account_data.sql", "0003_private_news_editorial.sql", "0004_private_runtime_state.sql", "0005_d1_migration_control.sql", "0006_admin_operations.sql"]
+    : core.every(name => names.has(name)) ? ["0005_d1_migration_control.sql", "0006_admin_operations.sql"] : null;
   if (!migrations) fail("D1_MIGRATION_PRIVATE_SCHEMA_PARTIAL");
   for (const file of migrations) await migrationStage("private_schema_migrations",
     async () => client.executeMultiple(await readMigration(file)));
