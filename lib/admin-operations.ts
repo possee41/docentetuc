@@ -874,7 +874,7 @@ export async function runAdminOperation(database: CommunityDatabase, publicDatab
       const warnings = diagnostics.checks.filter((check) => check.status === "warning" || check.status === "failed").length;
       status = diagnostics.overall === "failed" ? "warning" : diagnostics.overall === "warning" ? "warning" : "success";
       summary = diagnostics.scope === "source" && diagnostics.source
-        ? `Diagnóstico específico de ${diagnostics.source.label}: ${diagnostics.source.health?.label || "revisado"} · ${warnings} observación${warnings === 1 ? "" : "es"} con atención.`
+        ? `Diagnóstico específico de ${diagnostics.source.label}: ${diagnostics.source.health?.label || "revisado"} · ${warnings} ${warnings === 1 ? "observación" : "observaciones"} con atención.`
         : `Diagnóstico general completado: ${diagnostics.checks.length} verificaciones, ${warnings} con atención.`;
       result = { incidentId: value.incidentId || undefined, ...diagnostics };
     } else if (value.kind === "recover_expired_lease") {
