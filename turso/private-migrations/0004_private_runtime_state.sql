@@ -49,3 +49,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_operations_idempotency
   ON admin_operations(idempotency_key) WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_admin_operations_created
   ON admin_operations(created_at DESC);
+
+-- Bloqueo de ejecuciones simultáneas por automatización en el historial administrativo.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_operations_active_automation
+  ON admin_operations(target)
+  WHERE status = 'running' AND kind IN ('trigger_automation_sync', 'retry_automation');

@@ -6,6 +6,7 @@ import {
   adminOpportunities, adminSecurity, adminSources, adminTrainings, adminUsersDirectory,
 } from "@/lib/admin-console";
 import { adminIncidents } from "@/lib/admin-operations";
+import { adminAutomations } from "@/lib/automation-control";
 import { communityErrorResponse } from "@/lib/community";
 import { getD1 } from "@/db";
 import { getPublicReadDatabase } from "@/lib/turso-public-catalog";
@@ -24,6 +25,7 @@ export async function GET(request: Request) {
     const result = section === "dashboard" ? await adminDashboard(database, catalogDatabase)
       : section === "overview" ? await adminConsoleOverview(database, catalogDatabase, settings)
       : section === "incidents" ? await adminIncidents(database, catalogDatabase, settings)
+      : section === "automations" ? await adminAutomations(database, catalogDatabase, settings)
       : section === "users" ? await adminUsers(database, url.searchParams.get("q") || "")
       : section === "directory" ? await adminUsersDirectory(database, url.searchParams.get("q") || "")
       : section === "opportunities" ? await adminOpportunities(catalogDatabase, url.searchParams)

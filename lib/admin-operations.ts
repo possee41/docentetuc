@@ -4,12 +4,13 @@ import { requireCommunityAdmin } from "./community-admin.ts";
 import { CommunityError, type CommunityDatabase } from "./community.ts";
 import { publishEligibleCandidates } from "./news-admin.ts";
 import { readNewsAutomation, writeNewsAutomation } from "./news-auto-publish.ts";
+import { AUTOMATION_SYSTEM_VERSION, automationName, executeAutomationOperation, isAutomationId, isAutomationOperationKind } from "./automation-control.ts";
 
 type Row = Record<string, unknown>;
 type Settings = Record<string, string | undefined>;
 
-export const ADMIN_SYSTEM_VERSION = "DocenteTuc 1.3 · Admin 1.0 (segunda etapa, candidata)";
-export const ADMIN_OPERATION_KINDS = ["run_diagnostics", "recover_expired_lease", "publish_eligible_candidates", "set_news_automation"] as const;
+export const ADMIN_SYSTEM_VERSION = AUTOMATION_SYSTEM_VERSION;
+export const ADMIN_OPERATION_KINDS = ["run_diagnostics", "recover_expired_lease", "publish_eligible_candidates", "set_news_automation", "trigger_automation_sync", "retry_automation", "recover_failed_push", "diagnose_connectivity"] as const;
 export type AdminOperationKind = typeof ADMIN_OPERATION_KINDS[number];
 export type AdminOperationStatus = "running" | "success" | "no_change" | "warning" | "failed";
 
@@ -133,6 +134,10 @@ function labelForKind(kind: string) {
     recover_expired_lease: "Liberar bloqueo vencido",
     publish_eligible_candidates: "Publicar candidatas aptas",
     set_news_automation: "Cambiar publicación automática",
+    trigger_automation_sync: "Sincronización manual",
+    retry_automation: "Reintento de automatización",
+    recover_failed_push: "Recuperar notificaciones fallidas",
+    diagnose_connectivity: "Diagnóstico de conectividad externa",
   } as Record<string, string>)[kind] || "Operación administrativa";
 }
 
@@ -509,6 +514,74 @@ export async function adminIncidents(database: CommunityDatabase, publicDatabase
     incidents.push({ ...base, technicalReport: buildReport(base, operations) });
   }
 
+  // Conectividad externa confirmada por el último diagnóstico desde Administración.
+  const latestConnectivityOp = operations.find((op) => op.kind === "diagnose_connectivity");
+  if (latestConnectivityOp && Array.isArray(latestConnectivityOp.result.checks)) {
+    for (const rawCheck of latestConnectivityOp.result.checks) {
+      if (!rawCheck || typeof rawCheck !== "object") continue;
+      const check = rawCheck as Record<string, unknown>;
+      if (check.reachable !== false) continue;
+      const code = /^[A-Z0-9_]{2,40}$/.test(String(check.errorType || "")) ? String(check.errorType) : "NETWORK_ERROR";
+      const base = {
+        id: `connectivity:${String(check.id || "fuente")}`,
+        area: "Automatizaciones",
+        service: `Conectividad externa · ${String(check.label || check.host || "fuente")}`,
+        title: `Sin respuesta correcta de ${String(check.label || check.host || "fuente")}`,
+        summary: `La comprobación de conectividad desde el servidor no obtuvo una respuesta exitosa (${code}${check.statusCode ? ` · HTTP ${check.statusCode}` : ""}).`,
+        occurredAt: latestConnectivityOp.completedAt || latestConnectivityOp.createdAt,
+        severity: "medium" as IncidentSeverity,
+        impact: "La sincronización de esta fuente puede fallar o quedar desactualizada para los usuarios.",
+        cause: { status: "pending" as const, text: `Se confirmó una respuesta no exitosa al comprobar ${String(check.host || "la fuente")}; la causa raíz es externa o de red y no está confirmada.` },
+        classification: "external" as IncidentClassification,
+        suggestions: ["Revisar la conectividad externa y reintentar el diagnóstico más tarde.", "Generar un informe técnico si el problema persiste."],
+        evidence: [`Fuente: ${String(check.label || "sin nombre")}`, `Host: ${String(check.host || "no informado")}`, `Código de error controlado: ${code}`, `Latencia de la comprobación: ${Number(check.latencyMs || 0)} ms`],
+        actions: [
+          { id: "automations", label: "Abrir Automatizaciones", kind: "navigate" as const, navigateTo: "automations", enabled: true },
+          { id: "diagnose", label: "Ejecutar diagnóstico", kind: "operation" as const, operationAction: "run_diagnostics" as const, enabled: true },
+        ],
+        technicalReport: "",
+      };
+      incidents.push({ ...base, technicalReport: buildReport(base, operations) });
+    }
+  }
+
+  // Fallos de ejecuciones manuales de automatizaciones registrados desde Administración.
+  const seenAutomationFailures = new Set<string>();
+  for (const operation of operations) {
+    if (!["trigger_automation_sync", "retry_automation"].includes(operation.kind) || !operation.target.startsWith("automation:")) continue;
+    const automationId = operation.target.slice("automation:".length);
+    if (seenAutomationFailures.has(automationId)) continue;
+    seenAutomationFailures.add(automationId);
+    if (operation.status === "running") continue;
+    const phase = String(operation.result.phase || "");
+    const conclusion = String(operation.result.conclusion || "");
+    const failed = operation.status === "failed" || phase === "failed" || ["failure", "cancelled", "timed_out", "startup_failure"].includes(conclusion);
+    if (!failed) continue;
+    const errorCode = /^[A-Z0-9_]{2,60}$/.test(String(operation.result.errorCode || "")) ? String(operation.result.errorCode) : null;
+    const needsConfiguration = Boolean(errorCode && /CREDENTIAL|CONFIG|HTTP_401|HTTP_403|HTTP_404/.test(errorCode));
+    const name = automationName(automationId);
+    const base = {
+      id: `automation-run:${automationId}`,
+      area: "Automatizaciones",
+      service: name,
+      title: `La última ejecución manual de ${name} falló`,
+      summary: operation.summary,
+      occurredAt: operation.completedAt || operation.createdAt,
+      severity: "medium" as IncidentSeverity,
+      impact: "La automatización puede no haber actualizado sus datos en esa corrida; las ejecuciones programadas existentes no se modificaron.",
+      cause: { status: errorCode ? "confirmed" as const : "pending" as const, text: errorCode ? `La operación registró el código controlado ${errorCode}.` : `La ejecución terminó con estado fallido (${conclusion || operation.status}); la causa raíz no está confirmada.` },
+      classification: needsConfiguration ? "requires_configuration" as IncidentClassification : "requires_programming" as IncidentClassification,
+      suggestions: ["Revisar el resultado en Automatizaciones y reintentar de forma segura si corresponde.", "Generar un informe técnico para revisar la credencial o el workflow."],
+      evidence: [`Operación: ${operation.kind}`, `Estado: ${operation.status}`, `Fase: ${phase || "no informada"}`, errorCode ? `Código: ${errorCode}` : "Sin código de error controlado"],
+      actions: [
+        { id: "automations", label: "Abrir Automatizaciones", kind: "navigate" as const, navigateTo: "automations", enabled: true },
+        { id: "diagnose", label: "Ejecutar diagnóstico", kind: "operation" as const, operationAction: "run_diagnostics" as const, enabled: true },
+      ],
+      technicalReport: "",
+    };
+    incidents.push({ ...base, technicalReport: buildReport(base, operations) });
+  }
+
   incidents.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || (Date.parse(b.occurredAt || "") || 0) - (Date.parse(a.occurredAt || "") || 0) || a.id.localeCompare(b.id));
   const resolvedIncidents = operations.filter((op) => op.resolved).slice(0, 12);
   const lastDiagnosticOp = operations.find((op) => op.kind === "run_diagnostics") || null;
@@ -543,9 +616,15 @@ function validateInput(input: Record<string, unknown>) {
   if (!/^[A-Za-z0-9:_-]{8,80}$/.test(idempotencyKey)) throw new CommunityError("INVALID_OPERATION", 400);
   const incidentId = typeof input.incidentId === "string" ? input.incidentId.trim().slice(0, 160) : "";
   if (incidentId && (incidentId.length > 160 || !/^[\p{L}\p{N}\s:_.\/-]{1,160}$/u.test(incidentId))) throw new CommunityError("INVALID_OPERATION", 400);
-  const target = (typeof input.target === "string" ? input.target.trim().slice(0, 120) : "") || incidentId || "sistema";
+  const automationId = typeof input.automationId === "string" ? input.automationId.trim() : "";
+  if ((action === "trigger_automation_sync" || action === "retry_automation") && !isAutomationId(automationId))
+    throw new CommunityError("INVALID_OPERATION", 400);
+  let target = (typeof input.target === "string" ? input.target.trim().slice(0, 120) : "") || incidentId || "sistema";
+  if (action === "trigger_automation_sync" || action === "retry_automation") target = `automation:${automationId}`;
+  else if (action === "recover_failed_push" && target === "sistema") target = "notifications:push-recovery";
+  else if (action === "diagnose_connectivity") target = "connectivity";
   if (action === "set_news_automation" && typeof input.enabled !== "boolean") throw new CommunityError("INVALID_OPERATION", 400);
-  return { kind: action as AdminOperationKind, idempotencyKey, incidentId, target, enabled: input.enabled === true };
+  return { kind: action as AdminOperationKind, idempotencyKey, incidentId, target, enabled: input.enabled === true, automationId };
 }
 
 export async function runAdminOperation(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, actorId: string, input: Record<string, unknown>, now = new Date()) {
@@ -568,6 +647,11 @@ export async function runAdminOperation(database: CommunityDatabase, publicDatab
     }
     return { operation, duplicate: true };
   }
+  const automationKinds = ["trigger_automation_sync", "retry_automation"];
+  if (automationKinds.includes(value.kind)) {
+    const active = await safeFirst<Row>(database, "SELECT id FROM admin_operations WHERE target=? AND status='running' AND kind IN ('trigger_automation_sync','retry_automation') LIMIT 1", value.target);
+    if (active) throw new CommunityError("OPERATION_IN_PROGRESS", 409);
+  }
   const id = crypto.randomUUID();
   const createdAt = now.toISOString();
   const insert = await database.prepare(`INSERT OR IGNORE INTO admin_operations
@@ -583,6 +667,10 @@ export async function runAdminOperation(database: CommunityDatabase, publicDatab
       if (operation.status === "running") throw new CommunityError("OPERATION_IN_PROGRESS", 409);
       return { operation, duplicate: true };
     }
+    if (automationKinds.includes(value.kind)) {
+      const busy = await safeFirst<Row>(database, "SELECT id FROM admin_operations WHERE target=? AND status='running' AND kind IN ('trigger_automation_sync','retry_automation') LIMIT 1", value.target);
+      if (busy) throw new CommunityError("OPERATION_IN_PROGRESS", 409);
+    }
     throw new CommunityError("OPERATION_CONFLICT", 409);
   }
 
@@ -591,7 +679,10 @@ export async function runAdminOperation(database: CommunityDatabase, publicDatab
   let summary = "Operación completada.";
   let result: Record<string, unknown> = {};
   try {
-    if (value.kind === "run_diagnostics") {
+    if (isAutomationOperationKind(value.kind)) {
+      const outcome = await executeAutomationOperation(value.kind, database, publicDatabase, settings, { ...value, automationId: value.automationId }, now);
+      status = outcome.status; resolved = outcome.resolved; summary = outcome.summary; result = outcome.result;
+    } else if (value.kind === "run_diagnostics") {
       const diagnostics = await runAdminDiagnostics(database, publicDatabase, settings, now);
       const warnings = diagnostics.checks.filter((check) => check.status === "warning" || check.status === "failed").length;
       status = diagnostics.overall === "failed" ? "warning" : diagnostics.overall === "warning" ? "warning" : "success";
@@ -645,20 +736,25 @@ export async function runAdminOperation(database: CommunityDatabase, publicDatab
         result = { enabled: updated.enabled, previous: current.enabled, changed: true, policyVersion: updated.policyVersion, updatedAt: updated.updatedAt };
       }
     }
-    const completedAt = new Date().toISOString();
+    const completedAt = now.toISOString();
     const serialized = JSON.stringify(result);
     if (serialized.length > 16000) { result = { truncated: true, summary }; }
-    await database.prepare(`UPDATE admin_operations SET summary=?,status=?,resolved=?,result_json=?,completed_at=? WHERE id=?`)
-      .bind(summary, status, resolved ? 1 : 0, JSON.stringify(result), completedAt, id).run();
+    if (status === "running") {
+      await database.prepare("UPDATE admin_operations SET summary=?,status='running',resolved=0,result_json=?,completed_at=NULL WHERE id=?")
+        .bind(summary, JSON.stringify(result), id).run();
+    } else {
+      await database.prepare(`UPDATE admin_operations SET summary=?,status=?,resolved=?,result_json=?,completed_at=? WHERE id=?`)
+        .bind(summary, status, resolved ? 1 : 0, JSON.stringify(result), completedAt, id).run();
+    }
     const saved = await safeFirst<Row>(database, `SELECT o.id,o.kind,o.target,o.summary,o.status,o.resolved,o.result_json AS resultJson,
       o.created_at AS createdAt,o.completed_at AS completedAt,COALESCE(u.name,'Administrador') AS actorName
       FROM admin_operations o LEFT JOIN "user" u ON u.id=o.actor_user_id WHERE o.id=?`, id);
-    return { operation: operationFromRow(saved || { id, kind: value.kind, target: value.target, summary, status, resolved, resultJson: JSON.stringify(result), createdAt, completedAt, actorName: "Administrador" }), duplicate: false };
+    return { operation: operationFromRow(saved || { id, kind: value.kind, target: value.target, summary, status, resolved, resultJson: JSON.stringify(result), createdAt, completedAt: status === "running" ? null : completedAt, actorName: "Administrador" }), duplicate: false };
   } catch (error) {
     const failedSummary = error instanceof CommunityError ? `La operación no pudo completarse (${error.code}).` : "La operación no pudo completarse por un error interno.";
     try {
       await database.prepare("UPDATE admin_operations SET summary=?,status='failed',resolved=0,result_json=?,completed_at=? WHERE id=?")
-        .bind(failedSummary, JSON.stringify({ incidentId: value.incidentId || undefined, error: true }), new Date().toISOString(), id).run();
+        .bind(failedSummary, JSON.stringify({ incidentId: value.incidentId || undefined, error: true }), now.toISOString(), id).run();
     } catch { /* conserva el error original */ }
     if (error instanceof CommunityError) throw error;
     throw new Error("OPERATION_FAILED");

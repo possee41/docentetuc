@@ -6,12 +6,13 @@ import { useEffect, useRef, useState, type ComponentType } from "react";
 import Image from "next/image";
 import {
   AlertTriangle, Bell, Briefcase, GraduationCap, LayoutDashboard, Megaphone, Menu, MessageSquare, Monitor, Moon, Newspaper,
-  RefreshCw, Server, ShieldCheck, Smartphone, Sparkles, Sun, Users, Wallet, X,
+  RefreshCw, Server, ShieldCheck, Smartphone, Sparkles, Sun, Users, Wallet, Workflow, X,
 } from "lucide-react";
 import { CommunityAdminPanel } from "@/components/community-admin-panel";
 import { NewsAdminPanel } from "@/components/news-admin-panel";
 import { AdminNoticesSection } from "@/components/admin/admin-notices-section";
 import { IncidentsSection } from "@/components/admin/admin-incidents-section";
+import { AutomationsSection } from "@/components/admin/admin-automations-section";
 import {
   AISection, AndroidSection, InfrastructureSection, MonetizationSection, NotificationsSection, OpportunitiesSection,
   OverviewSection, SecuritySection, SourcesSection, TrainingsSection, UsersSection,
@@ -21,7 +22,7 @@ import { useAdminTheme } from "@/components/admin/admin-ui";
 import type { ThemePreference } from "@/lib/theme";
 
 type Section = "overview" | "incidents" | "users" | "opportunities" | "trainings" | "news" | "notices" | "community"
-  | "sources" | "notifications" | "ai" | "android" | "infrastructure" | "monetization" | "security";
+  | "automations" | "sources" | "notifications" | "ai" | "android" | "infrastructure" | "monetization" | "security";
 
 type NavItem = { key: Section; label: string; short: string; Icon: ComponentType<{ className?: string; "aria-hidden"?: "true" }> };
 const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
@@ -39,6 +40,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     { key: "users", label: "Usuarios", short: "Usuarios", Icon: Users },
   ] },
   { label: "Operación", items: [
+    { key: "automations", label: "Automatizaciones", short: "Automatizaciones", Icon: Workflow },
     { key: "sources", label: "Fuentes y automatizaciones", short: "Fuentes", Icon: RefreshCw },
     { key: "notifications", label: "Notificaciones", short: "Notificaciones", Icon: Bell },
     { key: "ai", label: "IA", short: "IA", Icon: Sparkles },
@@ -254,6 +256,7 @@ export function AdminPanel() {
             {section === "users" && <UsersSection />}
             {section === "opportunities" && <OpportunitiesSection />}
             {section === "trainings" && <TrainingsSection />}
+            {section === "automations" && <AutomationsSection onNavigate={changeSection} />}
             {section === "sources" && <SourcesSection onNavigate={changeSection} />}
             {section === "notifications" && <NotificationsSection onNavigate={changeSection} />}
             {section === "ai" && <AISection />}

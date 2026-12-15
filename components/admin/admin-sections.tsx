@@ -398,6 +398,7 @@ export function SourcesSection({ onNavigate }: { onNavigate: Navigate }) {
   return <>
     <SectionHeader title="Fuentes y automatizaciones" description="Estado de sincronización de las fuentes oficiales y de los controles automáticos existentes. Esta vista es de solo lectura." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()}>
       <QuickDiagnosticButton onDone={() => void reload()} />
+      <button type="button" className="dt-admin-btn" onClick={() => onNavigate("automations")}>Automatizaciones</button>
       <button type="button" className="dt-admin-btn" onClick={() => onNavigate("incidents")}>Centro de incidencias</button>
     </SectionHeader>
     <div className="dt-admin-metrics dt-admin-metrics-3">

@@ -53,6 +53,8 @@ const STATUS_TONES: Record<string, Tone> = { running: "info", success: "ok", no_
 const KIND_LABELS: Record<string, string> = {
   run_diagnostics: "Diagnóstico del sistema", recover_expired_lease: "Liberar bloqueo vencido",
   publish_eligible_candidates: "Publicar candidatas aptas", set_news_automation: "Cambiar publicación automática",
+  trigger_automation_sync: "Sincronización manual", retry_automation: "Reintento de automatización",
+  recover_failed_push: "Recuperar notificaciones fallidas", diagnose_connectivity: "Diagnóstico de conectividad externa",
 };
 const CHECK_TONES: Record<string, Tone> = { ok: "ok", warning: "warning", failed: "danger", not_verified: "neutral" };
 const CHECK_LABELS: Record<string, string> = { ok: "Correcto", warning: "Requiere atención", failed: "Falla detectada", not_verified: "No verificado" };

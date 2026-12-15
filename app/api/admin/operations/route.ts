@@ -17,6 +17,9 @@ function operationError(error: unknown) {
   if (error instanceof CommunityError && error.code === "OPERATION_IN_PROGRESS") {
     return Response.json({ error: "Esta operación ya está en curso. Esperá a que termine antes de reintentar." }, { status: 409, headers: adminResponseHeaders });
   }
+  if (error instanceof CommunityError && error.code === "AUTOMATION_NOT_FAILED") {
+    return Response.json({ error: "No hay una ejecución fallida que reintentar." }, { status: 409, headers: adminResponseHeaders });
+  }
   return communityErrorResponse(error);
 }
 

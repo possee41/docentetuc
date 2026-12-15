@@ -49,8 +49,8 @@
     "lib/board-page.test.ts",
     "lib/legacy-recovery-ui.test.ts"
   ],
-  "migrationDigest": "4dc51d6ce86938c4c59accef741e33f2374e6db6f2ad764c2b9a88bdb1fb7e31",
-  "migrationCount": 39,
+  "migrationDigest": "36a1f1e6f2fa31175c781d5cf8dc61d68ba2c36aaa7af5a5a21326fb38b6adab",
+  "migrationCount": 40,
   "migrationBaseline": {
     "ref": "origin/release/production-consolidated-20261202",
     "count": 34,
@@ -76,6 +76,10 @@
     {
       "path": "migrations/0040_admin_operations.sql",
       "sha256": "33d51cc97b3dd421180b5441f34ca59297c3cdb093f2a9bf87e9a891e389b22f"
+    },
+    {
+      "path": "migrations/0041_admin_automation_lock.sql",
+      "sha256": "ee9f38aeb737c32b10d5f8b18a96158cc0d32f59b9081bf9d0d08a1760fb48ad"
     }
   ]
 }
