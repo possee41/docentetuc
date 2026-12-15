@@ -5,13 +5,16 @@ import { ArrowRight, ExternalLink, Search, ShieldCheck } from "lucide-react";
 import {
   ActivityList, AdminCard, AdvancedDetails, Callout, EmptyState, ErrorMessage, formatBytes, formatDate, formatDay, formatNumber,
   LoadingMessage, Metric, Pagination, ProgressBar, QuickDiagnosticButton, safeHttpsUrl, SectionHeader, StatusBadge, statusLabel, statusTone,
-  useAdminSection, usePersistentState,
+  useAdminSection, usePersistentState, type Tone,
 } from "@/components/admin/admin-ui";
 
 export type Navigate = (section: string) => void;
 
+type SourceState = "operational" | "degraded" | "disabled" | "unknown";
 type SourceRow = {
-  source: string; label: string; status: string; health: { state: "operational" | "attention" | "unknown"; label: string; reason: string };
+  source: string; label: string; status: string; lifecycle?: string;
+  health: { state: SourceState; label: string; reason: string; subtype?: string };
+  pendingNote?: string;
   lastAttemptAt: string | null; lastSuccessfulSyncAt: string | null; syncedAt: string | null; itemCount: number | null;
   errorCode: string | null;
 };
@@ -35,11 +38,11 @@ type OverviewData = {
     calls: { total: number; active: number }; padrones: { total: number }; comunicados: { total: number };
     boardsOther: { total: number }; pendingClassification: { total: number } };
   trainings: { total: number; active: number; unknown: number; closed: number; platforms: { source: string; label: string; total: number; active: number; closed: number }[] };
-  sources: { rows: SourceRow[]; operational: number; attention: number };
+  sources: { rows: SourceRow[]; operational: number; degraded: number; disabled: number; unknown: number; attention: number };
   services: {
     publicCatalog: { status: string; detail: string };
     news: { status: string; lastAttemptAt: string | null; lastSuccessfulAt: string | null; pendingCandidates: number; autoPublishEnabled: boolean; policyVersion: string };
-    notifications: { mode: string; workerDispatchEnabled: boolean; deliveries: Record<string, number>; lastAcceptedAt: string | null; lastAttemptAt: string | null; recentErrorCodes: string[] };
+    notifications: { status: string; mode: string; workerDispatchEnabled: boolean; deliveries: Record<string, number>; lastAcceptedAt: string | null; lastAttemptAt: string | null; recentErrorCodes: string[] };
     ai: { configured: boolean; provider: string; model: string };
     dataAuthority: { publicCatalog: string; auth: string };
   };
@@ -47,6 +50,11 @@ type OverviewData = {
 };
 
 const MODE_LABELS: Record<string, string> = { worker: "Worker de DocenteTuc", external: "Ejecutor externo", disabled: "Deshabilitado" };
+const SOURCE_STATE_LABELS: Record<SourceState, string> = { operational: "Operativo", degraded: "Degradado", disabled: "Deshabilitado", unknown: "No verificado" };
+const SOURCE_STATE_TONES: Record<SourceState, Tone> = { operational: "ok", degraded: "warning", disabled: "neutral", unknown: "neutral" };
+const LIFECYCLE_LABELS: Record<string, string> = { active: "Proceso activo", legacy: "Registro histórico", static: "Contenido estático", manual: "Manual deshabilitado" };
+const serviceStateLabel = (status: string) => status === "operational" ? "Operativo" : status === "degraded" ? "Degradado" : status === "disabled" ? "Deshabilitado" : "No verificado";
+const serviceStateTone = (status: string): Tone => status === "operational" ? "ok" : status === "degraded" ? "warning" : "neutral";
 const ACTIVITY_SECTIONS: Record<string, string> = {
   news: "news", "news-candidates": "news", "news-unknown": "news", "community-reports": "community", "community-pre": "community",
   sources: "sources", push: "notifications", notifications: "notifications",
@@ -59,8 +67,8 @@ export function OverviewSection({ onNavigate }: { onNavigate: Navigate }) {
   if (!data) return null;
   const pendingTasks = data.tasks.filter((task) => task.count > 0);
   const activeOpportunities = data.opportunities.sime.active + data.opportunities.acts.current + data.opportunities.calls.active;
-  const attentionSources = data.sources.rows.filter((row) => row.health.state === "attention");
   const deliveries = data.services.notifications.deliveries;
+  const notificationStatus = data.services.notifications.status || (data.services.notifications.mode === "disabled" ? "disabled" : "operational");
   return <>
     <SectionHeader title="Resumen general" description="Estado operativo, tareas pendientes y actividad reciente en un solo lugar." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()}>
       <button type="button" className="dt-admin-btn dt-admin-btn-primary" onClick={() => onNavigate("incidents")}>Abrir centro de incidencias</button>
@@ -95,7 +103,7 @@ export function OverviewSection({ onNavigate }: { onNavigate: Navigate }) {
         <div className="dt-admin-status-list">
           <div className="dt-admin-status-row">
             <div><p className="dt-admin-status-title">Catálogo público</p><p className="dt-admin-meta">{data.services.publicCatalog.detail}</p></div>
-            <StatusBadge tone={data.services.publicCatalog.status === "operational" ? "ok" : "warning"}>{data.services.publicCatalog.status === "operational" ? "Operativo" : "Requiere atención"}</StatusBadge>
+            <StatusBadge tone={serviceStateTone(data.services.publicCatalog.status)}>{serviceStateLabel(data.services.publicCatalog.status)}</StatusBadge>
           </div>
           <div className="dt-admin-status-row">
             <div><p className="dt-admin-status-title">Noticias y publicación automática</p><p className="dt-admin-meta">Última sincronización: {formatDate(data.services.news.lastSuccessfulAt || data.services.news.lastAttemptAt)} · Publicación automática {data.services.news.autoPublishEnabled ? "activada" : "desactivada"}</p></div>
@@ -103,7 +111,7 @@ export function OverviewSection({ onNavigate }: { onNavigate: Navigate }) {
           </div>
           <div className="dt-admin-status-row">
             <div><p className="dt-admin-status-title">Notificaciones push</p><p className="dt-admin-meta">{MODE_LABELS[data.services.notifications.mode] || "Sin configurar"} · {formatNumber(deliveries.sent || 0)} aceptadas · {formatNumber(deliveries.failed || 0)} fallidas</p></div>
-            <button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("notifications")}>Ver<ArrowRight aria-hidden="true" /></button>
+            <div className="dt-admin-inline-actions"><StatusBadge tone={serviceStateTone(notificationStatus)}>{serviceStateLabel(notificationStatus)}</StatusBadge><button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("notifications")}>Ver<ArrowRight aria-hidden="true" /></button></div>
           </div>
           <div className="dt-admin-status-row">
             <div><p className="dt-admin-status-title">Asistente de IA</p><p className="dt-admin-meta">{data.services.ai.configured ? "Configurado para responder consultas" : "No configurado en este entorno"}</p></div>
@@ -118,13 +126,16 @@ export function OverviewSection({ onNavigate }: { onNavigate: Navigate }) {
     </div>
 
     <div className="dt-admin-layout-2">
-      <AdminCard title="Fuentes oficiales" description={`${formatNumber(data.sources.operational)} operativas · ${formatNumber(data.sources.attention)} requieren atención`} action={<button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("sources")}>Ver todas<ArrowRight aria-hidden="true" /></button>}>
-        {attentionSources.length === 0 ? <Callout tone="ok">Todas las fuentes registradas se encuentran operativas y con actualización reciente.</Callout> : <div className="dt-admin-status-list">
-          {attentionSources.slice(0, 6).map((row) => <div key={row.source} className="dt-admin-status-row">
-            <div><p className="dt-admin-status-title">{row.label}</p><p className="dt-admin-meta">{row.health.reason} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</p></div>
-            <StatusBadge tone={row.health.state === "attention" ? "warning" : "neutral"}>{row.health.label}</StatusBadge>
+      <AdminCard title="Fuentes oficiales" description={`${formatNumber(data.sources.operational)} operativas · ${formatNumber(data.sources.degraded)} degradadas · ${formatNumber(data.sources.disabled)} deshabilitadas · ${formatNumber(data.sources.unknown)} no verificadas`} action={<button type="button" className="dt-admin-link-btn" onClick={() => onNavigate("sources")}>Ver todas<ArrowRight aria-hidden="true" /></button>}>
+        <div className="dt-admin-status-list">
+          {data.sources.rows.map((row) => <div key={row.source} className="dt-admin-status-row">
+            <div>
+              <p className="dt-admin-status-title">{row.label} <span className="dt-admin-meta">· {LIFECYCLE_LABELS[row.lifecycle || "active"] || "Proceso activo"}</span></p>
+              <p className="dt-admin-meta">{row.health.reason}{row.pendingNote ? ` · ${row.pendingNote}` : ""}</p>
+            </div>
+            <StatusBadge tone={SOURCE_STATE_TONES[row.health.state]}>{row.health.label || SOURCE_STATE_LABELS[row.health.state]}</StatusBadge>
           </div>)}
-        </div>}
+        </div>
       </AdminCard>
 
       <AdminCard title="Actividad reciente" description="Últimos movimientos registrados en Noticias, Avisos y Comunidad.">
@@ -333,7 +344,7 @@ export function TrainingsSection() {
     <AdminCard title="Automatizaciones de capacitaciones" description="Estado de las fuentes de formación y del importador de FDCI. Los controles operativos se gestionan fuera de este panel.">
       {data ? <>
         {data.sync.some((row) => row.health.state !== "operational") && <div className="dt-admin-callouts">
-          {data.sync.filter((row) => row.health.state !== "operational").map((row) => <Callout key={row.source} tone="warning" title={`${row.label}: ${row.health.label}`}>{row.health.reason} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</Callout>)}
+          {data.sync.filter((row) => row.health.state !== "operational").map((row) => <Callout key={row.source} tone={row.health.state === "degraded" ? "warning" : "info"} title={`${row.label}: ${row.health.label} (${SOURCE_STATE_LABELS[row.health.state]})`}>{row.health.reason}{row.pendingNote ? ` · ${row.pendingNote}` : ""} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</Callout>)}
         </div>}
         <div className="dt-admin-status-list">
           <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Control de importación FDCI</p><p className="dt-admin-meta">Estado: {data.fdciControl.status === "HALTED" ? "detenido" : data.fdciControl.status === "ACTIVE" || data.fdciControl.status === "RUNNING" ? "habilitado" : data.fdciControl.status.toLowerCase()}</p></div>
@@ -383,7 +394,7 @@ export function TrainingsSection() {
 type SourcesData = {
   generatedAt: string; sources: SourceRow[];
   news: { lastAttemptAt: string | null; lastSuccessfulAt: string | null; status: string; pendingCandidates: number; autoPublishEnabled: boolean; policyVersion: string; updatedAt: string | null };
-  fdci: { controlStatus: string; lastResult: string | null; checkpointRevision: number; checkpointCycle: number; lastCycleStatus: string | null; lastCompletedAt: string | null };
+  fdci: { controlStatus: string; lastResult: string | null; checkpointRevision: number; checkpointCycle: number; lastCycleStatus: string | null; lastCompletedAt: string | null; pendingQueue?: number | null };
   notes: string[];
 };
 
@@ -393,7 +404,8 @@ export function SourcesSection({ onNavigate }: { onNavigate: Navigate }) {
   if (error && !data) return <><SectionHeader title="Fuentes y automatizaciones" description="Estado de sincronización de fuentes oficiales y automatizaciones." /><ErrorMessage message={error} /></>;
   if (!data) return null;
   const operational = data.sources.filter((row) => row.health.state === "operational").length;
-  const attention = data.sources.filter((row) => row.health.state === "attention").length;
+  const degraded = data.sources.filter((row) => row.health.state === "degraded").length;
+  const disabled = data.sources.filter((row) => row.health.state === "disabled").length;
   const unknown = data.sources.filter((row) => row.health.state === "unknown").length;
   return <>
     <SectionHeader title="Fuentes y automatizaciones" description="Estado de sincronización de las fuentes oficiales y de los controles automáticos existentes. Esta vista es de solo lectura." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()}>
@@ -401,28 +413,29 @@ export function SourcesSection({ onNavigate }: { onNavigate: Navigate }) {
       <button type="button" className="dt-admin-btn" onClick={() => onNavigate("automations")}>Automatizaciones</button>
       <button type="button" className="dt-admin-btn" onClick={() => onNavigate("incidents")}>Centro de incidencias</button>
     </SectionHeader>
-    <div className="dt-admin-metrics dt-admin-metrics-3">
+    <div className="dt-admin-metrics dt-admin-metrics-4">
       <Metric label="Fuentes operativas" value={formatNumber(operational)} tone={operational > 0 ? "ok" : "neutral"} />
-      <Metric label="Requieren atención" value={formatNumber(attention)} tone={attention > 0 ? "warning" : "ok"} />
-      <Metric label="Sin verificación" value={formatNumber(unknown)} hint="Sin registro reciente de sincronización" />
+      <Metric label="Fuentes degradadas" value={formatNumber(degraded)} hint="Recorrido parcial o sin éxito reciente" tone={degraded > 0 ? "warning" : "ok"} />
+      <Metric label="Fuentes deshabilitadas" value={formatNumber(disabled)} hint="Históricas, estáticas o manuales" tone="neutral" />
+      <Metric label="Fuentes no verificadas" value={formatNumber(unknown)} hint="Sin estado reciente verificable" tone="neutral" />
     </div>
-    <AdminCard title="Fuentes oficiales" description="La próxima ejecución por fuente no se puede inferir desde el estado disponible; no se muestran horarios estimados.">
+    <AdminCard title="Fuentes oficiales" description="Estados diferenciados: operativo, degradado, deshabilitado intencionalmente/no aplica y no verificado. Los registros históricos no se presentan como fallas actuales.">
       <div className="dt-admin-list">
         {data.sources.map((row) => <article key={row.source} className="dt-admin-row-card">
           <div className="dt-admin-row-main">
-            <div className="dt-admin-row-title-line"><h3>{row.label || row.source}</h3><StatusBadge tone={row.health.state === "operational" ? "ok" : row.health.state === "attention" ? "warning" : "neutral"}>{row.health.label}</StatusBadge></div>
+            <div className="dt-admin-row-title-line"><h3>{row.label || row.source}</h3><StatusBadge tone={SOURCE_STATE_TONES[row.health.state]}>{row.health.label}</StatusBadge><StatusBadge tone="neutral">{LIFECYCLE_LABELS[row.lifecycle || "active"] || "Proceso activo"}</StatusBadge></div>
             <p className="dt-admin-meta">{row.health.reason}</p>
-            <p className="dt-admin-meta">Último intento: {formatDate(row.lastAttemptAt, "sin registro")} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")}</p>
-            <p className="dt-admin-meta">Registros en el catálogo: {row.itemCount == null ? "No informado en la proyección pública" : formatNumber(row.itemCount)}</p>
+            <p className="dt-admin-meta">Pendientes: {row.pendingNote || "No informado"}</p>
+            <p className="dt-admin-meta">Último intento: {formatDate(row.lastAttemptAt, "sin registro")} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")} · Registros en catálogo: {row.itemCount == null ? "No informado" : formatNumber(row.itemCount)}</p>
           </div>
         </article>)}
       </div>
       <AdvancedDetails title="Diagnóstico técnico de fuentes">
         <div className="dt-admin-table-wrap"><table className="dt-admin-table">
-          <thead><tr><th>Fuente técnica</th><th>Estado</th><th>Código de error</th><th>Último intento</th></tr></thead>
-          <tbody>{data.sources.map((row) => <tr key={row.source}><td>{row.source}</td><td>{row.status}</td><td>{row.errorCode || "—"}</td><td>{formatDate(row.lastAttemptAt)}</td></tr>)}</tbody>
+          <thead><tr><th>Fuente técnica</th><th>Proceso</th><th>Estado sync_state</th><th>Salud</th><th>Código</th><th>Último intento</th></tr></thead>
+          <tbody>{data.sources.map((row) => <tr key={row.source}><td>{row.source}</td><td>{LIFECYCLE_LABELS[row.lifecycle || "active"] || "Activo"}</td><td>{row.status}</td><td>{SOURCE_STATE_LABELS[row.health.state]}</td><td>{row.errorCode || "—"}</td><td>{formatDate(row.lastAttemptAt)}</td></tr>)}</tbody>
         </table></div>
-        <p className="dt-admin-meta">El historial de corridas y los contadores de altas, cambios y bajas no están expuestos en la proyección pública de estado.</p>
+        <p className="dt-admin-meta">El historial de corridas y los contadores de altas/cambios de las fuentes diarias no están expuestos en la proyección pública; para Juntas se usan los checkpoints reales y para FDCI el control y la cola propios.</p>
       </AdvancedDetails>
     </AdminCard>
     <div className="dt-admin-layout-2">
@@ -442,6 +455,7 @@ export function SourcesSection({ onNavigate }: { onNavigate: Navigate }) {
             <StatusBadge tone={data.fdci.controlStatus === "HALTED" ? "neutral" : "warning"}>{data.fdci.controlStatus === "HALTED" ? "Detenido" : data.fdci.controlStatus}</StatusBadge></div>
           <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Último ciclo completado</p><p className="dt-admin-meta">{formatDate(data.fdci.lastCompletedAt, "sin registro")} · Estado: {data.fdci.lastCycleStatus || "sin registro"}</p></div>
             <span className="dt-admin-meta">Revisión {data.fdci.checkpointRevision} · ciclo {data.fdci.checkpointCycle}</span></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Cola pendiente FDCI</p><p className="dt-admin-meta">Elementos en cola de importación registrados.</p></div><strong>{data.fdci.pendingQueue == null ? "No informado" : formatNumber(data.fdci.pendingQueue)}</strong></div>
         </div>
       </AdminCard>
     </div>
@@ -469,6 +483,7 @@ export function NotificationsSection({ onNavigate }: { onNavigate?: Navigate }) 
     <SectionHeader title="Notificaciones" description="Estado del servicio de notificaciones push, entregas recientes y suscripciones activas." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()}>
       {onNavigate && <button type="button" className="dt-admin-btn" onClick={() => onNavigate("incidents")}>Ver incidencias relacionadas</button>}
     </SectionHeader>
+    {data.mode === "disabled" && <Callout tone="info" title="Despacho de notificaciones deshabilitado">El Worker no está enviando notificaciones push en la configuración vigente. Las entregas fallidas no se reintentan automáticamente mientras el despacho permanezca deshabilitado.</Callout>}
     <div className="dt-admin-metrics dt-admin-metrics-4">
       <Metric label="Despacho configurado" value={MODE_LABELS[data.mode] || "Sin configurar"} hint={data.workerDispatchEnabled ? "El Worker despacha los envíos" : "El Worker no despacha envíos en este modo"} />
       <Metric label="Entregas aceptadas" value={formatNumber(d.sent || 0)} hint={`Última aceptación: ${formatDate(data.lastAcceptedAt, "sin registro")}`} tone={(d.failed || 0) > 0 ? "warning" : "ok"} />
@@ -630,7 +645,7 @@ type InfrastructureData = {
   backends: { publicCatalog: string; auth: string; news: string };
   worker: { name: string; runtime: string; version: string | null; note: string };
   dataVolume: { publicRecords: number; users: number; profiles: number; news: number };
-  services: { sourcesOperational: number; sourcesAttention: number; sourcesTotal: number };
+  services: { sourcesOperational: number; sourcesDegraded: number; sourcesDisabled: number; sourcesUnknown: number; sourcesAttention: number; sourcesTotal: number };
   limits: { label: string; value: string; note: string }[];
 };
 
@@ -671,7 +686,7 @@ export function InfrastructureSection({ onNavigate }: { onNavigate: Navigate }) 
           <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Catálogo público</p><p className="dt-admin-meta">Publicaciones, fuentes y estado de sincronización</p></div><StatusBadge tone="info">{data.backends.publicCatalog}</StatusBadge></div>
           <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Autenticación y datos privados</p><p className="dt-admin-meta">Cuentas, perfiles, Comunidad y avisos</p></div><StatusBadge tone="info">{data.backends.auth}</StatusBadge></div>
           <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Noticias</p><p className="dt-admin-meta">Contenido editorial y auditoría</p></div><StatusBadge tone="info">{data.backends.news}</StatusBadge></div>
-          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Fuentes operativas</p><p className="dt-admin-meta">{formatNumber(data.services.sourcesOperational)} operativas · {formatNumber(data.services.sourcesAttention)} requieren atención · {formatNumber(data.services.sourcesTotal)} en total</p></div></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Fuentes oficiales</p><p className="dt-admin-meta">{formatNumber(data.services.sourcesOperational)} operativas · {formatNumber(data.services.sourcesDegraded)} degradadas · {formatNumber(data.services.sourcesDisabled)} deshabilitadas · {formatNumber(data.services.sourcesUnknown)} no verificadas · {formatNumber(data.services.sourcesTotal)} en total</p></div></div>
         </div>
       </AdminCard>
       <AdminCard title="Volumen de datos" description="Cantidades registradas; no se exponen identificadores ni contenidos privados.">

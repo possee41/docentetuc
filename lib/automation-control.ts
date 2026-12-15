@@ -554,7 +554,8 @@ const CONNECTIVITY_TARGETS = [
   { id: "fdci", label: "FDCI · Capacitación Docente", url: "https://capacitaciondocente.educaciontuc.gov.ar/", host: "capacitaciondocente.educaciontuc.gov.ar" },
 ] as const;
 
-export async function runConnectivityDiagnostic(fetcher: typeof fetch = fetch, now = new Date()) {
+export async function runConnectivityDiagnostic(fetcher: typeof fetch = fetch, now = new Date(), targetIds?: string[]) {
+  const targets = targetIds?.length ? CONNECTIVITY_TARGETS.filter((target) => targetIds.includes(target.id)) : CONNECTIVITY_TARGETS;
   const checks: ConnectivityCheck[] = [];
   const probe = async (target: typeof CONNECTIVITY_TARGETS[number]): Promise<ConnectivityCheck> => {
     const started = performance.now();
@@ -577,8 +578,8 @@ export async function runConnectivityDiagnostic(fetcher: typeof fetch = fetch, n
     return { id: target.id, label: target.label, host: target.host, url: target.url, reachable, statusCode,
       latencyMs: Math.max(0, Math.round(performance.now() - started)), errorType };
   };
-  for (let offset = 0; offset < CONNECTIVITY_TARGETS.length; offset += 3) {
-    checks.push(...await Promise.all(CONNECTIVITY_TARGETS.slice(offset, offset + 3).map(probe)));
+  for (let offset = 0; offset < targets.length; offset += 3) {
+    checks.push(...await Promise.all(targets.slice(offset, offset + 3).map(probe)));
   }
   const ok = checks.filter((check) => check.reachable).length;
   const overall = ok === checks.length ? "ok" : ok > 0 ? "warning" : "failed";

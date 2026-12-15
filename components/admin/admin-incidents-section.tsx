@@ -7,6 +7,7 @@ import {
   SectionHeader, StatusBadge, useAdminSection, usePersistentState, type Tone,
 } from "@/components/admin/admin-ui";
 import type { Navigate } from "@/components/admin/admin-sections";
+import { OperationResultSummary } from "@/components/admin/admin-operation-result";
 
 type OperationStatus = "running" | "success" | "no_change" | "warning" | "failed";
 type Operation = {
@@ -24,12 +25,12 @@ type Incident = {
   classification: "resolvable_admin" | "requires_configuration" | "external" | "requires_programming" | "resolved";
   suggestions: string[]; evidence: string[]; actions: IncidentAction[]; technicalReport: string; lastIntervention?: Operation;
 };
-type DiagnosticCheck = { id: string; label: string; status: "ok" | "warning" | "failed" | "not_verified"; detail: string };
+type DiagnosticCheck = { id: string; label: string; status: "ok" | "warning" | "failed" | "not_verified" | "disabled"; detail: string };
 type IncidentsData = {
   generatedAt: string; systemVersion: string;
   counts: { active: number; high: number; resolvableAdmin: number; requiresTechnical: number; resolvedRecent: number };
   incidents: Incident[]; operations: Operation[]; resolvedIncidents: Operation[];
-  lastDiagnostic: { operation: Operation; diagnostics: { checkedAt?: string; overall?: string; checks?: DiagnosticCheck[] } } | null;
+  lastDiagnostic: { operation: Operation; diagnostics: { checkedAt?: string; overall?: string; scope?: string; source?: { label?: string }; checks?: DiagnosticCheck[] } } | null;
   configuration: { newsAutoPublish: { enabled: boolean; policyVersion: string; updatedAt: string | null; available: boolean }; pushMode: string };
   incidentHistory: Operation[];
 };
@@ -56,8 +57,13 @@ const KIND_LABELS: Record<string, string> = {
   trigger_automation_sync: "Sincronización manual", retry_automation: "Reintento de automatización",
   recover_failed_push: "Recuperar notificaciones fallidas", diagnose_connectivity: "Diagnóstico de conectividad externa",
 };
-const CHECK_TONES: Record<string, Tone> = { ok: "ok", warning: "warning", failed: "danger", not_verified: "neutral" };
-const CHECK_LABELS: Record<string, string> = { ok: "Correcto", warning: "Requiere atención", failed: "Falla detectada", not_verified: "No verificado" };
+const CHECK_TONES: Record<string, Tone> = { ok: "ok", warning: "warning", failed: "danger", not_verified: "neutral", disabled: "neutral" };
+const CHECK_LABELS: Record<string, string> = { ok: "Correcto", warning: "Requiere atención", failed: "Falla detectada", not_verified: "No verificado", disabled: "Deshabilitado" };
+
+function operationLabel(operation: Operation) {
+  if (operation.kind === "run_diagnostics" && operation.result?.scope === "source") return "Diagnóstico específico de fuente";
+  return KIND_LABELS[operation.kind] || "Operación";
+}
 
 function outcomeTone(status: OperationStatus): Tone {
   return status === "success" ? "ok" : status === "failed" ? "danger" : status === "no_change" ? "info" : "warning";
@@ -142,7 +148,8 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
       {outcome && <Callout tone={outcomeTone(outcome.status)} title={outcomeTitle(outcome)}>
         <p>{outcome.summary}</p>
         <p className="dt-admin-meta">{formatDate(outcome.completedAt || outcome.createdAt)} · {outcome.actorName} · {KIND_LABELS[outcome.kind] || outcome.kind}</p>
-        <AdvancedDetails title="Resultado técnico de la operación"><pre className="dt-admin-pre">{JSON.stringify(outcome.result, null, 2)}</pre></AdvancedDetails>
+        <OperationResultSummary result={outcome.result} />
+        <AdvancedDetails title="Ver detalle técnico JSON"><pre className="dt-admin-pre">{JSON.stringify(outcome.result, null, 2)}</pre></AdvancedDetails>
       </Callout>}
       {loading && !data && <LoadingMessage />}
       {data && !selected && <AdminCard title="La incidencia ya no está activa">
@@ -193,13 +200,14 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
           {interactions.length === 0 ? <EmptyState>Todavía no se registraron intervenciones desde Administración para esta incidencia.</EmptyState> : <div className="dt-admin-list">
             {interactions.map((operation) => <article key={operation.id} className="dt-admin-row-card dt-admin-row-compact">
               <div className="dt-admin-row-title-line">
-                <h3>{KIND_LABELS[operation.kind] || "Operación"}</h3>
+                <h3>{operationLabel(operation)}</h3>
                 <StatusBadge tone={STATUS_TONES[operation.status]}>{STATUS_LABELS[operation.status]}</StatusBadge>
                 {operation.resolved && <StatusBadge tone="ok">Incidencia resuelta</StatusBadge>}
               </div>
               <p>{operation.summary}</p>
               <p className="dt-admin-meta">{formatDate(operation.completedAt || operation.createdAt)} · {operation.actorName}</p>
-              <AdvancedDetails title="Ver resultado técnico"><pre className="dt-admin-pre">{JSON.stringify(operation.result, null, 2)}</pre></AdvancedDetails>
+              <OperationResultSummary result={operation.result} />
+              <AdvancedDetails title="Ver detalle técnico JSON"><pre className="dt-admin-pre">{JSON.stringify(operation.result, null, 2)}</pre></AdvancedDetails>
             </article>)}
           </div>}
         </AdminCard>
@@ -230,8 +238,9 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
     <ErrorMessage message={actionError} />
     {outcome && <Callout tone={outcomeTone(outcome.status)} title={outcomeTitle(outcome)}>
       <p>{outcome.summary}</p>
-      <p className="dt-admin-meta">{formatDate(outcome.completedAt || outcome.createdAt)} · {outcome.actorName} · {KIND_LABELS[outcome.kind] || outcome.kind}</p>
-      <AdvancedDetails title="Ver resultado técnico de la operación"><pre className="dt-admin-pre">{JSON.stringify(outcome.result, null, 2)}</pre></AdvancedDetails>
+      <p className="dt-admin-meta">{formatDate(outcome.completedAt || outcome.createdAt)} · {outcome.actorName} · {operationLabel(outcome)}</p>
+      <OperationResultSummary result={outcome.result} />
+      <AdvancedDetails title="Ver detalle técnico JSON"><pre className="dt-admin-pre">{JSON.stringify(outcome.result, null, 2)}</pre></AdvancedDetails>
     </Callout>}
     {error && !data && <ErrorMessage message={error} />}
     {loading && !data && <LoadingMessage />}
@@ -300,7 +309,7 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
       </AdminCard>
 
       <div className="dt-admin-layout-2">
-        <AdminCard title="Último diagnóstico" description={data.lastDiagnostic ? `Ejecutado: ${formatDate(data.lastDiagnostic.operation.completedAt || data.lastDiagnostic.operation.createdAt)}` : "Todavía no se ejecutó un diagnóstico desde Administración."}>
+        <AdminCard title="Último diagnóstico" description={data.lastDiagnostic ? `${data.lastDiagnostic.diagnostics.scope === "source" && data.lastDiagnostic.diagnostics.source?.label ? `Específico de ${data.lastDiagnostic.diagnostics.source.label} · ` : "General · "}Ejecutado: ${formatDate(data.lastDiagnostic.operation.completedAt || data.lastDiagnostic.operation.createdAt)}` : "Todavía no se ejecutó un diagnóstico desde Administración."}>
           {!data.lastDiagnostic ? <EmptyState>Usá «Ejecutar diagnóstico general» para comprobar servicios, fuentes, noticias y configuración sin modificar datos.</EmptyState> : <>
             <div className="dt-admin-row-title-line">
               <StatusBadge tone={data.lastDiagnostic.operation.status === "failed" ? "danger" : data.lastDiagnostic.operation.status === "warning" ? "warning" : "ok"}>{data.lastDiagnostic.operation.summary}</StatusBadge>
@@ -328,17 +337,18 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
         {data.operations.length === 0 ? <EmptyState>Todavía no hay operaciones registradas.</EmptyState> : <div className="dt-admin-list">
           {data.operations.slice(0, 15).map((operation) => <article key={operation.id} className="dt-admin-row-card dt-admin-row-compact">
             <div className="dt-admin-row-title-line">
-              <h3>{KIND_LABELS[operation.kind] || operation.kind}</h3>
+              <h3>{operationLabel(operation)}</h3>
               <StatusBadge tone={STATUS_TONES[operation.status]}>{STATUS_LABELS[operation.status]}</StatusBadge>
               {operation.resolved && <StatusBadge tone="ok">Resolvió incidencia</StatusBadge>}
             </div>
             <p>{operation.summary}</p>
             <p className="dt-admin-meta">{formatDate(operation.completedAt || operation.createdAt)} · {operation.actorName}{operation.target && operation.target !== "sistema" ? ` · Objetivo: ${operation.target}` : ""}</p>
-            <AdvancedDetails title="Ver resultado técnico"><pre className="dt-admin-pre">{JSON.stringify(operation.result, null, 2)}</pre></AdvancedDetails>
+            <OperationResultSummary result={operation.result} />
+            <AdvancedDetails title="Ver detalle técnico JSON"><pre className="dt-admin-pre">{JSON.stringify(operation.result, null, 2)}</pre></AdvancedDetails>
           </article>)}
         </div>}
       </AdminCard>
-      <Callout tone="info" title="Límites de seguridad">Las operaciones solo permiten acciones explícitas y acotadas: diagnóstico, liberación de un bloqueo vencido, publicación de hasta 5 candidatas aptas y cambio autorizado de la publicación automática. No se ejecuta código, comandos ni consultas arbitrarias; las intervenciones de infraestructura, código o credenciales se escalan con el informe técnico.</Callout>
+      <Callout tone="info" title="Límites de seguridad">Las operaciones solo permiten acciones explícitas y acotadas: diagnóstico general o específico por fuente, liberación de un bloqueo vencido, publicación de hasta 5 candidatas aptas, cambio autorizado de la publicación automática, recuperación segura de notificaciones y automatizaciones autorizadas. No se ejecuta código, comandos ni consultas arbitrarias; las intervenciones de infraestructura, código o credenciales se escalan con el informe técnico.</Callout>
     </>}
   </>;
 }

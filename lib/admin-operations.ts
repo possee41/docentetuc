@@ -4,7 +4,7 @@ import { requireCommunityAdmin } from "./community-admin.ts";
 import { CommunityError, type CommunityDatabase } from "./community.ts";
 import { publishEligibleCandidates } from "./news-admin.ts";
 import { readNewsAutomation, writeNewsAutomation } from "./news-auto-publish.ts";
-import { AUTOMATION_SYSTEM_VERSION, automationName, executeAutomationOperation, isAutomationId, isAutomationOperationKind } from "./automation-control.ts";
+import { AUTOMATION_SYSTEM_VERSION, automationName, executeAutomationOperation, isAutomationId, isAutomationOperationKind, runConnectivityDiagnostic } from "./automation-control.ts";
 
 type Row = Record<string, unknown>;
 type Settings = Record<string, string | undefined>;
@@ -27,12 +27,14 @@ export type IncidentSeverity = "high" | "medium" | "low";
 export type DiagnosticCheck = {
   id: string;
   label: string;
-  status: "ok" | "warning" | "failed" | "not_verified";
+  status: "ok" | "warning" | "failed" | "not_verified" | "disabled";
   detail: string;
 };
 export type AdminDiagnostics = {
   checkedAt: string;
   overall: "ok" | "warning" | "failed";
+  scope?: "general" | "source";
+  source?: { id: string; label: string; lifecycle?: string; health?: { state: string; label: string; reason: string }; pendingNote?: string };
   checks: DiagnosticCheck[];
 };
 export type AdminOperation = {
@@ -73,11 +75,11 @@ export type AdminIncident = {
   evidence: string[];
   actions: IncidentAction[];
   technicalReport: string;
+  openCodeContext?: string[];
   lastIntervention?: AdminOperation;
 };
 
 const SEVERITY_ORDER: Record<IncidentSeverity, number> = { high: 0, medium: 1, low: 2 };
-const LEGACY_SOURCES = new Set(["Llamados abiertos", "Padrones", "Comunicados"]);
 const EXTERNAL_SOURCE_CODES = new Set(["DNS_ERROR", "NETWORK_ERROR", "TIMEOUT", "HTTP_ERROR", "REDIRECT_ERROR", "HTML_RESPONSE", "EMPTY_RESPONSE", "PARSE_ERROR", "SCHEMA_ERROR", "FORMAT_CHANGED"]);
 const NEWS_SYNC_STALE_MS = 26 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -163,44 +165,79 @@ export async function listAdminOperations(database: CommunityDatabase, limit = 4
   return rows.map(operationFromRow);
 }
 
-function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSources>>["sources"], settings: Settings): AdminIncident[] {
+function sourceReferenceFiles(source: string) {
+  if (source === "SIME") return ["scripts/daily-sources.mjs", "workers/sime-receiver.mjs", "lib/admin-console.ts"];
+  if (["INFoD / AulaS-TIC", "CeNET / INET"].includes(source)) return ["scripts/daily-sources.mjs", "workers/source-import-gateway.mjs", "workers/turso-public-owner.mjs"];
+  if (["Padrones", "Comunicados", "Padrones y Comunicados", "Llamados abiertos"].includes(source)) return ["scripts/juntas-maintenance.mjs", "scripts/juntas-production.mjs", "workers/juntas-checkpoint-gateway.mjs", "lib/admin-console.ts"];
+  if (source === "Capacitación Docente") return ["workers/fdci-receiver.mjs", "scripts/import-gate.mjs", "lib/admin-console.ts"];
+  return ["lib/admin-console.ts", "lib/admin-operations.ts"];
+}
+
+function sourceImpact(source: string) {
+  if (source === "SIME") return "Las inscripciones o vacantes nuevas de SIME pueden incorporarse con demora hasta la próxima corrida exitosa; los datos ya publicados no se modifican.";
+  if (["INFoD / AulaS-TIC", "CeNET / INET"].includes(source)) return "Cursos nuevos de esta plataforma pueden demorar en aparecer; el catálogo ya publicado permanece disponible.";
+  if (["Padrones", "Comunicados", "Padrones y Comunicados"].includes(source)) return "Pueden quedar documentos oficiales en carpetas o grupos parciales sin incorporar; los documentos ya indexados siguen disponibles.";
+  return "Las publicaciones nuevas de esta fuente pueden no estar actualizadas para los usuarios.";
+}
+
+function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSources>>["sources"]): AdminIncident[] {
   const incidents: AdminIncident[] = [];
   for (const row of sources) {
-    if (row.health.state === "operational") continue;
-    const legacyPaused = settings.LEGACY_SYNC_PAUSED === "true" && LEGACY_SOURCES.has(row.source);
-    const externalCode = EXTERNAL_SOURCE_CODES.has(row.status);
-    const classification: IncidentClassification = legacyPaused ? "requires_configuration" : externalCode ? "external" : "requires_programming";
-    const confirmed = legacyPaused || (row.health.state === "attention" && row.status === "OK");
-    const causeText = legacyPaused
-      ? "La pausa de sincronización heredada está activa (LEGACY_SYNC_PAUSED=true)."
-      : confirmed ? row.health.reason
-      : `La fuente informa estado ${row.status || "desconocido"}. La causa raíz no está confirmada; requiere diagnóstico.`;
-    const severity: IncidentSeverity = externalCode || row.health.state === "attention" ? "medium" : "low";
+    if (!["degraded", "unknown"].includes(row.health.state)) continue;
+    const externalCode = EXTERNAL_SOURCE_CODES.has(row.status) || row.health.subtype === "external";
+    const partial = row.health.subtype === "partial" || row.health.subtype === "juntas-error";
+    const classification: IncidentClassification = externalCode ? "external" : "requires_programming";
+    const confirmed = partial;
+    const severity: IncidentSeverity = row.health.state === "unknown" ? "low" : "medium";
+    const causeText = partial ? row.health.reason
+      : externalCode ? `La fuente informa un código de comunicación ${row.status}; el detalle controlado está en la evidencia.`
+      : row.health.subtype === "stale" ? `${row.health.reason} El estado disponible no registra la causa de la corrida faltante.`
+      : `La fuente informa estado ${row.status || "desconocido"}; la causa raíz no está confirmada y requiere diagnóstico.`;
+    const suggestions = partial
+      ? ["Continuar con las ejecuciones programadas acotadas de Juntas; no se ejecuta una importación manual desde Administración.",
+         "Si se necesita adelantar la cola, generar el informe técnico para una continuación autorizada."]
+      : ["Ejecutar el diagnóstico específico de esta fuente para revisar estado, catálogo, checkpoints y conectividad.",
+         "Generar el informe técnico para revisar el workflow, receptor o fuente sin exponer credenciales.",
+         "No se ejecuta una sincronización manual no autorizada."];
+    const openCodeContext = [
+      `Fuente técnica: ${row.source} (${row.label || row.source})`,
+      `Ciclo de vida: ${row.lifecycle || "no informado"}`,
+      `Salud clasificada: ${row.health.state} · ${row.health.label} · subtipo ${row.health.subtype}`,
+      `sync_state: status=${row.status}; último intento=${row.lastAttemptAt || "sin registro"}; último éxito=${row.lastSuccessfulSyncAt || "sin registro"}; error=${row.errorCode || "ninguno"}`,
+      `Catálogo público: ${row.itemCount == null ? "conteo no disponible" : `${row.itemCount} registros`}`,
+      `Pendientes conocidos: ${row.pendingNote || "no informado"}`,
+      `Umbral aplicado: ${["SIME", "INFoD / AulaS-TIC", "CeNET / INET"].includes(row.source) ? "26 h para fuente diaria activa" : "checkpoints/cobertura de Juntas o 48 h"}`,
+      `Referencias sugeridas: ${sourceReferenceFiles(row.source).join(", ")}`,
+      "Restricción: no modificar estados ni datos manualmente; no ejecutar importaciones productivas sin autorización explícita.",
+    ];
     incidents.push({
       id: `source:${row.source}`,
       area: "Fuentes y automatizaciones",
       service: row.label || row.source,
       title: `${row.label || row.source}: ${row.health.label.toLowerCase()}`,
-      summary: `${row.health.reason} Último intento: ${displayDateTime(row.lastAttemptAt)}. Último éxito: ${displayDateTime(row.lastSuccessfulSyncAt)}.`,
+      summary: `${row.health.reason} Último intento: ${displayDateTime(row.lastAttemptAt)}. Último éxito: ${displayDateTime(row.lastSuccessfulSyncAt)}. ${row.pendingNote || ""}`,
       occurredAt: iso(row.lastAttemptAt) || iso(row.lastSuccessfulSyncAt),
       severity,
-      impact: "Las oportunidades, capacitaciones o documentos de esta fuente podrían no estar actualizados para los usuarios.",
+      impact: sourceImpact(row.source),
       cause: { status: confirmed ? "confirmed" : "pending", text: causeText },
       classification,
-      suggestions: legacyPaused
-        ? ["Revisar la configuración de la pausa legacy antes de reactivar esta fuente.", "No se modifica la automatización desde Administración."]
-        : ["Ejecutar el diagnóstico del sistema para confirmar el estado actual.", "Generar un informe técnico para revisar la fuente o el importador.", "No se reintenta automáticamente una sincronización para evitar escrituras duplicadas."],
+      suggestions,
       evidence: [
-        `Fuente: ${row.label || row.source}`,
+        `Fuente: ${row.label || row.source} (${row.source})`,
+        `Tipo de proceso: ${row.lifecycle || "no informado"}`,
         `Estado informado: ${row.status || "sin datos"}`,
         `Último intento: ${iso(row.lastAttemptAt) || "sin registro"}`,
         `Último éxito: ${iso(row.lastSuccessfulSyncAt) || "sin registro"}`,
+        `Registros en catálogo: ${row.itemCount == null ? "no informado" : row.itemCount}`,
+        `Pendientes: ${row.pendingNote || "no informado"}`,
         row.errorCode ? `Código de error controlado: ${row.errorCode}` : "Sin código de error controlado",
       ],
       actions: [
-        { id: "diagnose", label: "Ejecutar diagnóstico", kind: "operation", operationAction: "run_diagnostics", enabled: true },
+        { id: "diagnose", label: "Diagnosticar esta fuente", kind: "operation", operationAction: "run_diagnostics", enabled: true },
         { id: "sources", label: "Ver fuentes", kind: "navigate", navigateTo: "sources", enabled: true },
+        { id: "automations", label: "Abrir Automatizaciones", kind: "navigate", navigateTo: "automations", enabled: true },
       ],
+      openCodeContext,
       technicalReport: "",
     });
   }
@@ -219,7 +256,7 @@ function buildReport(incident: Omit<AdminIncident, "technicalReport">, operation
   const attempted = relevant.length
     ? relevant.map((op) => `- ${op.createdAt} · ${labelForKind(op.kind)} · ${op.status}${op.resolved ? " · resuelta" : ""} · ${op.summary}`).join("\n")
     : "- Sin intervenciones registradas desde Administración para esta incidencia.";
-  return reportSanitize(`# Informe técnico · DocenteTuc Admin 1.0
+  return reportSanitize(`# Informe técnico · DocenteTuc Admin 3.0
 
 ## Versión del sistema
 ${ADMIN_SYSTEM_VERSION}
@@ -252,7 +289,10 @@ ${attempted}
 
 ## Posibles soluciones
 ${incident.suggestions.map((item) => `- ${item}`).join("\n")}
-
+${incident.openCodeContext?.length ? `
+## Contexto específico para OpenCode
+${incident.openCodeContext.map((item) => `- ${item}`).join("\n")}
+` : ""}
 ## Restricciones para la corrección
 - No ejecutar sincronizaciones manuales ni cambiar configuraciones de producción sin autorización explícita.
 - No incluir secretos, credenciales, tokens ni datos personales en cambios o registros.
@@ -262,8 +302,136 @@ ${incident.suggestions.map((item) => `- ${item}`).join("\n")}
 `);
 }
 
-export async function runAdminDiagnostics(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date()): Promise<AdminDiagnostics> {
+const SOURCE_CONNECTIVITY_TARGETS: Record<string, string> = {
+  "SIME": "sime", "CeNET / INET": "cenet", "INFoD / AulaS-TIC": "news-infod", "Capacitación Docente": "fdci",
+};
+const SOURCE_LEASE_KEYS: Record<string, string> = {
+  "SIME": "sime", "INFoD / AulaS-TIC": "infd", "CeNET / INET": "cenet", "Capacitación Docente": "fdci",
+  "Padrones": "juntas", "Comunicados": "juntas", "Padrones y Comunicados": "juntas", "Llamados abiertos": "juntas",
+};
+function sourceFocusId(focus?: { incidentId?: string; target?: string }) {
+  const raw = (focus?.incidentId || focus?.target || "").trim();
+  return raw.startsWith("source:") ? raw.slice("source:".length).trim() : "";
+}
+function lifecycleDescription(lifecycle?: string) {
+  if (lifecycle === "legacy") return "Registro histórico heredado sin proceso automático propio.";
+  if (lifecycle === "static") return "Contenido informativo estático curado sin sincronización automática.";
+  if (lifecycle === "manual") return "Proceso manual deshabilitado intencionalmente; no tiene cron activo.";
+  return "Proceso activo con sincronización programada o ejecución acotada.";
+}
+function diagnosticOverall(checks: DiagnosticCheck[]): AdminDiagnostics["overall"] {
+  return checks.some((check) => check.status === "failed") ? "failed" : checks.some((check) => check.status === "warning") ? "warning" : "ok";
+}
+
+async function sourceDiagnosticChecks(database: CommunityDatabase, publicDatabase: CommunityDatabase,
+  sourcesResult: Awaited<ReturnType<typeof adminSources>>, row: Awaited<ReturnType<typeof adminSources>>["sources"][number],
+  now: Date, fetcher: typeof fetch): Promise<DiagnosticCheck[]> {
+  const checks: DiagnosticCheck[] = [];
+  const push = (id: string, label: string, status: DiagnosticCheck["status"], detail: string) => checks.push({ id, label, status, detail });
+  const healthStatus: DiagnosticCheck["status"] = row.health.state === "operational" ? "ok"
+    : row.health.state === "degraded" ? "warning" : row.health.state === "disabled" ? "disabled" : "not_verified";
+  push("source-state", `Estado de ${row.label || row.source}`, healthStatus,
+    `${row.health.label}: ${row.health.reason} Último intento: ${displayDateTime(row.lastAttemptAt)}. Último éxito: ${displayDateTime(row.lastSuccessfulSyncAt)}.`);
+  push("source-lifecycle", "Tipo de proceso", row.lifecycle === "active" ? "ok" : "disabled",
+    `${lifecycleDescription(row.lifecycle)} Estado registrado en sync_state: ${row.status || "sin datos"}.`);
+  push("source-pending", "Publicaciones pendientes", row.health.state === "degraded" ? "warning" : row.health.state === "disabled" ? "disabled" : row.health.state === "unknown" ? "not_verified" : "ok",
+    row.pendingNote || "Sin información adicional de pendientes.");
+  const catalogLast = await safeFirst<Row>(publicDatabase,
+    `SELECT MAX(COALESCE(last_seen_at, updated_at)) AS lastActivity, MAX(updated_at) AS lastUpdated
+     FROM publications WHERE removed_at IS NULL AND (source=? OR (source='Padrones y Comunicados' AND category=?))`, row.source, row.source);
+  const lastActivity = iso(catalogLast?.lastActivity);
+  push("source-catalog", "Catálogo público de esta fuente", row.itemCount == null ? "not_verified" : row.itemCount > 0 ? "ok" : "not_verified",
+    row.itemCount == null ? "La proyección pública no informó el conteo de esta fuente."
+      : `${row.itemCount} registros vigentes en el catálogo público${lastActivity ? `; última actividad registrada ${displayDateTime(lastActivity)}` : "; sin fecha de actividad disponible"}.`);
+
+  const leaseKey = SOURCE_LEASE_KEYS[row.source];
+  if (leaseKey) {
+    const lease = await safeFirst<Row>(database, "SELECT source,expires_at AS expiresAt,opened_at AS openedAt FROM import_gate_lease WHERE id=1");
+    if (!lease || String(lease.source || "").toLowerCase() !== leaseKey) {
+      push("source-import-lease", "Bloqueo de importación", "ok", "Sin bloqueo de importación activo para esta fuente.");
+    } else {
+      const expired = Date.parse(String(lease.expiresAt)) <= now.getTime();
+      push("source-import-lease", "Bloqueo de importación", expired ? "warning" : "ok",
+        expired ? `Bloqueo vencido desde ${displayDateTime(lease.expiresAt)}; puede liberarse con la operación segura desde el Centro de incidencias.`
+          : `Importación en curso con bloqueo vigente hasta ${displayDateTime(lease.expiresAt)}.`);
+    }
+  }
+
+  if (["Padrones", "Comunicados", "Padrones y Comunicados", "Llamados abiertos"].includes(row.source)) {
+    if (row.source === "Llamados abiertos") {
+      push("juntas-coverage", "Cobertura de Juntas", "disabled",
+        "No aplica un recorrido independiente: es un registro histórico. Los llamados vigentes se publican bajo Padrones y Comunicados y dependen de la cobertura actual de Juntas.");
+    } else {
+      const categories = row.source === "Padrones" ? ["Padrones"] : row.source === "Comunicados" ? ["Comunicados"] : ["Padrones", "Comunicados"];
+      const full = (sourcesResult.juntas || []).filter((item) => categories.includes(item.category) && !item.rootId.startsWith("probe:"));
+      if (!full.length) {
+        push("juntas-coverage", "Cobertura de Juntas", "not_verified", "No hay checkpoints de Juntas disponibles para verificar la cobertura actual.");
+      } else {
+        const partial = full.filter((item) => item.status !== "OK");
+        const docs = partial.filter((item) => item.docIndex > 0).length;
+        const folders = partial.reduce((total, item) => total + item.queueLength, 0);
+        const errors = [...new Set(full.map((item) => item.errorCode).filter((value): value is string => Boolean(value)))];
+        push("juntas-coverage", `Cobertura de Juntas · ${categories.join(" y ")}`, partial.length ? "warning" : "ok",
+          partial.length
+            ? `${partial.length} de ${full.length} raíces tienen recorrido incompleto (${partial.map((item) => item.rootId).join(", ")}).${docs ? ` ${docs} documento${docs === 1 ? "" : "s"} en curso.` : ""}${folders ? ` ${folders} carpeta${folders === 1 ? "" : "s"} en cola.` : ""}${errors.length ? ` Errores registrados: ${errors.join(", ")}.` : " Sin errores registrados; continúa por ejecuciones acotadas."}`
+            : `Las ${full.length} raíces completaron su recorrido verificado.`);
+        push("juntas-errors", "Errores de checkpoints de Juntas", errors.length ? "warning" : "ok",
+          errors.length ? `Códigos controlados registrados: ${errors.join(", ")}.` : "Sin códigos de error registrados en los checkpoints.");
+        const activeLeases = await safeCount(database, "SELECT COUNT(*) AS count FROM juntas_import_checkpoint WHERE lease_owner IS NOT NULL");
+        push("juntas-leases", "Bloqueos de checkpoints de Juntas", activeLeases > 0 ? "warning" : "ok",
+          activeLeases > 0 ? `${activeLeases} checkpoint${activeLeases === 1 ? "" : "s"} con lease activo; verificar que correspondan a una ejecución en curso.` : "Sin leases activos en checkpoints de Juntas.");
+      }
+    }
+  }
+
+  if (row.source === "Capacitación Docente") {
+    const fdci = sourcesResult.fdci;
+    push("fdci-control", "Control del importador FDCI", fdci.controlStatus === "HALTED" ? "disabled" : fdci.controlStatus === "OK" || fdci.controlStatus === "ACTIVE" ? "ok" : "warning",
+      fdci.controlStatus === "HALTED" ? "Control HALTED: importador manual deshabilitado intencionalmente; no hay cron activo." : `Control FDCI en estado ${fdci.controlStatus}${fdci.lastResult ? ` · último resultado ${fdci.lastResult}` : ""}.`);
+    push("fdci-checkpoint", "Último ciclo FDCI", fdci.lastCycleStatus === "OK" ? "ok" : fdci.lastCycleStatus ? "warning" : "not_verified",
+      `Revisión ${fdci.checkpointRevision}, ciclo ${fdci.checkpointCycle}, estado ${fdci.lastCycleStatus || "sin registro"}, último ciclo completado ${displayDateTime(fdci.lastCompletedAt)}.`);
+    push("fdci-queue", "Cola pendiente FDCI", fdci.pendingQueue === 0 ? "ok" : fdci.pendingQueue == null ? "not_verified" : "warning",
+      fdci.pendingQueue == null ? "No se pudo consultar la cola pendiente de FDCI." : `${fdci.pendingQueue} elemento${fdci.pendingQueue === 1 ? "" : "s"} en la cola FDCI.`);
+  }
+
+  const targetId = SOURCE_CONNECTIVITY_TARGETS[row.source];
+  if (targetId) {
+    try {
+      const diagnostic = await runConnectivityDiagnostic(fetcher, now, [targetId]);
+      const check = diagnostic.checks[0];
+      if (!check) push("source-connectivity", "Conectividad desde el servidor", "not_verified", "No se obtuvo resultado de la sonda de red.");
+      else if (check.reachable) push("source-connectivity", "Conectividad desde el servidor", "ok",
+        `La sonda autorizada a ${check.host} respondió HTTP ${check.statusCode} en ${check.latencyMs} ms.`);
+      else push("source-connectivity", "Conectividad desde el servidor", "not_verified",
+        `La sonda desde el Worker no obtuvo respuesta (${check.errorType || "sin detalle"}). Esto no confirma una caída de la fuente: GitHub Actions puede usar otra red.`);
+    } catch {
+      push("source-connectivity", "Conectividad desde el servidor", "not_verified", "No se pudo ejecutar la sonda de red específica.");
+    }
+  } else {
+    push("source-connectivity", "Conectividad desde el servidor", "not_verified",
+      "No hay una sonda de red específica autorizada para esta fuente; el diagnóstico se basa en checkpoints, catálogo y estado de sincronización.");
+  }
+  return checks;
+}
+
+export async function runAdminDiagnostics(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date(),
+  focus?: { incidentId?: string; target?: string }, fetcher: typeof fetch = fetch): Promise<AdminDiagnostics> {
   const checkedAt = now.toISOString();
+  const sourcesResult = await adminSources(database, publicDatabase, settings, now).catch(() => null);
+  const focusSource = sourceFocusId(focus);
+  if (focusSource && sourcesResult) {
+    const row = sourcesResult.sources.find((item) => item.source === focusSource);
+    if (row) {
+      const checks = await sourceDiagnosticChecks(database, publicDatabase, sourcesResult, row, now, fetcher);
+      const overall = diagnosticOverall(checks);
+      return {
+        checkedAt, overall, scope: "source",
+        source: { id: row.source, label: row.label || row.source, lifecycle: row.lifecycle,
+          health: { state: row.health.state, label: row.health.label, reason: row.health.reason }, pendingNote: row.pendingNote },
+        checks,
+      };
+    }
+  }
   const checks: DiagnosticCheck[] = [];
   const push = (id: string, label: string, status: DiagnosticCheck["status"], detail: string) => checks.push({ id, label, status, detail });
   // Private database and required schema (read-only probe).
@@ -275,14 +443,11 @@ export async function runAdminDiagnostics(database: CommunityDatabase, publicDat
   push("private-db", "Base de datos privada", privateProbe && missingTables.length === 0 ? "ok" : "failed",
     privateProbe ? missingTables.length ? `Faltan tablas requeridas: ${missingTables.join(", ")}.` : "Conexión y tablas administrativas disponibles." : "No se pudo consultar la base privada.");
 
-  // Public catalog probe and news projection parity.
   const publicProbe = await safeFirst<{ count: unknown }>(publicDatabase, "SELECT COUNT(*) AS count FROM publications WHERE removed_at IS NULL");
   const publicCatalogCount = Number(publicProbe?.count ?? NaN);
   push("public-catalog", "Catálogo público", Number.isFinite(publicCatalogCount) ? "ok" : "failed",
     Number.isFinite(publicCatalogCount) ? `Base pública accesible con ${publicCatalogCount} publicaciones vigentes.` : "No se pudo consultar la base pública.");
 
-  // News sync and source health.
-  const sources = await adminSources(database, publicDatabase, now).catch(() => null);
   const newsSync = await safeFirst<Row>(database, "SELECT last_attempt_at AS lastAttemptAt,last_successful_at AS lastSuccessfulAt,status,pending_candidates AS pendingCandidates FROM news_sync_status WHERE id=1");
   const newsStatus = text(newsSync?.status, 30) || "unknown";
   const lastSuccess = iso(newsSync?.lastSuccessfulAt);
@@ -293,53 +458,52 @@ export async function runAdminDiagnostics(database: CommunityDatabase, publicDat
   push("news-automation", "Publicación automática de Noticias", automation.available ? "ok" : "warning",
     automation.available ? `${automation.enabled ? "Activada" : "Desactivada"} · política ${automation.policyVersion}.` : "No se pudo leer el control de publicación automática.");
 
-  // Source health summary.
-  const sourceRows = sources?.sources || [];
-  const attention = sourceRows.filter((row) => row.health.state === "attention").length;
-  const unknown = sourceRows.filter((row) => row.health.state === "unknown").length;
-  push("sources", "Fuentes oficiales", attention === 0 && unknown === 0 ? "ok" : "warning",
-    sourceRows.length ? `${sourceRows.filter((row) => row.health.state === "operational").length} operativas, ${attention} requieren atención, ${unknown} sin verificación.` : "Sin datos de fuentes disponibles.");
+  const sourceRows = sourcesResult?.sources || [];
+  const sourceCount = (state: string) => sourceRows.filter((row) => row.health.state === state).length;
+  const operational = sourceCount("operational"), degraded = sourceCount("degraded"), disabled = sourceCount("disabled"), unknown = sourceCount("unknown");
+  push("sources", "Fuentes oficiales", degraded > 0 ? "warning" : unknown > 0 ? "not_verified" : "ok",
+    sourceRows.length ? `${operational} operativas, ${degraded} degradadas, ${disabled} deshabilitadas, ${unknown} no verificadas.` : "Sin datos de fuentes disponibles.");
 
-  // Private/public published news parity.
   const privatePublished = await safeCount(database, "SELECT COUNT(*) AS count FROM news_items WHERE status='published'");
   const publicPublished = await safeCount(publicDatabase, "SELECT COUNT(*) AS count FROM news_items WHERE status='published'");
   push("news-parity", "Noticias privadas y catálogo público", privatePublished === publicPublished ? "ok" : "failed",
     privatePublished === publicPublished ? `${privatePublished} noticias publicadas coinciden en ambas bases.` : `Diferencia detectada: privada=${privatePublished}, pública=${publicPublished}.`);
 
-  // Notifications status.
   const notifications = await adminNotificationStatus(database, settings).catch(() => null);
   const failedDeliveries = Number(notifications?.deliveries?.failed || 0);
-  push("notifications", "Notificaciones push", failedDeliveries > 0 ? "warning" : notifications ? "ok" : "not_verified",
-    notifications ? `Modo ${notifications.mode} · ${failedDeliveries} entregas fallidas · ${Number(notifications.deliveries?.sent || 0)} aceptadas.` : "No se pudo consultar el estado de notificaciones.");
+  const notificationStatus: DiagnosticCheck["status"] = !notifications ? "not_verified"
+    : notifications.mode === "disabled" ? "disabled"
+    : notifications.mode === "external" ? "not_verified"
+    : failedDeliveries > 0 ? "warning" : "ok";
+  push("notifications", "Notificaciones push", notificationStatus,
+    notifications
+      ? `${notifications.mode === "disabled" ? "Despacho deshabilitado intencionalmente" : notifications.mode === "external" ? "Ejecutor externo sin verificación" : notifications.mode === "worker" ? "Despacho por Worker" : `Modo ${notifications.mode}`} · ${failedDeliveries} entregas fallidas · ${Number(notifications.deliveries?.sent || 0)} aceptadas${failedDeliveries > 0 && notifications.mode === "disabled" ? " · las fallidas no se envían mientras el despacho esté deshabilitado" : ""}.`
+      : "No se pudo consultar el estado de notificaciones.");
 
-  // Community backlog.
   const openReports = await safeCount(database, "SELECT COUNT(*) AS count FROM community_reports WHERE status='open'");
   const pendingCommunity = await safeCount(database, "SELECT COUNT(*) AS count FROM community_pre_moderation WHERE decision='pending_review'");
   push("community", "Moderación de Comunidad", openReports + pendingCommunity === 0 ? "ok" : "warning",
     `${openReports} reportes abiertos · ${pendingCommunity} contenidos en revisión preventiva.`);
 
-  // Import gate lease (interrupted sync).
   const lease = await safeFirst<Row>(database, "SELECT source,expires_at AS expiresAt,opened_at AS openedAt FROM import_gate_lease WHERE id=1");
   const leaseExpired = Boolean(lease && Date.parse(String(lease.expiresAt)) <= now.getTime());
-  push("import-lease", "Bloqueo de importación de Noticias", lease && leaseExpired ? "warning" : lease ? "ok" : "ok",
+  push("import-lease", "Bloqueo de importación de Noticias", lease && leaseExpired ? "warning" : "ok",
     !lease ? "Sin bloqueos registrados." : leaseExpired ? `Bloqueo vencido (${iso(lease.expiresAt)}) requiere liberación segura.` : `Importación activa hasta ${iso(lease.expiresAt)}.`);
 
-  // Configuration/credentials are reported as availability only, never values.
   const aiConfigured = Boolean(settings.AI_PROVIDER && settings.AI_MODEL && settings.AI_API_KEY);
   push("ai", "Asistente de IA", aiConfigured ? "ok" : "not_verified", aiConfigured ? "Configuración de proveedor y modelo presente." : "Sin configurar en este entorno; no es una falla operativa confirmada.");
   const resources = await adminResourceUsage(settings, { now: now.getTime() }).catch(() => null);
   push("resources", "Consumo de Turso", resources?.available ? "ok" : "not_verified",
     resources?.available ? "Consumo verificado con la API de Turso." : resources?.message || "Consumo no verificado en este entorno.");
 
-  const overall = checks.some((check) => check.status === "failed") ? "failed" : checks.some((check) => check.status === "warning") ? "warning" : "ok";
-  return { checkedAt, overall, checks };
+  return { checkedAt, overall: diagnosticOverall(checks), scope: "general", checks };
 }
 
 export async function adminIncidents(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date()) {
   const operations = await listAdminOperations(database, 40);
-  const sourcesResult = await adminSources(database, publicDatabase, now).catch(() => null);
+  const sourcesResult = await adminSources(database, publicDatabase, settings, now).catch(() => null);
   const sources = sourcesResult?.sources || [];
-  const incidents: AdminIncident[] = sourceAttentionIncidents(sources, settings).map((incident) => ({ ...incident, technicalReport: buildReport(incident, operations) }));
+  const incidents: AdminIncident[] = sourceAttentionIncidents(sources).map((incident) => ({ ...incident, technicalReport: buildReport(incident, operations) }));
   const newsSync = await safeFirst<Row>(database, "SELECT last_attempt_at AS lastAttemptAt,last_successful_at AS lastSuccessfulAt,status,pending_candidates AS pendingCandidates FROM news_sync_status WHERE id=1");
   const newsStatus = text(newsSync?.status, 30) || "unknown";
   const newsLastAttempt = iso(newsSync?.lastAttemptAt);
@@ -365,6 +529,12 @@ export async function adminIncidents(database: CommunityDatabase, publicDatabase
       actions: [
         { id: "diagnose", label: "Ejecutar diagnóstico", kind: "operation" as const, operationAction: "run_diagnostics" as const, enabled: true },
         { id: "news", label: "Abrir Noticias", kind: "navigate" as const, navigateTo: "news", enabled: true },
+      ],
+      openCodeContext: [
+        `Proceso: recolección de Noticias · workflow .github/workflows/news-discovery.yml`,
+        `Estado news_sync_status: ${newsStatus}; último intento ${newsLastAttempt || "sin registro"}; último éxito ${newsLastSuccess || "sin registro"}; pendientes ${Number(newsSync?.pendingCandidates || 0)}.`,
+        `Referencias sugeridas: .github/workflows/news-discovery.yml, lib/news-discovery.ts, workers/news-only-gateway.mjs, lib/admin-operations.ts`,
+        "Restricción: no ejecutar sincronizaciones manuales ni modificar datos de producción sin autorización explícita.",
       ],
       technicalReport: "",
     };
@@ -437,6 +607,11 @@ export async function adminIncidents(database: CommunityDatabase, publicDatabase
   const failedDeliveries = Number(notifications?.deliveries?.failed || 0);
   if (failedDeliveries > 0) {
     const failedRow = await safeFirst<Row>(database, "SELECT MAX(attempted_at) AS lastAt FROM push_deliveries WHERE status='failed'");
+    const recoverablePush = await safeCount(database, `SELECT COUNT(*) AS count FROM push_deliveries d
+      WHERE d.status='failed' AND d.attempts>=1 AND d.attempts<3 AND d.accepted_at IS NULL AND d.sent_at IS NULL
+        AND d.next_attempt_at IS NULL AND d.failure_reason IN ('PUSH_503','PUSH_429')
+        AND NOT EXISTS (SELECT 1 FROM push_deliveries duplicate WHERE duplicate.endpoint=d.endpoint
+          AND duplicate.event_key=d.event_key AND duplicate.id<>d.id AND duplicate.status IN ('sent','pending'))`);
     const pushDisabled = notifications?.mode === "disabled";
     const base = {
       id: "push-deliveries-failed",
@@ -451,8 +626,9 @@ export async function adminIncidents(database: CommunityDatabase, publicDatabase
         : { status: "pending" as const, text: "Existen entregas fallidas; la causa raíz requiere revisar el diagnóstico y los códigos de error." },
       classification: pushDisabled ? "requires_configuration" as IncidentClassification : "external" as IncidentClassification,
       suggestions: ["Revisar el modo de despacho y los códigos de error en Diagnóstico avanzado.", "No reintentar en masa desde Administración para evitar notificaciones duplicadas."],
-      evidence: [`Entregas fallidas: ${failedDeliveries}`, `Modo de despacho: ${notifications?.mode || "desconocido"}`, `Último intento fallido: ${iso(failedRow?.lastAt) || "sin registro"}`, notifications?.recentErrorCodes?.length ? `Códigos recientes: ${notifications.recentErrorCodes.join(", ")}` : "Sin códigos recientes"],
+      evidence: [`Entregas fallidas: ${failedDeliveries}`, `Entregas que cumplen criterios de reintento seguro: ${recoverablePush}`, `Modo de despacho: ${notifications?.mode || "desconocido"}`, `Último intento fallido: ${iso(failedRow?.lastAt) || "sin registro"}`, notifications?.recentErrorCodes?.length ? `Códigos recientes: ${notifications.recentErrorCodes.join(", ")}` : "Sin códigos recientes"],
       actions: [
+        ...(recoverablePush > 0 ? [{ id: "recover-push", label: `Reintentar entregas seguras (${recoverablePush})`, kind: "operation" as const, operationAction: "recover_failed_push" as const, enabled: true, requiresConfirm: true, confirmText: "Se reprogramarán solo entregas fallidas que pueden reintentarse sin duplicar notificaciones. ¿Continuar?" }] : []),
         { id: "diagnose", label: "Ejecutar diagnóstico", kind: "operation" as const, operationAction: "run_diagnostics" as const, enabled: true },
         { id: "notifications", label: "Ver Notificaciones", kind: "navigate" as const, navigateTo: "notifications", enabled: true },
       ],
@@ -481,6 +657,12 @@ export async function adminIncidents(database: CommunityDatabase, publicDatabase
       actions: [
         { id: "diagnose", label: "Ejecutar diagnóstico", kind: "operation" as const, operationAction: "run_diagnostics" as const, enabled: true },
         { id: "news", label: "Abrir Noticias", kind: "navigate" as const, navigateTo: "news", enabled: true },
+      ],
+      openCodeContext: [
+        `Diferencia confirmada por conteo: privada=${privatePublished}; pública=${publicPublished}.`,
+        "Verificar la proyección pública de Noticias (news_items/news_sources) y la sincronización Turso público/privado; la autoridad es Turso.",
+        "Referencias sugeridas: scripts/d1-export-migration.mjs, workers/turso-public-catalog-outbox.mjs, workers/news-only-gateway.mjs, lib/news-admin.ts",
+        "Restricción: no editar manualmente la base pública ni trasladar filas privadas sin procedimiento autorizado.",
       ],
       technicalReport: "",
     };
@@ -576,6 +758,11 @@ export async function adminIncidents(database: CommunityDatabase, publicDatabase
       actions: [
         { id: "automations", label: "Abrir Automatizaciones", kind: "navigate" as const, navigateTo: "automations", enabled: true },
         { id: "diagnose", label: "Ejecutar diagnóstico", kind: "operation" as const, operationAction: "run_diagnostics" as const, enabled: true },
+      ],
+      openCodeContext: [
+        `Operación auditada: ${operation.kind} sobre ${operation.target}; estado ${operation.status}; fase ${phase || "no informada"}; código ${errorCode || "no informado"}.`,
+        `Automatización: ${name}; referencias sugeridas: lib/automation-control.ts, .github/workflows/, lib/admin-operations.ts`,
+        "Restricción: conservar protecciones de workflows y entornos; no ejecutar sincronizaciones manuales ni modificar secretos sin autorización.",
       ],
       technicalReport: "",
     };
@@ -683,10 +870,12 @@ export async function runAdminOperation(database: CommunityDatabase, publicDatab
       const outcome = await executeAutomationOperation(value.kind, database, publicDatabase, settings, { ...value, automationId: value.automationId }, now);
       status = outcome.status; resolved = outcome.resolved; summary = outcome.summary; result = outcome.result;
     } else if (value.kind === "run_diagnostics") {
-      const diagnostics = await runAdminDiagnostics(database, publicDatabase, settings, now);
+      const diagnostics = await runAdminDiagnostics(database, publicDatabase, settings, now, { incidentId: value.incidentId, target: value.target });
       const warnings = diagnostics.checks.filter((check) => check.status === "warning" || check.status === "failed").length;
       status = diagnostics.overall === "failed" ? "warning" : diagnostics.overall === "warning" ? "warning" : "success";
-      summary = `Diagnóstico completado: ${diagnostics.checks.length} verificaciones, ${warnings} con atención.`;
+      summary = diagnostics.scope === "source" && diagnostics.source
+        ? `Diagnóstico específico de ${diagnostics.source.label}: ${diagnostics.source.health?.label || "revisado"} · ${warnings} observación${warnings === 1 ? "" : "es"} con atención.`
+        : `Diagnóstico general completado: ${diagnostics.checks.length} verificaciones, ${warnings} con atención.`;
       result = { incidentId: value.incidentId || undefined, ...diagnostics };
     } else if (value.kind === "recover_expired_lease") {
       const lease = await safeFirst<Row>(database, "SELECT source,expires_at AS expiresAt,opened_at AS openedAt FROM import_gate_lease WHERE id=1");

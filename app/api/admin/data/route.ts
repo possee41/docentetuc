@@ -30,7 +30,7 @@ export async function GET(request: Request) {
       : section === "directory" ? await adminUsersDirectory(database, url.searchParams.get("q") || "")
       : section === "opportunities" ? await adminOpportunities(catalogDatabase, url.searchParams)
       : section === "trainings" ? await adminTrainings(database, catalogDatabase, url.searchParams)
-      : section === "sources" ? await adminSources(database, catalogDatabase)
+      : section === "sources" ? await adminSources(database, catalogDatabase, settings)
       : section === "publications" ? await adminPublications(catalogDatabase, url.searchParams)
       : section === "sync" ? await adminSyncStatus(catalogDatabase)
       : section === "ai" ? await adminAISection(database, catalogDatabase, settings)

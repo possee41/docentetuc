@@ -6,21 +6,41 @@ import type { CommunityDatabase } from "./community.ts";
 type Row = Record<string, unknown>;
 type Settings = Record<string, string | undefined>;
 
-const CORE_SOURCES = ["SIME", "Padrones y Comunicados", "Llamados abiertos", "Padrones", "Comunicados", "Capacitación Docente", "INFoD / AulaS-TIC", "CeNET / INET", "Información oficial Tucumán"] as const;
+const CORE_SOURCES = ["SIME", "Padrones y Comunicados", "Llamados abiertos", "Padrones", "Comunicados", "Capacitación Docente", "INFoD / AulaS-TIC", "CeNET / INET", "Información oficial Tucumán", "Resoluciones"] as const;
 const TRAINING_ACTIVE = new Set(["ACTIVE", "UPCOMING"]);
 const TRAINING_CLOSED = new Set(["CLOSED", "EXPIRED", "REMOVED_FROM_SOURCE"]);
 const SOURCE_LABELS: Record<string, string> = {
   SIME: "SIME",
   "Padrones y Comunicados": "Juntas · padrones y comunicados",
-  "Llamados abiertos": "Juntas · llamados abiertos (registro anterior)",
-  Padrones: "Juntas · padrones (registro anterior)",
-  Comunicados: "Juntas · comunicados (registro anterior)",
+  "Llamados abiertos": "Juntas · llamados abiertos (registro histórico)",
+  Padrones: "Juntas · padrones",
+  Comunicados: "Juntas · comunicados",
   "Capacitación Docente": "FDCI · Capacitación Docente",
   "INFoD / AulaS-TIC": "INFoD / AulaS-TIC",
   "CeNET / INET": "CeNET / INET",
   "Información oficial Tucumán": "Información oficial de Tucumán",
-  Resoluciones: "Juntas · resoluciones",
+  Resoluciones: "Juntas · resoluciones (registro histórico)",
 };
+
+// Estados visibles para fuentes: no se confunde una fuente deshabilitada o un
+// registro histórico con una falla operativa actual.
+export type SourceHealthState = "operational" | "degraded" | "disabled" | "unknown";
+export type SourceLifecycle = "active" | "legacy" | "static" | "manual";
+export type SourceHealth = { state: SourceHealthState; label: string; reason: string; subtype: string };
+type JuntaCheckpoint = { rootId: string; category: string; status: string; lastAttemptAt: string | null;
+  lastSuccessAt: string | null; errorCode: string | null; docIndex: number; queueLength: number };
+type JuntaSummary = { categories: string[]; status: "OK" | "PARTIAL"; totalRoots: number; partialRoots: string[];
+  pendingDocs: number; pendingFolders: number; errors: string[]; latestAttemptAt: string | null; latestSuccessAt: string | null };
+type SourceContext = { legacyPaused: boolean; fdciControlStatus: string | null; fdciLastResult: string | null;
+  fdciCheckpointRevision: number; fdciCheckpointCycle: number; fdciCheckpointStatus: string | null;
+  fdciCheckpointCompletedAt: string | null; fdciQueue: number | null; juntas: JuntaCheckpoint[] };
+
+const DAILY_ACTIVE_SOURCES = new Set(["SIME", "INFoD / AulaS-TIC", "CeNET / INET"]);
+const STATIC_SOURCE_ROWS = new Set(["Información oficial Tucumán", "Informacion oficial Tucuman"]);
+const JUNTAS_LEGACY_SOURCE = "Llamados abiertos";
+const DAILY_FRESHNESS_MS = 26 * 60 * 60_000;
+const DEFAULT_FRESHNESS_MS = 48 * 60 * 60_000;
+const EXTERNAL_SOURCE_STATUSES = new Set(["DNS_ERROR", "NETWORK_ERROR", "TIMEOUT", "HTTP_ERROR", "REDIRECT_ERROR", "HTML_RESPONSE", "EMPTY_RESPONSE", "PARSE_ERROR", "SCHEMA_ERROR", "FORMAT_CHANGED"]);
 
 function numberValue(value: unknown) {
   const parsed = Number(value);
@@ -145,40 +165,256 @@ async function safePublicSyncRows(publicDatabase: CommunityDatabase) {
   }));
 }
 
-function sourceHealth(row: { source: string; syncedAt: string | null; lastAttemptAt: string | null; lastSuccessfulSyncAt: string | null; status: string }, now: number) {
-  const status = row.status.toUpperCase();
-  if (status === "OK") {
-    const success = parseTimestamp(row.lastSuccessfulSyncAt || row.syncedAt);
-    if (!Number.isFinite(success)) return { state: "attention" as const, label: "Sin éxito registrado", reason: "No hay última ejecución exitosa." };
-    if (now - success > 48 * 60 * 60_000) return { state: "attention" as const, label: "Actualización antigua", reason: "La última ejecución exitosa tiene más de 48 horas." };
-    return { state: "operational" as const, label: "Operativa", reason: "Última ejecución exitosa reciente." };
-  }
-  if (status === "PARTIAL") return { state: "attention" as const, label: "Recorrido parcial", reason: "La última ejecución no completó todo el recorrido." };
-  if (status === "UNKNOWN" || status === "SIN DATOS") return { state: "unknown" as const, label: "Sin verificación", reason: "No hay estado reciente para esta fuente." };
-  return { state: "attention" as const, label: "Requiere atención", reason: status === "UNKNOWN" ? "Estado desconocido." : "La última sincronización no finalizó correctamente." };
+function parseCheckpointState(value: unknown) {
+  if (typeof value !== "string" || !value) return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch { return {}; }
 }
 
-function buildSources(syncRows: Awaited<ReturnType<typeof safePublicSyncRows>>, aggregates: PublicAggregate[], now: number) {
+async function loadSourceContext(database: CommunityDatabase, settings: Settings): Promise<SourceContext> {
+  const [fdciControl, fdciCheckpoint, fdciQueue, juntasRows] = await Promise.all([
+    firstRow<Row>(database, "SELECT status, last_result AS lastResult FROM fdci_automation_control WHERE id=1"),
+    firstRow<Row>(database, "SELECT revision, cycle, last_cycle_status AS lastCycleStatus, last_completed_at AS lastCompletedAt FROM fdci_import_checkpoint WHERE id=1"),
+    firstRow<Row>(database, "SELECT COUNT(*) AS count FROM fdci_delta_queue"),
+    allRows<Row>(database, `SELECT root_id AS rootId, category, status, last_attempt_at AS lastAttemptAt,
+      last_success_at AS lastSuccessAt, error_code AS errorCode, state_json AS stateJson
+      FROM juntas_import_checkpoint WHERE category IN ('Padrones','Comunicados','Llamados abiertos') ORDER BY category, root_id`),
+  ]);
+  const juntas: JuntaCheckpoint[] = juntasRows.map((row) => {
+    const state = parseCheckpointState(row.stateJson);
+    return {
+      rootId: textValue(row.rootId, 120), category: textValue(row.category, 40),
+      status: textValue(row.status, 30).toUpperCase() || "UNKNOWN",
+      lastAttemptAt: isoOrNull(row.lastAttemptAt), lastSuccessAt: isoOrNull(row.lastSuccessAt),
+      errorCode: /^[A-Z0-9_]{2,80}$/.test(textValue(row.errorCode, 80)) ? textValue(row.errorCode, 80) : null,
+      docIndex: numberValue(state.docIndex),
+      queueLength: Array.isArray(state.queue) ? state.queue.length : 0,
+    };
+  });
+  const fdciQueueRow = fdciQueue?.count;
+  return {
+    legacyPaused: settings.LEGACY_SYNC_PAUSED === "true",
+    fdciControlStatus: /^[A-Z0-9_]{2,30}$/.test(textValue(fdciControl?.status, 30)) ? textValue(fdciControl?.status, 30) : null,
+    fdciLastResult: /^[A-Z0-9_]{2,60}$/.test(textValue(fdciControl?.lastResult, 60)) ? textValue(fdciControl?.lastResult, 60) : null,
+    fdciCheckpointRevision: numberValue(fdciCheckpoint?.revision), fdciCheckpointCycle: numberValue(fdciCheckpoint?.cycle),
+    fdciCheckpointStatus: textValue(fdciCheckpoint?.lastCycleStatus, 30) || null,
+    fdciCheckpointCompletedAt: isoOrNull(fdciCheckpoint?.lastCompletedAt),
+    fdciQueue: fdciQueueRow == null ? null : numberValue(fdciQueueRow),
+    juntas,
+  };
+}
+
+function summarizeJuntas(rows: JuntaCheckpoint[], categories: string[]): JuntaSummary | null {
+  const relevant = rows.filter((row) => categories.includes(row.category));
+  if (!relevant.length) return null;
+  const full = relevant.filter((row) => !row.rootId.startsWith("probe:"));
+  if (!full.length) return null;
+  const partial = full.filter((row) => row.status !== "OK");
+  const attempts = relevant.map((row) => row.lastAttemptAt).filter((value): value is string => Boolean(value))
+    .map((value) => parseTimestamp(value)).filter(Number.isFinite);
+  const successes = relevant.map((row) => row.lastSuccessAt).filter((value): value is string => Boolean(value))
+    .map((value) => parseTimestamp(value)).filter(Number.isFinite);
+  const errors = [...new Set(full.map((row) => row.errorCode).filter((value): value is string => Boolean(value)))];
+  return {
+    categories, status: partial.length === 0 ? "OK" : "PARTIAL", totalRoots: full.length,
+    partialRoots: partial.map((row) => row.rootId),
+    pendingDocs: partial.filter((row) => row.docIndex > 0).length,
+    pendingFolders: partial.reduce((total, row) => total + row.queueLength, 0),
+    errors,
+    latestAttemptAt: attempts.length ? new Date(Math.max(...attempts)).toISOString() : null,
+    latestSuccessAt: successes.length ? new Date(Math.max(...successes)).toISOString() : null,
+  };
+}
+
+function mergeJuntasSummaries(items: (JuntaSummary | null)[]): JuntaSummary | null {
+  const present = items.filter((item): item is JuntaSummary => Boolean(item));
+  if (!present.length) return null;
+  const attempts = present.map((item) => item.latestAttemptAt).filter((value): value is string => Boolean(value)).map((value) => parseTimestamp(value));
+  const successes = present.map((item) => item.latestSuccessAt).filter((value): value is string => Boolean(value)).map((value) => parseTimestamp(value));
+  const partialRoots = present.flatMap((item) => item.partialRoots);
+  return {
+    categories: present.flatMap((item) => item.categories),
+    status: partialRoots.length === 0 ? "OK" : "PARTIAL",
+    totalRoots: present.reduce((total, item) => total + item.totalRoots, 0),
+    partialRoots,
+    pendingDocs: present.reduce((total, item) => total + item.pendingDocs, 0),
+    pendingFolders: present.reduce((total, item) => total + item.pendingFolders, 0),
+    errors: [...new Set(present.flatMap((item) => item.errors))],
+    latestAttemptAt: attempts.length ? new Date(Math.max(...attempts)).toISOString() : null,
+    latestSuccessAt: successes.length ? new Date(Math.max(...successes)).toISOString() : null,
+  };
+}
+
+function hoursAgo(now: number, value: string | null | undefined) {
+  const timestamp = value ? parseTimestamp(value) : Number.NaN;
+  return Number.isFinite(timestamp) ? Math.max(0, Math.floor((now - timestamp) / 3_600_000)) : null;
+}
+
+function sourceHealth(row: { source: string; syncedAt: string | null; lastAttemptAt: string | null; lastSuccessfulSyncAt: string | null; status: string }, now: number): SourceHealth {
+  const status = row.status.toUpperCase();
+  if (status === "UNKNOWN" || status === "SIN DATOS") {
+    return { state: "unknown", label: "No verificado", reason: "No hay un estado reciente verificable para esta fuente.", subtype: "unknown" };
+  }
+  if (status === "PARTIAL") {
+    return { state: "degraded", label: "Recorrido parcial", reason: "La última ejecución no completó todo el recorrido; puede haber contenido pendiente.", subtype: "partial" };
+  }
+  if (status === "OK") {
+    const success = parseTimestamp(row.lastSuccessfulSyncAt || row.syncedAt);
+    if (!Number.isFinite(success)) {
+      return { state: "degraded", label: "Sin éxito registrado", reason: "El estado figura correcto pero no hay una última ejecución exitosa registrada.", subtype: "stale" };
+    }
+    const threshold = DAILY_ACTIVE_SOURCES.has(row.source) ? DAILY_FRESHNESS_MS : DEFAULT_FRESHNESS_MS;
+    const age = now - success;
+    if (age > threshold) {
+      const hours = Math.floor(age / 3_600_000);
+      const expected = DAILY_ACTIVE_SOURCES.has(row.source) ? "umbral diario de 26 horas" : "umbral de 48 horas";
+      return { state: "degraded", label: "Sin éxito reciente", reason: `La última ejecución exitosa fue hace ${hours} h y supera el ${expected}. Puede existir una corrida demorada o fallida.`, subtype: "stale" };
+    }
+    return { state: "operational", label: "Operativo", reason: `Última ejecución exitosa reciente (hace ${Math.max(0, Math.floor(age / 3_600_000))} h).`, subtype: "ok" };
+  }
+  const external = EXTERNAL_SOURCE_STATUSES.has(status);
+  return {
+    state: "degraded", label: external ? "Falla de comunicación" : "Falla en la última sincronización",
+    reason: `La fuente informa estado ${status}. La última ejecución no finalizó correctamente; revisar el detalle de la fuente y el informe técnico.`,
+    subtype: external ? "external" : "failed",
+  };
+}
+
+function juntasHealth(summary: JuntaSummary | null, now: number, labelPrefix = "") {
+  if (!summary) return null;
+  const parts: string[] = [];
+  if (summary.partialRoots.length) parts.push(`${summary.partialRoots.length} de ${summary.totalRoots} raíces con recorrido incompleto`);
+  if (summary.pendingDocs) parts.push(`${summary.pendingDocs} documento${summary.pendingDocs === 1 ? "" : "s"} en curso`);
+  if (summary.pendingFolders) parts.push(`${summary.pendingFolders} carpeta${summary.pendingFolders === 1 ? "" : "s"} en cola`);
+  if (summary.errors.length) parts.push(`errores registrados: ${summary.errors.join(", ")}`);
+  const detail = parts.length ? parts.join("; ") : "cobertura incompleta sin detalle adicional";
+  if (summary.status === "OK") {
+    const age = summary.latestAttemptAt ? now - parseTimestamp(summary.latestAttemptAt) : Number.NaN;
+    if (Number.isFinite(age) && age > DAILY_FRESHNESS_MS) {
+      return {
+        health: { state: "degraded" as const, label: "Sin actividad reciente", subtype: "stale",
+          reason: `${labelPrefix}Juntas completó el recorrido pero la última actividad registrada fue hace ${Math.floor(age / 3_600_000)} h.` },
+        pendingNote: "Sin pendientes detectados en los checkpoints de Juntas.",
+        lastAttemptAt: summary.latestAttemptAt, lastSuccessAt: summary.latestSuccessAt,
+      };
+    }
+    return {
+      health: { state: "operational" as const, label: "Operativo", subtype: "ok",
+        reason: `${labelPrefix}Juntas completó el recorrido verificado en ${summary.totalRoots} raíces.` },
+      pendingNote: "Sin pendientes detectados en los checkpoints de Juntas.",
+      lastAttemptAt: summary.latestAttemptAt, lastSuccessAt: summary.latestSuccessAt,
+    };
+  }
+  const hasErrors = summary.errors.length > 0;
+  return {
+    health: { state: "degraded" as const, label: hasErrors ? "Cobertura parcial con error" : "Cobertura parcial",
+      subtype: hasErrors ? "juntas-error" : "partial",
+      reason: `${labelPrefix}Juntas informa cobertura parcial: ${detail}. ${hasErrors ? "Hay errores registrados que requieren revisión." : "No hay errores registrados; el recorrido continúa por ejecuciones acotadas."}` },
+    pendingNote: `Pendientes actuales de Juntas: ${detail}.`,
+    lastAttemptAt: summary.latestAttemptAt, lastSuccessAt: summary.latestSuccessAt,
+  };
+}
+
+function buildSources(syncRows: Awaited<ReturnType<typeof safePublicSyncRows>>, aggregates: PublicAggregate[], now: number, context?: SourceContext) {
   const bySource = new Map<string, number>();
   for (const row of aggregates) bySource.set(row.source, (bySource.get(row.source) || 0) + row.count);
+  const categoryCount = (category: string) => aggregates.filter((row) => row.source === "Padrones y Comunicados" && row.category === category)
+    .reduce((total, row) => total + row.count, 0);
+  const itemCountFor = (source: string) => {
+    if (bySource.has(source)) return bySource.get(source) ?? null;
+    if (["Padrones", "Comunicados", "Llamados abiertos", "Resoluciones"].includes(source)) return categoryCount(source);
+    if (source === "Información oficial Tucumán") return aggregates.filter((row) => row.source === "Información oficial Tucumán" || row.source === "Informacion oficial Tucuman")
+      .reduce((total, row) => total + row.count, 0);
+    return null;
+  };
+  const juntasRows = context?.juntas || [];
+  const juntasBySource: Record<string, JuntaSummary | null> = {
+    Padrones: summarizeJuntas(juntasRows, ["Padrones"]),
+    Comunicados: summarizeJuntas(juntasRows, ["Comunicados"]),
+    "Padrones y Comunicados": summarizeJuntas(juntasRows, ["Padrones", "Comunicados"]),
+    "Llamados abiertos": summarizeJuntas(juntasRows, ["Llamados abiertos"]),
+  };
   const seen = new Set(syncRows.map((row) => row.source));
   const rows = [...syncRows];
   for (const source of CORE_SOURCES) if (!seen.has(source)) rows.push({ source, syncedAt: null, lastAttemptAt: null, lastSuccessfulSyncAt: null, status: "SIN DATOS" });
-  return rows.map((row) => ({
-    source: row.source,
-    label: SOURCE_LABELS[row.source] || row.source,
-    status: row.status,
-    health: sourceHealth(row, now),
-    lastAttemptAt: row.lastAttemptAt,
-    lastSuccessfulSyncAt: row.lastSuccessfulSyncAt,
-    syncedAt: row.syncedAt,
-    itemCount: bySource.get(row.source) ?? null,
-    recordsCreated: null as number | null,
-    recordsUpdated: null as number | null,
-    recordsRemoved: null as number | null,
-    historyAvailable: false,
-    errorCode: /^[A-Z0-9_]{2,60}$/.test(row.status) && !["OK", "PARTIAL", "UNKNOWN", "SIN DATOS"].includes(row.status) ? row.status : null,
-  })).sort((a, b) => a.source.localeCompare(b.source, "es"));
+  return rows.map((row) => {
+    const source = row.source;
+    const itemCount = itemCountFor(source);
+    const base = {
+      source, label: SOURCE_LABELS[source] || source, status: row.status,
+      lastAttemptAt: row.lastAttemptAt, lastSuccessfulSyncAt: row.lastSuccessfulSyncAt,
+      syncedAt: row.syncedAt, itemCount,
+      recordsCreated: null as number | null, recordsUpdated: null as number | null, recordsRemoved: null as number | null,
+      historyAvailable: false,
+      errorCode: /^[A-Z0-9_]{2,60}$/.test(row.status) && !["OK", "PARTIAL", "UNKNOWN", "SIN DATOS"].includes(row.status) ? row.status : null,
+    };
+    const rawErrorCode = base.errorCode;
+
+    if (source === JUNTAS_LEGACY_SOURCE) {
+      return {
+        ...base, lifecycle: "legacy" as SourceLifecycle,
+        health: { state: "disabled" as const, label: "Registro histórico", subtype: "legacy",
+          reason: `Registro heredado de la etapa anterior sin proceso automático propio. ${context?.legacyPaused ? "La pausa legacy está activa; " : ""}los llamados vigentes se publican bajo Juntas (Padrones y Comunicados).` },
+        pendingNote: "No aplica de forma independiente: su avance actual depende de la cobertura de Juntas (Padrones y Comunicados).",
+      };
+    }
+    if (source === "Resoluciones") {
+      return {
+        ...base, lifecycle: "legacy" as SourceLifecycle,
+        health: { state: "disabled" as const, label: "Registro histórico", subtype: "legacy",
+          reason: "Registro heredado sin proceso de sincronización propio. Las resoluciones indexadas se conservan bajo Juntas; la antigüedad no indica una falla actual." },
+        pendingNote: "No aplica: no tiene cola ni automatización propia activa.",
+      };
+    }
+    if (STATIC_SOURCE_ROWS.has(source)) {
+      const lastSignal = row.lastAttemptAt || row.lastSuccessfulSyncAt || row.syncedAt;
+      const age = hoursAgo(now, lastSignal);
+      return {
+        ...base, lifecycle: "static" as SourceLifecycle,
+        health: { state: "disabled" as const, label: "Contenido estático", subtype: "static",
+          reason: `Contenido informativo curado sin sincronización automática programada${age == null ? "" : ` (última señal registrada hace ${age} h)`}. La antigüedad no representa una falla operativa.` },
+        pendingNote: "No aplica: se mantiene por revisión editorial/código, no por un importador automático.",
+      };
+    }
+    if (source === "Capacitación Docente" && context?.fdciControlStatus === "HALTED") {
+      const lastAttemptAge = hoursAgo(now, row.lastAttemptAt);
+      return {
+        ...base, lifecycle: "manual" as SourceLifecycle,
+        health: { state: "disabled" as const, label: "Deshabilitado (manual)", subtype: "manual",
+          reason: `El importador FDCI está detenido (HALTED) y no tiene programación automática activa${lastAttemptAge == null ? "" : `; última corrida manual registrada hace ${lastAttemptAge} h`}.` },
+        pendingNote: context.fdciQueue == null ? "No hay cola pendiente verificada; el proceso está deshabilitado intencionalmente." : `Cola FDCI pendiente: ${context.fdciQueue}. La última corrida manual no tuvo descubrimientos; no hay monitoreo automático activo.`,
+      };
+    }
+    if (source === "Padrones" || source === "Comunicados" || source === "Padrones y Comunicados") {
+      const summary = juntasBySource[source] || (source === "Padrones y Comunicados" ? mergeJuntasSummaries([juntasBySource.Padrones, juntasBySource.Comunicados]) : null);
+      const derived = juntasHealth(summary, now, source === "Padrones y Comunicados" ? "" : "");
+      if (derived) {
+        const historicalNote = source === "Padrones y Comunicados"
+          ? " El registro sync_state de esta fuente corresponde al corte inicial y no se usa como salud actual." : "";
+        return {
+          ...base, lifecycle: "active" as SourceLifecycle,
+          health: { ...derived.health, reason: `${derived.health.reason}${historicalNote}` },
+          pendingNote: derived.pendingNote,
+          lastAttemptAt: derived.lastAttemptAt || base.lastAttemptAt,
+          lastSuccessfulSyncAt: derived.lastSuccessAt || base.lastSuccessfulSyncAt,
+          errorCode: summary?.errors?.[0] || rawErrorCode,
+        };
+      }
+    }
+    const health = sourceHealth({ ...row, source }, now);
+    const pendingNote = health.state === "disabled" ? "No aplica."
+      : health.state === "unknown" ? "No hay verificación suficiente para determinar publicaciones pendientes."
+      : health.state === "operational" ? "El estado público no expone contador de pendientes de la última corrida; el detalle está en Automatizaciones e informe técnico."
+      : "Puede haber publicaciones nuevas pendientes hasta la próxima corrida exitosa; el estado público no expone el contador de pendientes.";
+    return { ...base, lifecycle: "active" as SourceLifecycle, health, pendingNote };
+  }).sort((a, b) => a.source.localeCompare(b.source, "es"));
+}
+
+function sourceStateCounts(sources: { health: { state: SourceHealthState } }[]) {
+  const count = (state: SourceHealthState) => sources.filter((row) => row.health.state === state).length;
+  return { operational: count("operational"), degraded: count("degraded"), disabled: count("disabled"), unknown: count("unknown") };
 }
 
 // ---------- Resource usage (cached in the Worker isolate) ----------
@@ -281,7 +517,7 @@ export async function adminConsoleOverview(database: CommunityDatabase, publicDa
   const [aggregates, syncRows, usersCount, profilesCount, linkedInstallationsCount, publicProfilesCount,
     communityPostsCount, communityCommentsCount, openReportsCount, pendingPreModerationCount,
     activeSessions, newsCounts, newsSync, newsAuto, notices, activePushSubscriptions,
-    savedPublicationsCount, manualEventsCount, notifications, activity, resources] = await Promise.all([
+    savedPublicationsCount, manualEventsCount, notifications, activity, resources, sourceContext] = await Promise.all([
     publicationAggregates(publicDatabase),
     safePublicSyncRows(publicDatabase),
     countRows(database, 'SELECT COUNT(*) AS count FROM "user"'),
@@ -303,20 +539,24 @@ export async function adminConsoleOverview(database: CommunityDatabase, publicDa
     adminNotificationStatus(database, settings),
     adminRecentActivity(database, 10),
     adminResourceUsage(settings, { now: now.getTime() }),
+    loadSourceContext(database, settings),
   ]);
   const news = Object.fromEntries(newsCounts.map((row) => [textValue(row.status, 30) || "unknown", numberValue(row.count)]));
   const opportunities = opportunitySummary(aggregates);
   const trainings = trainingSummary(aggregates);
-  const sources = buildSources(syncRows, aggregates, now.getTime());
-  const operationalSources = sources.filter((row) => row.health.state === "operational").length;
-  const attentionSources = sources.filter((row) => row.health.state === "attention").length;
+  const sources = buildSources(syncRows, aggregates, now.getTime(), sourceContext);
+  const sourceCounts = sourceStateCounts(sources);
+  const attentionSources = sourceCounts.degraded + sourceCounts.unknown;
   const failedDeliveries = numberValue(notifications.deliveries.failed);
+  const pushStatus = notifications.mode === "disabled" ? "disabled"
+    : notifications.mode === "external" ? "not_verified"
+    : failedDeliveries > 0 ? "degraded" : "operational";
   const tasks = [
     { id: "news-candidates", label: "Noticias candidatas pendientes de revisión", count: numberValue(news.candidate), detail: "Revisar, editar o descartar candidatas en Noticias.", section: "news", tone: numberValue(news.candidate) > 0 ? "warning" : "ok" },
     { id: "news-unknown", label: "Publicaciones pendientes de aprobación", count: numberValue(news.approved), detail: "Noticias aprobadas todavía no publicadas.", section: "news", tone: numberValue(news.approved) > 0 ? "warning" : "ok" },
     { id: "community-reports", label: "Reportes de Comunidad abiertos", count: openReportsCount, detail: "Revisar reportes pendientes de moderación.", section: "community", tone: openReportsCount > 0 ? "warning" : "ok" },
     { id: "community-pre", label: "Contenidos en revisión preventiva", count: pendingPreModerationCount, detail: "Aprobar, rechazar o restringir participación.", section: "community", tone: pendingPreModerationCount > 0 ? "warning" : "ok" },
-    { id: "sources", label: "Fuentes que requieren atención", count: attentionSources, detail: "Revisar fuentes parciales, antiguas o sin éxito reciente.", section: "sources", tone: attentionSources > 0 ? "warning" : "ok" },
+    { id: "sources", label: "Fuentes degradadas o no verificadas", count: attentionSources, detail: `${sourceCounts.operational} operativas · ${sourceCounts.degraded} degradadas · ${sourceCounts.disabled} deshabilitadas · ${sourceCounts.unknown} no verificadas.`, section: "sources", tone: attentionSources > 0 ? "warning" : "ok" },
     { id: "push", label: "Entregas push fallidas registradas", count: failedDeliveries, detail: "Revisar errores y estado del servicio de notificaciones.", section: "notifications", tone: failedDeliveries > 0 ? "danger" : "ok" },
   ];
   const newsAutoEnabled = ternaryValue(newsAuto?.enabled);
@@ -332,9 +572,12 @@ export async function adminConsoleOverview(database: CommunityDatabase, publicDa
       activeNotices: notices, pushSubscriptionsActive: activePushSubscriptions,
       savedPublications: savedPublicationsCount, manualEvents: manualEventsCount,
     },
-    opportunities, trainings, sources: { rows: sources, operational: operationalSources, attention: attentionSources },
+    opportunities, trainings,
+    sources: { rows: sources, operational: sourceCounts.operational, degraded: sourceCounts.degraded, disabled: sourceCounts.disabled,
+      unknown: sourceCounts.unknown, attention: attentionSources },
     services: {
-      publicCatalog: { status: attentionSources === 0 ? "operational" : "attention", detail: `${operationalSources} de ${sources.length} fuentes operativas` },
+      publicCatalog: { status: sourceCounts.degraded > 0 ? "degraded" : sourceCounts.unknown > 0 ? "unknown" : "operational",
+        detail: `${sourceCounts.operational} operativas · ${sourceCounts.degraded} degradadas · ${sourceCounts.disabled} deshabilitadas · ${sourceCounts.unknown} sin verificar` },
       news: {
         status: String(newsSync?.status || "unknown"),
         lastAttemptAt: isoOrNull(newsSync?.lastAttemptAt), lastSuccessfulAt: isoOrNull(newsSync?.lastSuccessfulAt),
@@ -342,7 +585,7 @@ export async function adminConsoleOverview(database: CommunityDatabase, publicDa
         policyVersion: textValue(newsAuto?.policyVersion, 60) || "No disponible",
       },
       notifications: {
-        mode: notifications.mode, workerDispatchEnabled: notifications.workerDispatchEnabled,
+        status: pushStatus, mode: notifications.mode, workerDispatchEnabled: notifications.workerDispatchEnabled,
         deliveries: notifications.deliveries, lastAcceptedAt: notifications.lastAcceptedAt, lastAttemptAt: notifications.lastAttemptAt,
         recentErrorCodes: notifications.recentErrorCodes,
       },
@@ -472,7 +715,8 @@ export async function adminTrainings(privateDatabase: CommunityDatabase, publicD
   const status = (filters.get("status") || "").trim().slice(0, 40).toUpperCase();
   const query = (filters.get("q") || "").trim().slice(0, 100);
   const page = Math.min(1000, Math.max(0, Number.parseInt(filters.get("page") || "0", 10) || 0));
-  const [aggregates, syncRows] = await Promise.all([publicationAggregates(publicDatabase), safePublicSyncRows(publicDatabase)]);
+  const [aggregates, syncRows, sourceContext] = await Promise.all([publicationAggregates(publicDatabase),
+    safePublicSyncRows(publicDatabase), loadSourceContext(privateDatabase, {})]);
   const summary = trainingSummary(aggregates);
   const clauses = ["kind='capacitacion'", "removed_at IS NULL"];
   const values: unknown[] = [];
@@ -492,30 +736,30 @@ export async function adminTrainings(privateDatabase: CommunityDatabase, publicD
     expiresAt: isoOrNull(row.expiresAt), sourcePublishedAt: isoOrNull(row.sourcePublishedAt), updatedAt: isoOrNull(row.updatedAt),
     officialUrl: /^https:\/\//i.test(textValue(row.officialUrl, 2048)) ? textValue(row.officialUrl, 2048) : null,
   }));
-  const trainingSources = syncRows.filter((row) => ["Capacitación Docente", "INFoD / AulaS-TIC", "CeNET / INET"].includes(row.source)).map((row) => ({
-    ...row, label: SOURCE_LABELS[row.source] || row.source, health: sourceHealth(row, now.getTime()),
-  }));
-  const fdciControl = await firstRow<Row>(privateDatabase, "SELECT status, last_result AS lastResult FROM fdci_automation_control WHERE id=1");
+  const trainingSources = buildSources(syncRows, aggregates, now.getTime(), sourceContext)
+    .filter((row) => ["Capacitación Docente", "INFoD / AulaS-TIC", "CeNET / INET"].includes(row.source));
   return {
     source, status: status || null, q: query, page, hasMore: rows.length > 40,
     summary, items, sync: trainingSources,
-    fdciControl: { status: textValue(fdciControl?.status, 30) || "HALTED", lastResult: /^[A-Z0-9_]{2,60}$/.test(textValue(fdciControl?.lastResult, 60)) ? textValue(fdciControl?.lastResult, 60) : null },
+    fdciControl: { status: sourceContext.fdciControlStatus || "HALTED", lastResult: sourceContext.fdciLastResult },
     generatedAt: now.toISOString(),
   };
 }
 
 // ---------- Sources & automations ----------
-export async function adminSources(database: CommunityDatabase, publicDatabase: CommunityDatabase, now = new Date()) {
-  const [syncRows, aggregates, newsSync, newsAuto, fdciControl, fdciCheckpoint] = await Promise.all([
+export async function adminSources(database: CommunityDatabase, publicDatabase: CommunityDatabase, settingsOrNow: Settings | Date = {}, maybeNow = new Date()) {
+  const settings = settingsOrNow instanceof Date ? {} : settingsOrNow;
+  const now = settingsOrNow instanceof Date ? settingsOrNow : maybeNow;
+  const [syncRows, aggregates, newsSync, newsAuto, sourceContext] = await Promise.all([
     safePublicSyncRows(publicDatabase), publicationAggregates(publicDatabase),
     firstRow<Row>(database, 'SELECT last_attempt_at AS lastAttemptAt, last_successful_at AS lastSuccessfulAt, status, pending_candidates AS pendingCandidates FROM news_sync_status WHERE id=1'),
     firstRow<Row>(database, 'SELECT auto_publish_enabled AS enabled, policy_version AS policyVersion, updated_at AS updatedAt FROM news_automation_control WHERE id=1'),
-    firstRow<Row>(database, 'SELECT status, last_result AS lastResult FROM fdci_automation_control WHERE id=1'),
-    firstRow<Row>(database, 'SELECT revision, cycle, last_cycle_status AS lastCycleStatus, last_completed_at AS lastCompletedAt FROM fdci_import_checkpoint WHERE id=1'),
+    loadSourceContext(database, settings),
   ]);
-  const sources = buildSources(syncRows, aggregates, now.getTime());
+  const sources = buildSources(syncRows, aggregates, now.getTime(), sourceContext);
   return {
     sources,
+    juntas: sourceContext.juntas,
     news: {
       lastAttemptAt: isoOrNull(newsSync?.lastAttemptAt), lastSuccessfulAt: isoOrNull(newsSync?.lastSuccessfulAt),
       status: textValue(newsSync?.status, 40) || "unknown", pendingCandidates: numberValue(newsSync?.pendingCandidates),
@@ -523,15 +767,17 @@ export async function adminSources(database: CommunityDatabase, publicDatabase: 
       updatedAt: isoOrNull(newsAuto?.updatedAt),
     },
     fdci: {
-      controlStatus: /^[A-Z0-9_]{2,30}$/.test(textValue(fdciControl?.status, 30)) ? textValue(fdciControl?.status, 30) : "UNKNOWN",
-      lastResult: /^[A-Z0-9_]{2,60}$/.test(textValue(fdciControl?.lastResult, 60)) ? textValue(fdciControl?.lastResult, 60) : null,
-      checkpointRevision: numberValue(fdciCheckpoint?.revision), checkpointCycle: numberValue(fdciCheckpoint?.cycle),
-      lastCycleStatus: textValue(fdciCheckpoint?.lastCycleStatus, 30) || null, lastCompletedAt: isoOrNull(fdciCheckpoint?.lastCompletedAt),
+      controlStatus: sourceContext.fdciControlStatus || "UNKNOWN",
+      lastResult: sourceContext.fdciLastResult,
+      checkpointRevision: sourceContext.fdciCheckpointRevision, checkpointCycle: sourceContext.fdciCheckpointCycle,
+      lastCycleStatus: sourceContext.fdciCheckpointStatus, lastCompletedAt: sourceContext.fdciCheckpointCompletedAt,
+      pendingQueue: sourceContext.fdciQueue,
     },
     notes: [
-      "La próxima ejecución por fuente no se puede inferir desde sync_state; el panel no promete horarios.",
-      "El historial de corridas y los contadores de altas/cambios no están expuestos en la proyección pública de estado.",
-      "Los controles manuales existentes están en Noticias (publicación automática y publicar candidatas aptas, con confirmación).",
+      "La salud de Juntas se calcula con los checkpoints reales de ejecución; los registros sync_state heredados se muestran como históricos cuando no representan un proceso activo.",
+      "Los registros históricos, contenidos estáticos y procesos manuales deshabilitados se muestran como deshabilitados, no como fallas operativas actuales.",
+      "El despacho de notificaciones push deshabilitado se informa como deshabilitado y no como plenamente operativo.",
+      "Las acciones de escritura siguen limitadas a las operaciones autorizadas; no se ejecutan importaciones manuales desde esta vista.",
     ],
     generatedAt: now.toISOString(),
   };
@@ -603,12 +849,14 @@ export async function adminAISection(database: CommunityDatabase, publicDatabase
 
 // ---------- Infrastructure ----------
 export async function adminInfrastructure(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date()) {
-  const [resources, aggregates, syncRows] = await Promise.all([
+  const [resources, aggregates, syncRows, sourceContext] = await Promise.all([
     adminResourceUsage(settings, { now: now.getTime() }),
     publicationAggregates(publicDatabase),
     safePublicSyncRows(publicDatabase),
+    loadSourceContext(database, settings),
   ]);
-  const sources = buildSources(syncRows, aggregates, now.getTime());
+  const sources = buildSources(syncRows, aggregates, now.getTime(), sourceContext);
+  const sourceCounts = sourceStateCounts(sources);
   const [users, profiles, news] = await Promise.all([
     countRows(database, 'SELECT COUNT(*) AS count FROM "user"'),
     countRows(database, 'SELECT COUNT(*) AS count FROM profiles'),
@@ -623,7 +871,8 @@ export async function adminInfrastructure(database: CommunityDatabase, publicDat
     },
     worker: { name: "docentetuc", runtime: "Cloudflare Workers", version: null as string | null, note: "La versión y el historial de despliegues no están disponibles dentro del Worker; no se consultan APIs adicionales." },
     dataVolume: { publicRecords: aggregates.reduce((total, row) => total + row.count, 0), users, profiles, news },
-    services: { sourcesOperational: sources.filter((row) => row.health.state === "operational").length, sourcesAttention: sources.filter((row) => row.health.state === "attention").length, sourcesTotal: sources.length },
+    services: { sourcesOperational: sourceCounts.operational, sourcesDegraded: sourceCounts.degraded, sourcesDisabled: sourceCounts.disabled,
+      sourcesUnknown: sourceCounts.unknown, sourcesAttention: sourceCounts.degraded + sourceCounts.unknown, sourcesTotal: sources.length },
     limits: [
       { label: "Plan de datos", value: "Turso free/Starter según configuración", note: "Los valores de consumo se consultan a la API de Turso y pueden ser estimaciones del proveedor." },
       { label: "Cloudflare Worker", value: "Sin costo adicional configurado", note: "El panel no consulta la API de facturación de Cloudflare ni muestra límites de CPU/requests." },

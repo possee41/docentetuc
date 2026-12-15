@@ -51,6 +51,9 @@ function fixture() {
     CREATE TABLE manual_events(id TEXT PRIMARY KEY, user_id TEXT);
     CREATE TABLE fdci_automation_control(id INTEGER PRIMARY KEY, status TEXT, last_result TEXT);
     CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY, revision INTEGER, cycle INTEGER, last_cycle_status TEXT, last_completed_at TEXT);
+    CREATE TABLE fdci_delta_queue(id INTEGER PRIMARY KEY);
+    CREATE TABLE juntas_import_checkpoint(root_id TEXT PRIMARY KEY, category TEXT, status TEXT, last_attempt_at TEXT,
+      last_success_at TEXT, error_code TEXT, lease_owner TEXT, lease_until TEXT, state_json TEXT);
     CREATE TABLE import_gate_lease(id INTEGER PRIMARY KEY, source TEXT, expires_at TEXT, opened_at TEXT, opened_by TEXT);
     CREATE TABLE import_gateway_identity(id INTEGER PRIMARY KEY, database_name TEXT, database_id TEXT);
     CREATE TABLE publications(id TEXT PRIMARY KEY, source TEXT, kind TEXT, category TEXT, title TEXT, status TEXT,
@@ -66,6 +69,8 @@ function fixture() {
   raw.exec(`
     INSERT INTO community_moderators VALUES('${ADMIN}','admin','2026-12-02T10:00:00.000Z');
     INSERT INTO news_automation_control VALUES(1,0,'news-auto-v1','2026-12-14T20:48:26.983Z','${ADMIN}');
+    INSERT INTO fdci_automation_control VALUES(1,'HALTED',NULL);
+    INSERT INTO fdci_import_checkpoint VALUES(1,4,2,'OK','2026-12-12T17:00:23Z');
     INSERT INTO news_sync_status VALUES(1,'2026-12-15T08:57:23.638Z','2026-12-15T08:57:23.638Z','success','[]',0,'2026-12-15T08:57:45.207Z');
     INSERT INTO community_posts VALUES('post-1','${USER}','Consulta sintética','2026-12-14T18:00:00.000Z','visible');
     INSERT INTO community_reports VALUES('report-1','${USER}','post','post-1',NULL,'off_topic','open','2026-12-14T19:00:00.000Z');
@@ -139,9 +144,12 @@ test("centro de incidencias detecta, clasifica y explica problemas con evidencia
     assert.equal(result.configuration.newsAutoPublish.enabled, false);
     const report = byId["source:INFoD / AulaS-TIC"].technicalReport;
     for (const heading of ["# Informe técnico", "## Versión del sistema", "## Objetivo de la corrección", "## Contexto",
-      "## Error o situación observada", "## Impacto sobre los usuarios", "## Evidencias disponibles", "## Acciones intentadas", "## Posibles soluciones"]) {
+      "## Error o situación observada", "## Impacto sobre los usuarios", "## Evidencias disponibles", "## Acciones intentadas", "## Posibles soluciones",
+      "## Contexto específico para OpenCode"]) {
       assert.ok(report.includes(heading), heading);
     }
+    assert.match(report, /Fuente técnica: INFoD \/ AulaS-TIC/);
+    assert.match(report, /Referencias sugeridas:/);
     const serialized = JSON.stringify(result);
     for (const secret of SECRETS) assert.equal(serialized.includes(secret), false, `no debe exponer ${secret}`);
   } finally { raw.close(); }
@@ -159,7 +167,8 @@ test("diagnóstico comprueba bases, noticias, fuentes, notificaciones y lease si
     assert.equal(byId["news-parity"].status, "ok");
     assert.equal(byId["sources"].status, "warning");
     assert.equal(byId["import-lease"].status, "warning");
-    assert.equal(byId["notifications"].status, "warning");
+    assert.equal(byId["notifications"].status, "disabled");
+    assert.match(byId["notifications"].detail, /Despacho deshabilitado intencionalmente/);
     assert.equal(byId["community"].status, "warning");
     assert.equal(byId["resources"].status, "not_verified");
     assert.equal(diagnostics.overall, "warning");
@@ -275,4 +284,103 @@ test("ruta de operaciones exige administrador, cuerpo acotado y mismo origen; el
   for (const marker of ["popstate", "pushState", "history.back()", "Centro de incidencias", "Volver", "Resumen general", "← Volver"]) assert.ok(panel.includes(marker), marker);
   for (const marker of ["Copiar informe", "navigator.clipboard", "technicalReport", "Causa confirmada", "Requiere programación", "Volver a incidencias", "Resultado de intervenciones", "Publicar candidatas aptas"]) assert.ok(incidents.includes(marker), marker);
   assert.match(panel, /section === "news" && <NewsAdminPanel \/>/);
+});
+
+test("diagnóstico específico de una fuente entrega comprobaciones propias y no solo el diagnóstico general", async () => {
+  const { raw, database } = fixture();
+  try {
+    const juntas = raw.prepare(`INSERT INTO juntas_import_checkpoint
+      (root_id,category,status,last_attempt_at,last_success_at,error_code,lease_owner,lease_until,state_json)
+      VALUES(?,?,?,?,?,?,?,?,?)`);
+    juntas.run("pad-primaria","Padrones","PARTIAL","2026-12-15T11:00:00Z","2026-12-14T11:00:00Z",null,null,null,JSON.stringify({ queue: Array(33).fill({ id: "folder" }) }));
+    juntas.run("pad-secundaria","Padrones","OK","2026-12-15T11:05:00Z","2026-12-15T11:00:00Z",null,null,null,"{}");
+    juntas.run("com-tecnica","Comunicados","PARTIAL","2026-12-15T11:10:00Z","2026-12-14T11:00:00Z",null,null,null,JSON.stringify({ docIndex: 3, queue: [] }));
+    raw.prepare("UPDATE sync_state SET last_successful_sync_at=?, last_attempt_at=? WHERE source='SIME'").run("2026-12-14T00:00:00Z","2026-12-14T00:00:00Z");
+    const calls: string[] = [];
+    const fetcher = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response("ok", { status: 200, headers: { "Content-Type": "text/html" } });
+    }) as typeof fetch;
+    const settings = { PUSH_DISPATCH_MODE: "disabled" };
+    const padrones = await runAdminDiagnostics(database, database, settings, NOW, { incidentId: "source:Padrones" }, fetcher);
+    assert.equal(padrones.scope, "source");
+    assert.equal(padrones.source?.id, "Padrones");
+    assert.equal(padrones.overall, "warning");
+    const padChecks = Object.fromEntries((padrones.checks || []).map((check) => [check.id, check]));
+    for (const id of ["source-state","source-lifecycle","source-pending","source-catalog","juntas-coverage","juntas-errors","juntas-leases","source-connectivity"]) assert.ok(padChecks[id], id);
+    assert.equal(padChecks["source-state"].status, "warning");
+    assert.match(padChecks["juntas-coverage"].detail, /1 de 2 raíces/);
+    assert.match(padChecks["juntas-coverage"].detail, /33 carpetas en cola/);
+    assert.equal(padChecks["juntas-errors"].status, "ok");
+    assert.equal(padChecks["source-connectivity"].status, "not_verified");
+    assert.equal(calls.length, 0, "Padrones no dispara una sonda de red no configurada");
+
+    const sime = await runAdminDiagnostics(database, database, settings, NOW, { target: "source:SIME" }, fetcher);
+    const simeChecks = Object.fromEntries((sime.checks || []).map((check) => [check.id, check]));
+    assert.equal(sime.source?.id, "SIME");
+    assert.equal(simeChecks["source-state"].status, "warning");
+    assert.match(simeChecks["source-state"].detail, /26 h/);
+    assert.equal(simeChecks["source-connectivity"].status, "ok");
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /sime\.educaciontuc\.gov\.ar/);
+
+    const fdci = await runAdminDiagnostics(database, database, settings, NOW, { target: "source:Capacitación Docente" }, fetcher);
+    const fdciChecks = Object.fromEntries((fdci.checks || []).map((check) => [check.id, check]));
+    assert.equal(fdci.source?.health?.state, "disabled");
+    assert.equal(fdciChecks["source-lifecycle"].status, "disabled");
+    assert.equal(fdciChecks["fdci-control"].status, "disabled");
+    assert.equal(fdciChecks["fdci-queue"].status, "ok");
+
+    const legacy = await runAdminDiagnostics(database, database, settings, NOW, { target: "source:Llamados abiertos" }, fetcher);
+    const legacyChecks = Object.fromEntries((legacy.checks || []).map((check) => [check.id, check]));
+    assert.equal(legacy.source?.health?.state, "disabled");
+    assert.equal(legacyChecks["source-lifecycle"].status, "disabled");
+    assert.equal(legacyChecks["juntas-coverage"].status, "disabled");
+
+    const op = await runAdminOperation(database, database, settings, ADMIN, {
+      action: "run_diagnostics", idempotencyKey: "diag-source-0001", incidentId: "source:Padrones", target: "source:Padrones",
+    }, NOW);
+    assert.equal(op.operation.result.scope, "source");
+    assert.equal((op.operation.result.source as { id?: string } | undefined)?.id, "Padrones");
+    assert.match(op.operation.summary, /Diagnóstico específico de Juntas · padrones/);
+    assert.ok(Array.isArray(op.operation.result.checks));
+    assert.equal(op.operation.status, "warning");
+  } finally { raw.close(); }
+});
+
+test("fuentes históricas y deshabilitadas no generan incidencias operativas ocultas y los informes son específicos", async () => {
+  const { raw, database } = fixture();
+  try {
+    const juntas = raw.prepare(`INSERT INTO juntas_import_checkpoint
+      (root_id,category,status,last_attempt_at,last_success_at,error_code,lease_owner,lease_until,state_json)
+      VALUES(?,?,?,?,?,?,?,?,?)`);
+    juntas.run("com-tecnica","Comunicados","PARTIAL","2026-12-15T11:10:00Z","2026-12-14T11:00:00Z",null,null,null,JSON.stringify({ docIndex: 3, queue: [] }));
+    const result = await adminIncidents(database, database, { PUSH_DISPATCH_MODE: "disabled" }, NOW);
+    const byId = Object.fromEntries(result.incidents.map((incident) => [incident.id, incident]));
+    assert.equal(byId["source:Capacitación Docente"], undefined);
+    assert.equal(byId["source:Llamados abiertos"], undefined);
+    assert.equal(byId["source:Resoluciones"], undefined);
+    assert.equal(byId["source:Información oficial Tucumán"], undefined);
+    const juntasIncident = byId["source:Comunicados"];
+    assert.ok(juntasIncident);
+    assert.equal(juntasIncident.classification, "requires_programming");
+    assert.equal(juntasIncident.actions.some((action) => action.label === "Diagnosticar esta fuente"), true);
+    assert.ok(juntasIncident.actions.some((action) => action.navigateTo === "sources"));
+    assert.ok(juntasIncident.actions.some((action) => action.navigateTo === "automations"));
+    assert.ok(juntasIncident.openCodeContext?.some((line) => line.includes("Referencias sugeridas")));
+    assert.match(juntasIncident.technicalReport, /## Contexto específico para OpenCode/);
+    assert.match(juntasIncident.technicalReport, /Pendientes conocidos: Pendientes actuales de Juntas/);
+  } finally { raw.close(); }
+});
+
+test("paneles muestran resultados legibles en español y estados diferenciados sin JSON crudo como resultado principal", () => {
+  const resultView = readFileSync(new URL("../components/admin/admin-operation-result.tsx", import.meta.url), "utf8");
+  const incidents = readFileSync(new URL("../components/admin/admin-incidents-section.tsx", import.meta.url), "utf8");
+  const sections = readFileSync(new URL("../components/admin/admin-sections.tsx", import.meta.url), "utf8");
+  for (const marker of ["OperationResultSummary", "Correcto", "Requiere atención", "No verificado", "Deshabilitado", "Diagnóstico específico de"]) assert.ok(resultView.includes(marker), marker);
+  assert.ok(incidents.includes("<OperationResultSummary result={outcome.result} />"));
+  assert.ok(incidents.includes("<OperationResultSummary result={operation.result} />"));
+  assert.ok(incidents.includes("Ver detalle técnico JSON"));
+  for (const marker of ["Fuentes operativas", "Fuentes degradadas", "Fuentes deshabilitadas", "Fuentes no verificadas",
+    "Despacho de notificaciones deshabilitado", "Registro histórico", "Contenido estático", "Manual deshabilitado"]) assert.ok(sections.includes(marker), marker);
 });

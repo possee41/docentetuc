@@ -43,6 +43,9 @@ function fixture() {
     CREATE TABLE manual_events(id TEXT PRIMARY KEY, user_id TEXT);
     CREATE TABLE fdci_automation_control(id INTEGER PRIMARY KEY, status TEXT, last_result TEXT);
     CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY, revision INTEGER, cycle INTEGER, last_cycle_status TEXT, last_completed_at TEXT);
+    CREATE TABLE fdci_delta_queue(id INTEGER PRIMARY KEY);
+    CREATE TABLE juntas_import_checkpoint(root_id TEXT PRIMARY KEY, category TEXT, status TEXT, last_attempt_at TEXT,
+      last_success_at TEXT, error_code TEXT, lease_owner TEXT, lease_until TEXT, state_json TEXT);
     CREATE TABLE publications(id TEXT PRIMARY KEY, source TEXT, kind TEXT, category TEXT, title TEXT, status TEXT,
       normalized_status TEXT, source_status TEXT, junta TEXT, level TEXT, location TEXT, character TEXT,
       starts_at TEXT, ends_at TEXT, registration_open_at TEXT, registration_close_at TEXT, expires_at TEXT,
@@ -156,7 +159,11 @@ test("resumen general reúne tareas, fuentes, servicios y actividad sin secretos
     assert.equal(overview.trainings.active, 1);
     assert.equal(overview.trainings.unknown, 2);
     assert.equal(overview.sources.operational, 1);
-    assert.ok(overview.sources.attention >= 2);
+    assert.ok(overview.sources.degraded >= 2);
+    assert.ok(overview.sources.degraded + overview.sources.unknown >= 2);
+    assert.equal(overview.services.notifications.status, "disabled");
+    assert.equal(overview.services.notifications.mode, "disabled");
+    assert.equal(overview.services.publicCatalog.status, "degraded");
     const tasks = Object.fromEntries(overview.tasks.map((task) => [task.id, task.count]));
     assert.equal(tasks["news-candidates"], 1);
     assert.equal(tasks["community-reports"], 1);
@@ -238,15 +245,25 @@ test("fuentes informa salud, automatizaciones y límites sin prometer horarios",
     const result = await adminSources(database, database, NOW);
     const bySource = Object.fromEntries(result.sources.map((row) => [row.source, row]));
     assert.equal(bySource.SIME.health.state, "operational");
-    assert.equal(bySource["Capacitación Docente"].health.state, "attention");
+    assert.equal(bySource["Capacitación Docente"].health.state, "disabled");
+    assert.equal(bySource["Capacitación Docente"].lifecycle, "manual");
+    assert.equal(bySource["INFoD / AulaS-TIC"].health.state, "degraded");
     assert.equal(bySource["INFoD / AulaS-TIC"].health.label, "Recorrido parcial");
+    assert.equal(bySource["CeNET / INET"].health.state, "degraded");
     assert.equal(bySource["CeNET / INET"].errorCode, "NETWORK_ERROR");
     assert.equal(bySource["Padrones y Comunicados"].health.state, "unknown");
+    assert.equal(bySource["Llamados abiertos"].health.state, "disabled");
+    assert.equal(bySource["Llamados abiertos"].lifecycle, "legacy");
+    assert.equal(bySource["Información oficial Tucumán"].health.state, "disabled");
+    assert.equal(bySource["Información oficial Tucumán"].lifecycle, "static");
+    assert.equal(bySource.Resoluciones.health.state, "disabled");
+    assert.equal(result.sources.length, 10);
     assert.equal(result.news.autoPublishEnabled, false);
     assert.equal(result.news.pendingCandidates, 1);
     assert.equal(result.fdci.controlStatus, "HALTED");
     assert.equal(result.fdci.checkpointRevision, 7);
-    assert.ok(result.notes.some((note) => note.includes("no se puede inferir")));
+    assert.equal(result.fdci.pendingQueue, 0);
+    assert.ok(result.notes.some((note) => note.includes("checkpoints reales")));
     forbidden(result);
   } finally { raw.close(); }
 });
@@ -380,4 +397,35 @@ test("panel Admin 1.0 conserva módulos, navegación agrupada, tema y avisos rea
   assert.ok(css.includes("[data-theme=\"dark\"] .dt-admin"));
   assert.ok(css.includes("@media (max-width: 960px)"));
   assert.equal(/^\s*body\s*\{/m.test(css), false);
+});
+
+test("fuentes distingue Juntas parciales, registros históricos, estáticos y frescura diaria", async () => {
+  const { raw, database } = fixture();
+  try {
+    const juntas = raw.prepare(`INSERT INTO juntas_import_checkpoint
+      (root_id,category,status,last_attempt_at,last_success_at,error_code,lease_owner,lease_until,state_json)
+      VALUES(?,?,?,?,?,?,?,?,?)`);
+    juntas.run("pad-primaria","Padrones","PARTIAL","2026-12-14T14:50:00Z","2026-12-13T14:00:00Z",null,null,null,JSON.stringify({ queue: Array(33).fill({ id: "folder" }) }));
+    juntas.run("pad-secundaria","Padrones","OK","2026-12-14T14:55:00Z","2026-12-14T14:30:00Z",null,null,null,"{}");
+    juntas.run("com-tecnica","Comunicados","PARTIAL","2026-12-14T14:58:00Z","2026-12-13T14:00:00Z",null,null,null,JSON.stringify({ docIndex: 3, queue: [] }));
+    raw.prepare("UPDATE sync_state SET last_successful_sync_at=?, last_attempt_at=? WHERE source='SIME'").run("2026-12-13T01:00:00Z","2026-12-13T01:00:00Z");
+    const result = await adminSources(database, database, { LEGACY_SYNC_PAUSED: "true" }, NOW);
+    const bySource = Object.fromEntries(result.sources.map((row) => [row.source, row]));
+    assert.equal(bySource.SIME.health.state, "degraded");
+    assert.equal(bySource.SIME.health.subtype, "stale");
+    assert.match(bySource.SIME.health.reason, /26 h/);
+    assert.equal(bySource.Padrones.health.state, "degraded");
+    assert.match(bySource.Padrones.pendingNote, /1 de 2 raíces/);
+    assert.match(bySource.Padrones.pendingNote, /33 carpetas en cola/);
+    assert.equal(bySource.Comunicados.health.state, "degraded");
+    assert.match(bySource.Comunicados.pendingNote, /1 documento en curso/);
+    assert.equal(bySource.Comunicados.lifecycle, "active");
+    assert.equal(bySource.Comunicados.label, "Juntas · comunicados");
+    assert.equal(bySource["Padrones y Comunicados"].health.state, "degraded");
+    assert.match(bySource["Padrones y Comunicados"].health.reason, /corte inicial/);
+    assert.equal(bySource["Llamados abiertos"].health.state, "disabled");
+    assert.equal(bySource.Resoluciones.lifecycle, "legacy");
+    assert.equal(bySource["Información oficial Tucumán"].lifecycle, "static");
+    assert.equal(bySource["Capacitación Docente"].lifecycle, "manual");
+  } finally { raw.close(); }
 });
