@@ -1,5 +1,6 @@
 # Prepared only: publish/credentials/first import/daily enable each require authorization.
 name: Juntas production maintenance
+run-name: DocenteTuc ${{ inputs.cycle_id || github.event_name }}
 on:
   # schedule: [{ cron: '7 11 * * *' }] # 08:07 Tucuman; NOT ACTIVE
   workflow_dispatch:
@@ -8,15 +9,19 @@ on:
         description: 'Only after inspecting a failed/cancelled previous run; exact run ID'
         type: string
         default: ''
+      cycle_id:
+        description: 'Identificador del ciclo automático coordinado por Cloudflare (uso interno)'
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: daily-production-source-writes
+  group: daily-production-source-writes-${{ github.event_name == 'schedule' && 'schedule' || inputs.cycle_id != '' && 'automation' || 'interactive' }}
   cancel-in-progress: false
 jobs:
   preflight:
-    if: github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.JUNTAS_PRODUCTION_ENABLED == 'true' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.JUNTAS_DAILY_ENABLED == 'true'))
+    if: github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.JUNTAS_PRODUCTION_ENABLED == 'true' && github.run_attempt == 1 && ((github.event_name == 'workflow_dispatch' && (inputs.cycle_id == '' || github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars.JUNTAS_DAILY_ENABLED == 'true')) || (github.event_name == 'schedule' && vars.JUNTAS_DAILY_ENABLED == 'true'))
     runs-on: ubuntu-latest
     outputs:
       runtime_sha: ${{ steps.validate.outputs.runtime_sha }}

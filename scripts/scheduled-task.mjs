@@ -4,11 +4,32 @@ export const SCHEDULED_TASKS = Object.freeze({
   "2-57/5 * * * *": ["push", "/api/push/dispatch"],
 });
 
-export function createScheduledHandler(applicationFetch) {
-  return (controller, environment, context) => runScheduledTask(controller.cron, environment.CRON_SECRET,
-    (request) => applicationFetch(request, environment, context),
-    environment.LEGACY_SYNC_PAUSED === "true", environment.PUSH_DISPATCH_MODE,
-    environment.DOCENTETUC_MAINTENANCE_MODE === "true");
+/** @param {((controller: unknown, environment: Record<string, unknown>, context: unknown) => Promise<unknown> | unknown) | null} [automationScheduler] */
+export function createScheduledHandler(applicationFetch, automationScheduler = null) {
+  return async (controller, environment, context) => {
+    let result, failure;
+    try {
+      result = await runScheduledTask(controller.cron, environment.CRON_SECRET,
+        (request) => applicationFetch(request, environment, context),
+        environment.LEGACY_SYNC_PAUSED === "true", environment.PUSH_DISPATCH_MODE,
+        environment.DOCENTETUC_MAINTENANCE_MODE === "true");
+    } catch (error) { failure = error; }
+    if (automationScheduler && controller.cron === "*/5 * * * *" && result !== "maintenance-paused") {
+      try {
+        const summary = await automationScheduler(controller, environment, context);
+        console.log("automation_scheduler_completed", JSON.stringify({
+          status: summary?.status || "unknown",
+          dispatched: (Array.isArray(summary?.dispatched) ? summary.dispatched : []).map((item) => ({
+            scheduleId: item.scheduleId, cycleId: item.cycleId, action: item.action, ...(item.code ? { code: item.code } : {}),
+          })),
+        }));
+      } catch (error) {
+        console.error("automation_scheduler_failed", /^[A-Z0-9_]{2,60}$/.test(error?.message || "") ? error.message : "AUTOMATION_SCHEDULER_FAILED");
+      }
+    }
+    if (failure) throw failure;
+    return result;
+  };
 }
 
 export async function runScheduledTask(cron, secret, fetcher, legacyPaused = false, pushMode = "worker", maintenanceMode = false) {

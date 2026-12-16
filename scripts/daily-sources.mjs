@@ -6,6 +6,7 @@ import { runPublicSourceImport } from "./import-public-sources.mjs";
 import { resolveGatewayConfig, verifyGatewayIdentity, runGatewayImport } from "./import-via-gateway.mjs";
 import { createDailyGitStore, runDailyBatch, runDailyCheckpoint, sealDailyState, validateDailyState } from "./daily-sync-state-legacy.mjs";
 import { callGate } from "./import-gate.mjs";
+import { cycleArtDate, nominalCycleForSchedule, parseCycleId } from "./automation-scheduler.mjs";
 
 // Reuse the existing collectors. Their writes are staged in Node, not sent to D1.
 export async function collectDailySnapshot(target, { sourceFetch = fetch, receiverFetch = fetch, now = new Date(), maintenance } = {}) {
@@ -42,15 +43,22 @@ export async function runDailySource(config, codeSha, { store, sourceFetch = fet
   config = { ...config, [secretName]: config[secretName] || config.DAILY_IMPORT_SECRET };
   const target = resolveGatewayConfig(config, codeSha);
   const sime = target.source === 'sime', invocations = [];
-  const maintenanceMode = sime && config.DAILY_EVENT_NAME === 'schedule';
-  const scheduleDay = maintenanceMode ? new Intl.DateTimeFormat('en-CA',{timeZone:'America/Argentina/Tucuman',year:'numeric',month:'2-digit',day:'2-digit'}).format(now) : undefined;
+  const explicitCycle = typeof config.DAILY_SCHEDULED_CYCLE === 'string' ? config.DAILY_SCHEDULED_CYCLE.trim() : '';
+  const automatedCycle = explicitCycle ? parseCycleId(explicitCycle, config.SYNC_SOURCE) : null;
+  if (explicitCycle && !automatedCycle) throw Error('DAILY_SCHEDULE_CYCLE_INVALID');
+  const automatedDispatch = config.DAILY_EVENT_NAME === 'workflow_dispatch' && Boolean(automatedCycle);
+  const maintenanceMode = sime && (config.DAILY_EVENT_NAME === 'schedule' || automatedDispatch);
+  const scheduleCycle = sime && maintenanceMode ? (automatedCycle || nominalCycleForSchedule('sime', now, 48)) : null;
+  const scheduleDay = scheduleCycle ? cycleArtDate(scheduleCycle.cycleId) : undefined;
   if (sime && config.IMPORT_GATEWAY_TARGET === 'production') {
     if (config.GITHUB_REPOSITORY !== 'possee41/docentetuc' || !config.DAILY_DEFAULT_BRANCH ||
         config.GITHUB_REF !== `refs/heads/${config.DAILY_DEFAULT_BRANCH}` ||
         config.GITHUB_RUN_ATTEMPT !== '1' || !/^[1-9]\d*$/.test(config.GITHUB_RUN_ID || '')) throw Error('SIME_PRODUCTION_EXECUTION_FORBIDDEN');
-    if (config.DAILY_EVENT_NAME === 'schedule') {
+    if (maintenanceMode) {
       if (config.SIME_PRODUCTION_DAILY_ENABLED !== 'true') throw Error('SIME_PRODUCTION_DAILY_DISABLED');
-      if (config.DAILY_EVENT_SCHEDULE !== '7 9 * * *' || config.SIME_PRODUCTION_APPROVED_SHA !== codeSha) throw Error('SIME_PRODUCTION_SCHEDULE_NOT_APPROVED');
+      if (config.SIME_PRODUCTION_APPROVED_SHA !== codeSha) throw Error('SIME_PRODUCTION_SCHEDULE_NOT_APPROVED');
+      if (config.DAILY_EVENT_NAME === 'schedule' && config.DAILY_EVENT_SCHEDULE !== '7 9 * * *') throw Error('SIME_PRODUCTION_SCHEDULE_NOT_APPROVED');
+      if (automatedDispatch && (config.GITHUB_ACTOR_ID !== '296786704' || explicitCycle !== scheduleCycle.cycleId)) throw Error('SIME_PRODUCTION_SCHEDULE_NOT_APPROVED');
     } else if (config.DAILY_EVENT_NAME !== 'workflow_dispatch' || config.GITHUB_ACTOR_ID !== '296786704' ||
         config.SIME_PRODUCTION_RECOVERY_ENABLED !== 'true' || config.SIME_PRODUCTION_RECOVERY_CONFIRM !== 'true')
       throw Error('SIME_PRODUCTION_RECOVERY_NOT_APPROVED');
@@ -72,8 +80,13 @@ export async function runDailySource(config, codeSha, { store, sourceFetch = fet
       (!['sime','infd','cenet'].includes(target.source) || config.DAILY_STATE_ENVIRONMENT !== 'production' || initial.state.data.environment !== 'production'))
     throw Error('DAILY_PRODUCTION_STATE_REQUIRED');
   if (initial.state.data.halted || initial.state.data.inFlight) throw Error("DAILY_HALTED_REVIEW_REQUIRED");
-  if (scheduleDay && initial.state.data.lastScheduledDay === scheduleDay) throw Error('SIME_DAILY_ALREADY_ATTEMPTED_OR_INVALID');
-  const recoveryRunId = sime && config.IMPORT_GATEWAY_TARGET === 'production' && config.DAILY_EVENT_NAME === 'workflow_dispatch' ? config.GITHUB_RUN_ID : undefined;
+  if (scheduleDay && initial.state.data.lastScheduledDay === scheduleDay) return {
+    source: target.source, examined: 0, processed: 0, pending: initial.state.data.pending || 0,
+    completed: (initial.state.data.pending || 0) === 0, created: 0, updated: 0, unchanged: 0,
+    skipped: true, code: 'SIME_DAILY_ALREADY_ATTEMPTED', cycleId: scheduleCycle?.cycleId || null,
+    lastSuccessAt: initial.state.data.lastSuccessAt || null, cursor: '', closed: null, invocations,
+  };
+  const recoveryRunId = sime && config.IMPORT_GATEWAY_TARGET === 'production' && config.DAILY_EVENT_NAME === 'workflow_dispatch' && !automatedDispatch ? config.GITHUB_RUN_ID : undefined;
   if (recoveryRunId && initial.state.data.recoveryRunId) throw Error('DAILY_RECOVERY_ALREADY_USED_OR_INVALID');
   if (sime && signal?.aborted) throw Error('SIME_CANCELLED');
   try { await verifyGatewayIdentity(target, receiverFetch); }

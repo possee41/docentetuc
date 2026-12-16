@@ -1,5 +1,6 @@
 import application from "./index.js";
 import { createScheduledHandler } from "./scheduled-task.mjs";
+import { runAutomationScheduler } from "./automation-scheduler.mjs";
 import documents from "./juntas-shell.mjs";
 import { juntasDocument } from "./juntas-document.mjs";
 import { juntasPublicApi } from "./juntas-public-api.mjs";
@@ -8,7 +9,8 @@ import { publicSnapshotApi } from "./public-snapshot.mjs";
 import { tursoActivationResponse, tursoScheduledActivationClosed } from "./turso-activation-gate.mjs";
 export { PublicSnapshot } from "./public-snapshot.mjs";
 
-const scheduled = createScheduledHandler((request, environment, context) => application.fetch(request, environment, context));
+const scheduled = createScheduledHandler((request, environment, context) => application.fetch(request, environment, context),
+  (controller, environment) => runAutomationScheduler({ now: new Date(controller.scheduledTime), environment, fetcher: fetch }));
 
 const worker = {
   fetch(request, environment, context) {

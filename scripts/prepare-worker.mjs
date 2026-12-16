@@ -20,4 +20,5 @@ await prepareJuntasShell();
 
 copyFileSync(fileURLToPath(new URL("./worker-entry.mjs", import.meta.url)), fileURLToPath(new URL("../dist/server/worker-entry.mjs", import.meta.url)));
 copyFileSync(fileURLToPath(new URL("./scheduled-task.mjs", import.meta.url)), fileURLToPath(new URL("../dist/server/scheduled-task.mjs", import.meta.url)));
+copyFileSync(fileURLToPath(new URL("./automation-scheduler.mjs", import.meta.url)), fileURLToPath(new URL("../dist/server/automation-scheduler.mjs", import.meta.url)));
 copyFileSync(fileURLToPath(new URL("./juntas-document.mjs", import.meta.url)), fileURLToPath(new URL("../dist/server/juntas-document.mjs", import.meta.url)));

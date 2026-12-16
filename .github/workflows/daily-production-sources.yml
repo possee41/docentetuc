@@ -1,4 +1,5 @@
 name: Production daily sources
+run-name: DocenteTuc ${{ inputs.cycle_id || github.event_name }}
 on:
   schedule:
     - cron: '7 9 * * *'
@@ -14,10 +15,14 @@ on:
         type: boolean
         default: false
         description: 'Confirmar una sola recuperación productiva SIME'
+      cycle_id:
+        description: 'Identificador del ciclo automático coordinado por Cloudflare (uso interno)'
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: daily-production-source-writes
+  group: daily-production-source-writes-${{ github.event_name == 'schedule' && 'schedule' || inputs.cycle_id != '' && 'automation' || 'interactive' }}
   cancel-in-progress: false
 jobs:
   sync:
@@ -28,9 +33,9 @@ jobs:
       github.run_attempt == 1 &&
       vars.DAILY_PRODUCTION_ENABLED == 'true' && vars.DAILY_PRODUCTION_APPROVED == 'true' &&
       (
-        ((github.event_name == 'schedule' && github.event.schedule == '7 9 * * *' && vars.DAILY_PRODUCTION_SIME_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.source == 'sime' && inputs.confirm_sime_recovery && github.actor_id == '296786704' && vars.SIME_PRODUCTION_RECOVERY_ENABLED == 'true')) ||
-        (((github.event_name == 'schedule' && github.event.schedule == '7 10 * * *') || (github.event_name == 'workflow_dispatch' && inputs.source == 'infd')) && vars.DAILY_PRODUCTION_INFD_ENABLED == 'true') ||
-        (((github.event_name == 'schedule' && github.event.schedule == '37 10 * * *') || (github.event_name == 'workflow_dispatch' && inputs.source == 'cenet')) && vars.DAILY_PRODUCTION_CENET_ENABLED == 'true')
+        ((github.event_name == 'schedule' && github.event.schedule == '7 9 * * *' && vars.DAILY_PRODUCTION_SIME_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.source == 'sime' && inputs.confirm_sime_recovery && github.actor_id == '296786704' && vars.SIME_PRODUCTION_RECOVERY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.source == 'sime' && inputs.cycle_id != '' && github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars.DAILY_PRODUCTION_SIME_ENABLED == 'true')) ||
+        (((github.event_name == 'schedule' && github.event.schedule == '7 10 * * *') || (github.event_name == 'workflow_dispatch' && inputs.source == 'infd' && (inputs.cycle_id == '' || github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true'))) && vars.DAILY_PRODUCTION_INFD_ENABLED == 'true') ||
+        (((github.event_name == 'schedule' && github.event.schedule == '37 10 * * *') || (github.event_name == 'workflow_dispatch' && inputs.source == 'cenet' && (inputs.cycle_id == '' || github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true'))) && vars.DAILY_PRODUCTION_CENET_ENABLED == 'true')
       )
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -51,6 +56,7 @@ jobs:
       DAILY_EVENT_NAME: ${{ github.event_name }}
       DAILY_EVENT_SCHEDULE: ${{ github.event.schedule }}
       DAILY_REQUESTED_SOURCE: ${{ inputs.source }}
+      DAILY_SCHEDULED_CYCLE: ${{ inputs.cycle_id }}
       SYNC_SOURCE: ${{ inputs.source || (github.event.schedule == '7 9 * * *' && 'sime') || (github.event.schedule == '7 10 * * *' && 'infd') || (github.event.schedule == '37 10 * * *' && 'cenet') }}
       IMPORT_GATEWAY_TARGET: production
       IMPORT_GATEWAY_PRODUCTION_ENABLED: ${{ vars.DAILY_PRODUCTION_APPROVED }}
