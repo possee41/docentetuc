@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ const sql = `CREATE TABLE "user" (id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NUL
   emailVerified INTEGER NOT NULL DEFAULT 0,image TEXT,createdAt TEXT NOT NULL,updatedAt TEXT NOT NULL);
   INSERT INTO "user" VALUES ('private-id','Synthetic','private@example.invalid',1,NULL,'2026-01-01','2026-01-02');`;
 
-function fixtures(root, { stale = false, organization = "possee41" } = {}) {
+function fixtures(root, { stale = false, organization = "possee41", sourceSchemaTables = ["user"] } = {}) {
   const observedAt = new Date(now - (stale ? 11 : 1) * 60_000).toISOString();
   const freeze = {
     freezeVerified: true, githubFreeze: true, repository: "possee41/docentetuc",
@@ -45,11 +46,37 @@ function fixtures(root, { stale = false, organization = "possee41" } = {}) {
   };
   const freezePath = join(root, "freeze.json");
   const attestationPath = join(root, "turso.json");
+  const sourceSchemaPath = join(root, "source-schema.json");
   const manifestPath = join(root, "manifest.json");
+  const sourceSchema = {
+    schemaVersion: 1,
+    checkedAt: observedAt,
+    repository: "possee41/docentetuc",
+    ref: "refs/heads/candidate/turso-stage7-consolidated-20261202",
+    runId,
+    runAttempt: 1,
+    candidateSha: sha,
+    operationId,
+    ledgerOperationId: "second-migration-20261209-e5a26dc4d1525a9d",
+    tables: [...new Set(sourceSchemaTables)].sort(),
+    tablesSha256: createHash("sha256").update(JSON.stringify([...new Set(sourceSchemaTables)].sort())).digest("hex"),
+    tableCount: new Set(sourceSchemaTables).size,
+    unknownTables: [],
+    queryCount: 1,
+    rowsRead: sourceSchemaTables.length,
+    rowsWritten: 0,
+    metricsComplete: true,
+    readOnlyQueryVerified: true,
+    mutationAttempted: false,
+    rowValuesIncluded: false,
+    credentialValuesIncluded: false,
+    exportStarted: false,
+  };
   return Promise.all([
     writeFile(freezePath, JSON.stringify(freeze)),
     writeFile(attestationPath, JSON.stringify(turso)),
-  ]).then(() => ({ freezePath, attestationPath, manifestPath }));
+    writeFile(sourceSchemaPath, JSON.stringify(sourceSchema)),
+  ]).then(() => ({ freezePath, attestationPath, sourceSchemaPath, manifestPath }));
 }
 
 function environment(paths) {
@@ -69,6 +96,7 @@ function environment(paths) {
     D1_DATABASE_NAME: "docentetuc-db",
     D1_WRITER_FREEZE_REPORT_FILE: paths.freezePath,
     TURSO_ATTESTATION_FILE: paths.attestationPath,
+    D1_EXPORT_SOURCE_SCHEMA_REPORT_FILE: paths.sourceSchemaPath,
     D1_EXPORT_VERIFICATION_MANIFEST_FILE: paths.manifestPath,
     D1_TURSO_MAX_ROWS: "750000",
     D1_TURSO_MAX_BYTES: "200000000",
@@ -164,6 +192,33 @@ test("a Turso attestation for another organization blocks before starting the ex
       env: environment(paths), fetcher: network.fetcher, now: () => now, wait: async () => {},
     }), /TURSO_ATTESTATION_DENIED/);
     assert.equal(network.calls.some(call => call.method === "POST" && call.url.endsWith("/export")), false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("an invalid source schema artifact blocks before starting the export", async () => {
+  const root = await mkdtemp(join(tmpdir(), "d1-export-equivalence-test-"));
+  try {
+    const paths = await fixtures(root);
+    await writeFile(paths.sourceSchemaPath, JSON.stringify({ schemaVersion: 1, tables: ["user"], tablesSha256: "0".repeat(64) }));
+    const network = successfulFetch();
+    await assert.rejects(runD1ExportEquivalence({
+      env: environment(paths), fetcher: network.fetcher, now: () => now, wait: async () => {},
+    }), /SOURCE_SCHEMA_INVALID/);
+    assert.equal(network.calls.some(call => call.method === "POST" && call.url.endsWith("/export")), false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("an export whose table manifest differs from the read-only D1 schema is rejected", async () => {
+  const root = await mkdtemp(join(tmpdir(), "d1-export-equivalence-test-"));
+  try {
+    const paths = await fixtures(root, { sourceSchemaTables: ["account", "user"] });
+    const network = successfulFetch();
+    await assert.rejects(runD1ExportEquivalence({
+      env: environment(paths), fetcher: network.fetcher, now: () => now, wait: async () => {},
+    }), /D1_EXPORT_VERIFICATION_SOURCE_SCHEMA_CHANGED/);
+    assert.equal(network.calls.filter(call => call.method === "POST" && call.url.endsWith("/export") &&
+      !JSON.parse(call.body).current_bookmark).length, 1);
+    await assert.rejects(readFile(paths.manifestPath));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
