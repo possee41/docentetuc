@@ -60,15 +60,41 @@ export function resolveGatewayConfig(config, revision = "") {
   return { source, endpoint: new URL(path, origin).toString(), origin: origin.origin, id, name, secret };
 }
 
-export async function verifyGatewayIdentity(target, fetcher = fetch) {
-  let response;
-  try { response = await fetcher(`${target.origin}/api/internal/import-identity?source=${target.source}`,
-    { headers: { Authorization: `Bearer ${target.secret}` }, redirect: "error", signal: AbortSignal.timeout(20_000) }); }
-  catch { throw new Error("GATEWAY_IDENTITY_UNAVAILABLE"); }
-  if (!response.ok) throw new Error(`GATEWAY_IDENTITY_HTTP_${response.status}`);
-  let body;
-  try { body = await response.json(); } catch { throw new Error("GATEWAY_IDENTITY_INVALID"); }
-  if (body?.id !== target.id || body?.name !== target.name) throw new Error("GATEWAY_IDENTITY_MISMATCH");
+const TRANSIENT_IDENTITY_STATUSES = new Set([408, 429, 502, 503, 504]);
+function identityError(message, transient = false) {
+  const error = new Error(message); error.gatewayIdentityTransient = transient; return error;
+}
+const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+// Preflight is read-only and idempotent: a bounded transient retry cannot open a
+// lease or accept a different identity. Every response still proves exact target.
+export async function verifyGatewayIdentity(target, fetcher = fetch, { attempts = 2, delayMs = 250, sleep = pause } = {}) {
+  if (!Number.isInteger(attempts) || attempts < 1 || attempts > 3 || !Number.isFinite(delayMs) || delayMs < 0 || delayMs > 1000)
+    throw Error("GATEWAY_IDENTITY_OPTIONS_INVALID");
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let response;
+    try { response = await fetcher(`${target.origin}/api/internal/import-identity?source=${target.source}`,
+      { headers: { Authorization: `Bearer ${target.secret}` }, redirect: "error", signal: AbortSignal.timeout(20_000) }); }
+    catch {
+      lastError = identityError("GATEWAY_IDENTITY_UNAVAILABLE", true);
+      if (attempt < attempts) { await sleep(delayMs * attempt); continue; }
+      throw lastError;
+    }
+    if (!response.ok) {
+      const transient = TRANSIENT_IDENTITY_STATUSES.has(response.status);
+      lastError = identityError(`GATEWAY_IDENTITY_HTTP_${response.status}`, transient);
+      if (transient && attempt < attempts) {
+        try { await response.body?.cancel(); } catch {}
+        await sleep(delayMs * attempt); continue;
+      }
+      throw lastError;
+    }
+    let body;
+    try { body = await response.json(); } catch { throw identityError("GATEWAY_IDENTITY_INVALID"); }
+    if (body?.id !== target.id || body?.name !== target.name) throw identityError("GATEWAY_IDENTITY_MISMATCH");
+    return;
+  }
+  throw lastError;
 }
 
 export async function runGatewayImport(target, config, sourceFetch = fetch, receiverFetch = fetch) {

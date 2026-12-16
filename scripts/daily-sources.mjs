@@ -78,7 +78,12 @@ export async function runDailySource(config, codeSha, { store, sourceFetch = fet
   if (sime && signal?.aborted) throw Error('SIME_CANCELLED');
   try { await verifyGatewayIdentity(target, receiverFetch); }
   catch (error) {
-    await store.save(initial, sealDailyState({ ...initial.state.data, generation: initial.state.data.generation + 1, halted: true }));
+    // Un fallo transitorio de la verificación de identidad ocurre antes de abrir
+    // lease o escribir: no hay operación incierta que justifique suspender el
+    // ledger. Las respuestas definitivas (401/403/4xx, JSON inválido o identidad
+    // distinta) siguen suspendiendo para revisión obligatoria.
+    if (!error?.gatewayIdentityTransient)
+      await store.save(initial, sealDailyState({ ...initial.state.data, generation: initial.state.data.generation + 1, halted: true }));
     throw error;
   }
   const owner = `${config.GITHUB_RUN_ID}-${config.GITHUB_RUN_ATTEMPT}`;
