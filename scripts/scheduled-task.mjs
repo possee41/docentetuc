@@ -22,6 +22,7 @@ export function createScheduledHandler(applicationFetch, automationScheduler = n
           dispatched: (Array.isArray(summary?.dispatched) ? summary.dispatched : []).map((item) => ({
             scheduleId: item.scheduleId, cycleId: item.cycleId, action: item.action,
             ...(Number.isInteger(item.attempt) ? { attempt: item.attempt } : {}),
+            ...(Number.isInteger(item.dispatchWindow) ? { dispatchWindow: item.dispatchWindow } : {}),
             ...(Number.isInteger(item.runId) ? { runId: item.runId } : {}),
             ...(item.code ? { code: item.code } : {}),
           })),

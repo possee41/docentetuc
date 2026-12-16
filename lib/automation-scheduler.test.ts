@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   AUTOMATION_DRY_RUN_FLAG, AUTOMATION_REPOSITORY, AUTOMATION_SCHEDULER_FLAG, AUTOMATION_SCHEDULES, AUTOMATION_SOURCES_FLAG,
-  MAX_CYCLE_ATTEMPTS, cycleArtDate, cycleIdForSlot, dueSchedules, nominalCycleForSchedule, parseCycleId,
-  runAutomationScheduler, runNameForCycle,
+  MAX_CYCLE_ATTEMPTS, MAX_DISPATCH_REQUESTS_PER_CYCLE, cycleArtDate, cycleIdForSlot, dispatchRequestWindow, dueSchedules,
+  nominalCycleForSchedule, parseCycleId, runAutomationScheduler, runNameForCycle,
 } from "../scripts/automation-scheduler.mjs";
 import { createScheduledHandler } from "../scripts/scheduled-task.mjs";
 import { scheduledCycleDisposition } from "../scripts/daily-sources.mjs";
@@ -21,6 +21,11 @@ const JOB_FOR_WORKFLOW: Record<string, string> = {
   "juntas-maintenance-production.yml": "maintain",
   "news-discovery.yml": "production",
 };
+const STEPS_FOR_WORKFLOW: Record<string, string[]> = {
+  "daily-production-sources.yml": ["Synchronize one bounded source and close its temporary lease", "Require completed synchronization evidence"],
+  "juntas-maintenance-production.yml": ["One bounded collection with ACK and mandatory close", "Require completed Juntas evidence", "Independent idempotent closure, including failures"],
+  "news-discovery.yml": ["Collect feeds in Node and persist at most five candidates", "Require completed News synchronization evidence"],
+};
 
 type RunRow = {
   id: number;
@@ -31,7 +36,7 @@ type RunRow = {
   created_at?: string;
   run_started_at?: string;
   updated_at?: string;
-  jobs?: { name: string; conclusion: string }[];
+  jobs?: { name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }[];
   [key: string]: unknown;
 };
 type FixtureOptions = {
@@ -39,7 +44,7 @@ type FixtureOptions = {
   runs?: Record<string, RunRow[]>;
   record?: boolean;
   recordConclusion?: string;
-  recordJobs?: { name: string; conclusion: string }[];
+  recordJobs?: { name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }[];
   recordAt?: string;
   dispatchStatus?: number;
   failDispatches?: number;
@@ -51,7 +56,14 @@ function fixture(options: FixtureOptions = {}) {
   const calls: { method: string; url: string; auth: string | null; body: unknown }[] = [];
   const state: Record<string, RunRow[]> = Object.fromEntries(Object.entries(options.runs || {}).map(([key, value]) => [key, value.map((run) => ({ ...run }))]));
   let nextRunId = 9000, failures = failDispatches;
-  const jobsFor = (workflow: string, run: RunRow) => run.jobs || [{ name: JOB_FOR_WORKFLOW[workflow], conclusion: run.conclusion === "success" ? "success" : "failure" }];
+  const jobsFor = (workflow: string, run: RunRow) => {
+    if (run.jobs) return run.jobs;
+    const conclusion = run.conclusion === "success" ? "success" : "failure";
+    const steps = (STEPS_FOR_WORKFLOW[workflow] || []).map(name => ({ name, conclusion }));
+    if (workflow === "juntas-maintenance-production.yml")
+      return [{ name: "preflight", conclusion: "success", steps: [] }, { name: JOB_FOR_WORKFLOW[workflow], conclusion, steps }];
+    return [{ name: JOB_FOR_WORKFLOW[workflow], conclusion, steps }];
+  };
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input), method = init?.method || "GET", headers = new Headers(init?.headers);
     const body = init?.body ? JSON.parse(String(init.body)) : null;
@@ -115,6 +127,17 @@ test("horarios nominales, ciclos UTC, cambio de fecha ART y límites de intentos
   assert.equal(acrossUtcMidnight.cycleId, "news:2026-12-16T23:47Z");
   assert.equal(acrossUtcMidnight.artDate, "2026-12-16");
   assert.throws(() => cycleIdForSlot("sime", new Date("2026-12-17T09:08:00.000Z")), /AUTOMATION_SLOT_INVALID/);
+  const zero = "2026-12-17T09:07:00.000Z";
+  const eligible = [
+    ["2026-12-17T09:10:00.000Z", 1], ["2026-12-17T09:25:00.000Z", 2], ["2026-12-17T09:40:00.000Z", 3],
+    ["2026-12-17T09:55:00.000Z", 4], ["2026-12-17T10:10:00.000Z", 5], ["2026-12-17T10:25:00.000Z", 6],
+    ["2026-12-17T10:40:00.000Z", 7], ["2026-12-17T10:55:00.000Z", 8],
+  ] as const;
+  for (const [iso, window] of eligible) assert.deepEqual(dispatchRequestWindow(new Date(zero), at(iso)),
+    { eligible: true, window, exhausted: false, offsetMs: 3 * 60_000 }, iso);
+  assert.equal(dispatchRequestWindow(new Date(zero), at("2026-12-17T09:15:00.000Z")).eligible, false);
+  assert.equal(dispatchRequestWindow(new Date(zero), at("2026-12-17T11:07:00.000Z")).exhausted, true);
+  assert.equal(eligible.length, MAX_DISPATCH_REQUESTS_PER_CYCLE);
 });
 
 test("el ledger distingue ciclo ya completado de intento fallido o pendiente que debe retomarse", () => {
@@ -142,8 +165,17 @@ test("desactivado por defecto, sin fuentes, mantenimiento o credenciales no toca
   assert.equal((await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: {}, fetcher: f.fetcher })).status, "disabled");
   const empty = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "" }, fetcher: f.fetcher });
   assert.deepEqual([empty.status, empty.code], ["disabled", "AUTOMATION_SOURCES_EMPTY"]);
-  const invalid = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime,desconocida" }, fetcher: f.fetcher });
-  assert.deepEqual([invalid.status, invalid.code], ["failed", "AUTOMATION_SOURCES_INVALID"]);
+  for (const bad of ["sime,desconocida", " sime", "SIME", "sime,sime"]) {
+    const invalid = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: bad }, fetcher: f.fetcher });
+    assert.deepEqual([invalid.status, invalid.code], ["failed", "AUTOMATION_SOURCES_INVALID"], bad);
+  }
+  assert.equal((await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SCHEDULER_FLAG]: "TRUE" }, fetcher: f.fetcher })).status, "disabled");
+  const upperDryRun = fixture();
+  const activeWithOddDryRun = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime", [AUTOMATION_DRY_RUN_FLAG]: "TRUE" }, fetcher: upperDryRun.fetcher });
+  // Sólo el literal minúsculo "true" es dry-run en Cloudflare; GitHub usa la misma comparación exacta.
+  assert.equal(activeWithOddDryRun.status, "dispatched");
+  assert.equal(upperDryRun.posts().length, 1);
   assert.equal((await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, DOCENTETUC_MAINTENANCE_MODE: "true" }, fetcher: f.fetcher })).status, "maintenance-paused");
   assert.equal((await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { [AUTOMATION_SCHEDULER_FLAG]: "true", CRON_SECRET: "x" }, fetcher: f.fetcher })).status, "credential-missing");
   assert.equal(f.calls.length, 0);
@@ -153,7 +185,7 @@ test("despacha el ciclo SIME con SHA/inputs fijos, intento y rama por defecto si
   const f = fixture();
   const result = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: f.fetcher });
   assert.equal(result.status, "dispatched");
-  assert.deepEqual(result.dispatched, [{ scheduleId: "sime", cycleId: "sime:2026-12-17T09:07Z", action: "dispatched", attempt: 1 }]);
+  assert.deepEqual(result.dispatched, [{ scheduleId: "sime", cycleId: "sime:2026-12-17T09:07Z", action: "dispatched", attempt: 1, dispatchWindow: 1 }]);
   assert.equal(JSON.stringify(result).includes(TOKEN), false);
   assert.equal(f.calls.every(call => !call.url.includes(TOKEN)), true);
   assert.equal(f.calls.every(call => call.auth === `Bearer ${TOKEN}`), true);
@@ -167,13 +199,32 @@ test("despacha el ciclo SIME con SHA/inputs fijos, intento y rama por defecto si
 
 test("dry-run valida sin despachos productivos y respeta concurrencia virtual", async () => {
   const f = fixture();
-  const result = await runAutomationScheduler({ now: at("2026-12-17T11:50:00.000Z"),
+  const result = await runAutomationScheduler({ now: at("2026-12-17T11:10:00.000Z"),
     environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas,news", [AUTOMATION_DRY_RUN_FLAG]: "true" }, fetcher: f.fetcher });
   assert.equal(result.status, "dry-run");
   assert.equal(f.posts().length, 0);
-  assert.deepEqual(result.dispatched.map(item => [item.scheduleId, item.action, item.attempt]), [
-    ["infd", "would-dispatch", 1], ["cenet", "skip-busy", 1], ["juntas", "skip-busy", 1], ["news", "would-dispatch", 1],
+  assert.deepEqual(result.dispatched.map(item => [item.scheduleId, item.action, item.attempt, item.dispatchWindow]), [
+    ["infd", "would-dispatch", 1, 5], ["cenet", "skip-busy", 1, undefined], ["juntas", "skip-busy", 1, undefined],
   ]);
+  const news = await runAutomationScheduler({ now: at("2026-12-17T11:50:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "news", [AUTOMATION_DRY_RUN_FLAG]: "true" }, fetcher: f.fetcher });
+  assert.equal(news.status, "dry-run");
+  assert.deepEqual(news.dispatched.map(item => [item.scheduleId, item.action, item.attempt, item.dispatchWindow]), [["news", "would-dispatch", 1, 1]]);
+  assert.equal(f.posts().length, 0);
+});
+
+test("transición: un ciclo reciente se recupera al activar y la suspensión vuelve a disabled sin llamadas", async () => {
+  const active = fixture();
+  // Slot 09:07, activación tardía a las 09:55: la ventana de recuperación aún cubre el ciclo.
+  const result = await runAutomationScheduler({ now: at("2026-12-17T09:55:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: active.fetcher });
+  assert.equal(result.status, "dispatched");
+  assert.equal(result.dispatched[0].dispatchWindow, 4);
+  assert.equal(active.posts().length, 1);
+  const suspended = await runAutomationScheduler({ now: at("2026-12-17T10:00:00.000Z"), fetcher: active.fetcher,
+    environment: { ...ENV, [AUTOMATION_SCHEDULER_FLAG]: "false", [AUTOMATION_SOURCES_FLAG]: "sime" } });
+  assert.equal(suspended.status, "disabled");
+  assert.equal(active.posts().length, 1);
 });
 
 test("solo un run exitoso con el job requerido completa el ciclo; un run fallido no se confunde con éxito", async () => {
@@ -187,7 +238,8 @@ test("solo un run exitoso con el job requerido completa el ciclo; un run fallido
   assert.equal(existing.posts().length, 0);
   const skippedJob = fixture({ runs: { "daily-production-sources.yml": [
     { id: 102, event: "workflow_dispatch", status: "completed", conclusion: "success", display_title: "DocenteTuc sime:2026-12-17T09:07Z",
-      created_at: "2026-12-17T09:10:00.000Z", jobs: [{ name: "sync", conclusion: "skipped" }] },
+      created_at: "2026-12-17T09:10:00.000Z", jobs: [{ name: "sync", conclusion: "success",
+        steps: [{ name: "Synchronize one bounded source and close its temporary lease", conclusion: "skipped" }] }] },
   ] } });
   const incomplete = await runAutomationScheduler({ now: at("2026-12-17T09:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: skippedJob.fetcher });
   assert.equal(incomplete.dispatched[0].action, "dispatched");
@@ -212,12 +264,13 @@ test("fallos, cancelados y respuestas ambiguas se reconcilian y nunca superan tr
   const ambiguousHttp = fixture({ failDispatches: 1, dispatchStatus: 503 });
   const first = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: ambiguousHttp.fetcher });
   assert.equal(first.status, "failed");
-  assert.deepEqual(first.dispatched, [{ scheduleId: "sime", cycleId: cycle, action: "ambiguous", attempt: 1, code: "GITHUB_HTTP_503" }]);
+  assert.deepEqual(first.dispatched, [{ scheduleId: "sime", cycleId: cycle, action: "ambiguous", attempt: 1, dispatchWindow: 1, code: "GITHUB_HTTP_503" }]);
   assert.equal(JSON.stringify(first).includes(TOKEN), false);
   const ambiguousNetwork = fixture({ failDispatches: 1, throwOnDispatch: true });
   const network = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: ambiguousNetwork.fetcher });
   assert.equal(network.dispatched[0].action, "ambiguous");
   assert.equal(network.dispatched[0].code, "GITHUB_NETWORK_ERROR");
+  assert.equal(network.dispatched[0].dispatchWindow, 1);
   // La respuesta ambigua pudo haber creado el run: al aparecer, se reconcilia sin nuevo POST.
   const appeared = fixture({ runs: { "daily-production-sources.yml": [
     { id: 201, event: "workflow_dispatch", status: "completed", conclusion: "success", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
@@ -225,18 +278,31 @@ test("fallos, cancelados y respuestas ambiguas se reconcilian y nunca superan tr
   const reconciled = await runAutomationScheduler({ now: at("2026-12-17T09:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: appeared.fetcher });
   assert.equal(reconciled.dispatched[0].action, "complete");
   assert.equal(appeared.posts().length, 0);
-  // Fallos HTTP sin run visible: los reintentos quedan acotados por la ventana de recuperación (120 min).
+  // Fallos HTTP sin run visible: cada ciclo tiene como máximo 8 solicitudes HTTP
+  // (una por ventana de 15 min); reutilizan el intento de ejecución 1 sin multiplicarlo.
   const hiddenFailures = fixture({ failDispatches: 100, dispatchStatus: 503 });
+  const allowed = [
+    "2026-12-17T09:10:00.000Z", "2026-12-17T09:25:00.000Z", "2026-12-17T09:40:00.000Z", "2026-12-17T09:55:00.000Z",
+    "2026-12-17T10:10:00.000Z", "2026-12-17T10:25:00.000Z", "2026-12-17T10:40:00.000Z", "2026-12-17T10:55:00.000Z",
+  ];
   const attempts = [];
-  for (const iso of ["2026-12-17T09:10:00.000Z", "2026-12-17T09:15:00.000Z", "2026-12-17T09:25:00.000Z"]) {
+  for (const iso of allowed) {
     const result = await runAutomationScheduler({ now: at(iso), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: hiddenFailures.fetcher });
     attempts.push(result.dispatched[0]);
   }
-  assert.equal(hiddenFailures.posts().length, 3);
+  assert.equal(hiddenFailures.posts().length, 8);
+  assert.deepEqual(attempts.map(item => item.dispatchWindow), [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.equal(attempts.every(item => item.action === "ambiguous" && item.code === "GITHUB_HTTP_503" && item.attempt === 1), true);
+  const closed = await runAutomationScheduler({ now: at("2026-12-17T09:15:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: hiddenFailures.fetcher });
+  assert.deepEqual(closed.dispatched[0], { scheduleId: "sime", cycleId: cycle, action: "deferred", attempt: 1, code: "AUTOMATION_DISPATCH_WINDOW_CLOSED" });
+  assert.equal(hiddenFailures.posts().length, 8);
+  const atBoundary = await runAutomationScheduler({ now: at("2026-12-17T11:07:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: hiddenFailures.fetcher });
+  assert.equal(atBoundary.status, "failed");
+  assert.deepEqual(atBoundary.dispatched[0], { scheduleId: "sime", cycleId: cycle, action: "exhausted", attempt: 1, code: "AUTOMATION_RECOVERY_WINDOW_EXHAUSTED" });
+  assert.equal(hiddenFailures.posts().length, 8);
   const afterWindow = await runAutomationScheduler({ now: at("2026-12-17T11:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: hiddenFailures.fetcher });
   assert.equal(afterWindow.status, "idle");
-  assert.equal(hiddenFailures.posts().length, 3);
+  assert.equal(hiddenFailures.posts().length, 8);
   // Tres intentos visibles fallidos/cancelados quedan agotados y no generan un cuarto POST.
   const exhaustedRuns = fixture({ runs: { "daily-production-sources.yml": [
     { id: 211, event: "workflow_dispatch", status: "completed", conclusion: "failure", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
@@ -254,9 +320,14 @@ test("retraso de visibilidad: reintenta dentro de la ventana de recuperación y 
   const first = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: delayed.fetcher });
   assert.equal(first.dispatched[0].action, "dispatched");
   assert.equal(first.dispatched[0].attempt, 1);
+  assert.equal(first.dispatched[0].dispatchWindow, 1);
+  const between = await runAutomationScheduler({ now: at("2026-12-17T09:15:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: delayed.fetcher });
+  assert.equal(between.dispatched[0].action, "deferred");
+  assert.equal(delayed.posts().length, 1);
   const stillHidden = await runAutomationScheduler({ now: at("2026-12-17T09:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: delayed.fetcher });
   assert.equal(stillHidden.dispatched[0].action, "dispatched");
   assert.equal(stillHidden.dispatched[0].attempt, 1);
+  assert.equal(stillHidden.dispatched[0].dispatchWindow, 2);
   assert.equal(delayed.posts().length, 2);
   const afterWindow = await runAutomationScheduler({ now: at("2026-12-17T11:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: delayed.fetcher });
   assert.equal(afterWindow.status, "idle");
@@ -305,22 +376,28 @@ test("runs activos, bloqueados y concurrencia entre importadores; una aprobació
 });
 
 test("serializa el grupo diario compartido y permite que Noticias despache en su grupo separado", async () => {
-  const f = fixture({ record: true, recordAt: "2026-12-17T11:50:00.000Z" });
-  const first = await runAutomationScheduler({ now: at("2026-12-17T11:50:00.000Z"),
-    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas,news" }, fetcher: f.fetcher });
+  const f = fixture({ record: true, recordAt: "2026-12-17T11:10:00.000Z" });
+  const first = await runAutomationScheduler({ now: at("2026-12-17T11:10:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas" }, fetcher: f.fetcher });
   assert.equal(first.status, "dispatched");
   assert.deepEqual(first.dispatched.map(item => [item.scheduleId, item.action]), [
-    ["infd", "dispatched"], ["cenet", "skip-busy"], ["juntas", "skip-busy"], ["news", "dispatched"],
+    ["infd", "dispatched"], ["cenet", "skip-busy"], ["juntas", "skip-busy"],
   ]);
-  assert.equal(f.posts().length, 2);
-  assert.deepEqual(f.posts().map(call => (call.body as { inputs: Record<string, string> }).inputs.source || (call.body as { inputs: Record<string, string> }).inputs.target), ["infd", "production"]);
-  const second = await runAutomationScheduler({ now: at("2026-12-17T11:55:00.000Z"),
-    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas,news" }, fetcher: f.fetcher });
+  assert.equal(f.posts().length, 1);
+  assert.equal((f.posts()[0].body as { inputs: Record<string, string> }).inputs.source, "infd");
+  const second = await runAutomationScheduler({ now: at("2026-12-17T11:25:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas" }, fetcher: f.fetcher });
   assert.equal(second.dispatched.find(item => item.scheduleId === "infd")?.action, "complete");
-  assert.equal(second.dispatched.find(item => item.scheduleId === "news")?.action, "complete");
   assert.equal(second.dispatched.find(item => item.scheduleId === "cenet")?.action, "dispatched");
   assert.equal(second.dispatched.find(item => item.scheduleId === "juntas")?.action, "skip-busy");
-  assert.equal(f.posts().length, 3);
+  assert.equal(f.posts().length, 2);
+  const newsFixture = fixture({ record: true, recordAt: "2026-12-17T11:50:00.000Z" });
+  const news = await runAutomationScheduler({ now: at("2026-12-17T11:50:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas,news" }, fetcher: newsFixture.fetcher });
+  assert.equal(news.dispatched.find(item => item.scheduleId === "news")?.action, "dispatched");
+  assert.equal(news.dispatched.filter(item => ["infd", "cenet", "juntas"].includes(item.scheduleId)).every(item => item.action === "deferred"), true);
+  assert.equal(newsFixture.posts().length, 1);
+  assert.equal((newsFixture.posts()[0].body as { inputs: Record<string, string> }).inputs.target, "production");
 });
 
 test("Juntas no autoaprueba ACK y un fallo completado exige revisión manual", async () => {
@@ -358,7 +435,19 @@ test("los workflows conservan protecciones, gates por fuente, supresión nativa 
   assert.match(daily, /!contains\(format\(',\{0\},', vars\.AUTOMATION_CLOUD_SCHEDULER_SOURCES\), ',sime,'\)/u);
   assert.match(daily, /DAILY_SCHEDULED_CYCLE: \$\{\{ inputs\.cycle_id \}\}/u);
   for (const source of ["infd", "cenet"]) assert.ok(daily.includes(`!contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',${source},')`), source);
+  assert.match(daily, /Require completed synchronization evidence/u);
+  assert.match(daily, /DAILY_SYNC_INCOMPLETE/u);
+  assert.match(daily, /LEDGER_RUNTIME_TRANSITION_REQUIRED/u);
+  assert.match(daily, /CeNET_SOURCE_UNAVAILABLE: ciclo coordinado sin sincronizacion verificable/u);
   assert.match(daily, /actions: read/u);
+  for (const workflow of [daily, juntas, news]) {
+    assert.ok(workflow.includes("vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED != 'true' || vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN == 'true' || !contains("), "suspension restores native schedule");
+  }
+  assert.match(juntas, /Require completed Juntas evidence/u);
+  assert.match(juntas, /JUNTAS_SYNC_INCOMPLETE/u);
+  assert.match(news, /Require completed News synchronization evidence/u);
+  assert.match(news, /NEWS_SYNC_INCOMPLETE/u);
+  assert.match(news, /LEDGER_RUNTIME_TRANSITION_REQUIRED/u);
   assert.match(juntas, /environment_name:'juntas-production'/u);
   assert.match(juntas, /SCHEDULE_REQUIRES_UNATTENDED_POLICY_APPROVAL/u);
   assert.match(juntas, /const unattended=context\.eventName==='schedule'\|\|\(context\.eventName==='workflow_dispatch'&&\(process\.env\.CYCLE_ID\|\|''\)!==''\)/u);

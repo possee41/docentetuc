@@ -14,32 +14,40 @@ export const AUTOMATION_SCHEDULES = Object.freeze([
     id: "sime", workflow: "daily-production-sources.yml", slotsUtc: ["09:07"],
     inputs: Object.freeze({ source: "sime", confirm_sime_recovery: "false" }),
     concurrencyGroup: "daily-production-source-writes", requiredJob: "sync",
+    requiredSteps: Object.freeze(["Synchronize one bounded source and close its temporary lease", "Require completed synchronization evidence"]),
   }),
   Object.freeze({
     id: "infd", workflow: "daily-production-sources.yml", slotsUtc: ["10:07"],
     inputs: Object.freeze({ source: "infd", confirm_sime_recovery: "false" }),
     concurrencyGroup: "daily-production-source-writes", requiredJob: "sync",
+    requiredSteps: Object.freeze(["Synchronize one bounded source and close its temporary lease", "Require completed synchronization evidence"]),
   }),
   Object.freeze({
     id: "cenet", workflow: "daily-production-sources.yml", slotsUtc: ["10:37"],
     inputs: Object.freeze({ source: "cenet", confirm_sime_recovery: "false" }),
     concurrencyGroup: "daily-production-source-writes", requiredJob: "sync",
+    requiredSteps: Object.freeze(["Synchronize one bounded source and close its temporary lease", "Require completed synchronization evidence"]),
   }),
   Object.freeze({
     id: "juntas", workflow: "juntas-maintenance-production.yml", slotsUtc: ["11:07"],
     inputs: Object.freeze({ acknowledge_failed_run: "" }),
     concurrencyGroup: "daily-production-source-writes", requiredJob: "maintain", failureRequiresReview: true,
+    requiredSteps: Object.freeze(["One bounded collection with ACK and mandatory close", "Require completed Juntas evidence", "Independent idempotent closure, including failures"]),
   }),
   Object.freeze({
     id: "news", workflow: "news-discovery.yml", slotsUtc: ["11:47", "23:47"],
     inputs: Object.freeze({ target: "production", dry_run: "false" }),
     concurrencyGroup: "daily-public-source-writes", requiredJob: "production",
+    requiredSteps: Object.freeze(["Collect feeds in Node and persist at most five candidates", "Require completed News synchronization evidence"]),
   }),
 ]);
 export const DEFAULT_RECOVERY_MINUTES = 120;
 export const MAX_RECOVERY_MINUTES = 240;
 export const MAX_CYCLE_ATTEMPTS = 3;
 export const ACTIVE_RUN_TIMEOUT_MINUTES = 20;
+export const DISPATCH_REQUEST_INTERVAL_MINUTES = 15;
+export const DISPATCH_WINDOW_MINUTES = 5;
+export const MAX_DISPATCH_REQUESTS_PER_CYCLE = 8;
 export const RUN_TITLE_PREFIX = "DocenteTuc ";
 const SCHEDULE_BY_ID = new Map(AUTOMATION_SCHEDULES.map((item) => [item.id, item]));
 const ACTIVE_RUN_STATUSES = new Set(["queued", "in_progress", "waiting", "requested", "pending", "action_required"]);
@@ -116,6 +124,25 @@ export function nominalCycleForSchedule(scheduleId, now, maxAgeHours = 36) {
   if (!slot || current.getTime() - slot.getTime() > maxAgeHours * 3_600_000) throw Error("AUTOMATION_SLOT_NOT_FOUND");
   return { cycleId: cycleIdForSlot(schedule.id, slot), slotAt: slot.toISOString(), artDate: cycleArtDate(cycleIdForSlot(schedule.id, slot)) };
 }
+/**
+ * Independently bounds HTTP dispatch requests per cycle. A cycle has at most
+ * MAX_DISPATCH_REQUESTS_PER_CYCLE windows; each 5-minute window contains one
+ * 5-minute Cloudflare tick and allows at most one POST. Execution attempt
+ * numbers (cycle_attempt 1..3) only increment for visible runs and are kept
+ * separate from this transport-level budget.
+ */
+export function dispatchRequestWindow(slotAt, now) {
+  const slot = slotAt instanceof Date ? dateOrThrow(slotAt) : new Date(slotAt);
+  if (!Number.isFinite(slot.getTime())) throw Error("AUTOMATION_SCHEDULER_TIME_INVALID");
+  const current = dateOrThrow(now);
+  const elapsed = current.getTime() - slot.getTime();
+  if (elapsed < 0) return { eligible: false, window: 0, exhausted: false, offsetMs: 0 };
+  const intervalMs = DISPATCH_REQUEST_INTERVAL_MINUTES * 60_000;
+  const index = Math.floor(elapsed / intervalMs);
+  const offset = elapsed - index * intervalMs;
+  if (index >= MAX_DISPATCH_REQUESTS_PER_CYCLE) return { eligible: false, window: index + 1, exhausted: true, offsetMs: offset };
+  return { eligible: offset < DISPATCH_WINDOW_MINUTES * 60_000, window: index + 1, exhausted: false, offsetMs: offset };
+}
 /** @param {Date} now @param {number} [recoveryMinutes] @param {Set<string>|null} [allowedScheduleIds] */
 export function dueSchedules(now, recoveryMinutes = DEFAULT_RECOVERY_MINUTES, allowedScheduleIds = null) {
   const current = dateOrThrow(now);
@@ -154,14 +181,20 @@ async function githubRequest(fetcher, token, route, init = {}) {
 function publicResult(result) {
   return { scheduleId: result.scheduleId, cycleId: result.cycleId, action: result.action,
     ...(Number.isInteger(result.attempt) ? { attempt: result.attempt } : {}),
+    ...(Number.isInteger(result.dispatchWindow) ? { dispatchWindow: result.dispatchWindow } : {}),
     ...(Number.isInteger(result.runId) ? { runId: result.runId } : {}),
     ...(result.code ? { code: result.code } : {}) };
 }
 function parseAllowlist(environment) {
   const raw = environment?.[AUTOMATION_SOURCES_FLAG];
-  if (typeof raw !== "string" || !raw.trim()) return { empty: true, ids: new Set() };
-  const tokens = raw.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
-  if (!tokens.length || tokens.some((item) => !SCHEDULE_BY_ID.has(item))) return { invalid: true, ids: new Set() };
+  if (raw === undefined || raw === "") return { empty: true, ids: new Set() };
+  if (typeof raw !== "string") return { invalid: true, ids: new Set() };
+  const tokens = raw.split(",");
+  // Cloudflare y GitHub comparan la lista literal en minúsculas y sin espacios.
+  // Cualquier variante no canónica falla cerrado en lugar de despachar a un gate que la omitiría.
+  if (!tokens.length || new Set(tokens).size !== tokens.length ||
+      tokens.some((item) => item !== item.trim() || item !== item.toLowerCase() || !SCHEDULE_BY_ID.has(item)))
+    return { invalid: true, ids: new Set() };
   return { empty: false, ids: new Set(tokens) };
 }
 function attemptsForCycle(cycleId, runs) {
@@ -205,7 +238,11 @@ async function verifyRunSuccess(fetcher, token, run, schedule) {
   const response = await githubRequest(fetcher, token, `/actions/runs/${run.id}/jobs?per_page=100`);
   const data = await response.json();
   if (!data || !Array.isArray(data.jobs)) throw Error("GITHUB_RESPONSE_INVALID");
-  return data.jobs.some((job) => job.name === schedule.requiredJob && job.conclusion === "success");
+  const requiredSteps = Array.isArray(schedule.requiredSteps) ? schedule.requiredSteps : [];
+  return data.jobs.some((job) =>
+    job.name === schedule.requiredJob && job.conclusion === "success" &&
+    Array.isArray(job.steps) && requiredSteps.length > 0 &&
+    requiredSteps.every((stepName) => job.steps.some((step) => step.name === stepName && step.conclusion === "success")));
 }
 
 export async function runAutomationScheduler({ now = new Date(), environment = {}, fetcher = fetch, recoveryMinutes = DEFAULT_RECOVERY_MINUTES, dryRun = false } = {}) {
@@ -292,9 +329,18 @@ export async function runAutomationScheduler({ now = new Date(), environment = {
         results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "exhausted", attempt: observedMaxAttempt, code: "AUTOMATION_RETRY_EXHAUSTED" });
         continue;
       }
+      const window = dispatchRequestWindow(cycle.slotAt, when);
+      if (window.exhausted) {
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "exhausted", attempt: nextAttempt, code: "AUTOMATION_RECOVERY_WINDOW_EXHAUSTED" });
+        continue;
+      }
+      if (!window.eligible) {
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "deferred", attempt: nextAttempt, code: "AUTOMATION_DISPATCH_WINDOW_CLOSED" });
+        continue;
+      }
       if (isDryRun) {
         virtualBusyGroups.add(cycle.concurrencyGroup);
-        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "would-dispatch", attempt: nextAttempt });
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "would-dispatch", attempt: nextAttempt, dispatchWindow: window.window });
         continue;
       }
       try {
@@ -303,11 +349,11 @@ export async function runAutomationScheduler({ now = new Date(), environment = {
         });
         await response.body?.cancel?.();
         virtualBusyGroups.add(cycle.concurrencyGroup);
-        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "dispatched", attempt: nextAttempt });
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "dispatched", attempt: nextAttempt, dispatchWindow: window.window });
       } catch (error) {
         const ambiguous = !Number.isFinite(error?.status) || error.status >= 500 || error.status === 408;
         results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: ambiguous ? "ambiguous" : "failed",
-          attempt: nextAttempt, code: safeErrorCode(error) });
+          attempt: nextAttempt, dispatchWindow: window.window, code: safeErrorCode(error) });
       }
     }
   } catch (error) {

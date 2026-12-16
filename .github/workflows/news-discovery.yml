@@ -160,6 +160,19 @@ jobs:
             const base=`DocenteTuc ${process.env.CYCLE_ID}`;
             const prior=runs.find(r=>r.id!==context.runId&&r.status==='completed'&&r.conclusion==='success'&&typeof r.display_title==='string'&&(r.display_title===base||r.display_title.startsWith(base+'#')));
             core.setOutput('skip',prior?'true':'false');
+      - name: Verify approved runtime matches persisted ledger
+        id: ledger_guard
+        if: steps.cycle_guard.outputs.skip != 'true' && env.NEWS_DRY_RUN != 'true'
+        uses: actions/github-script@v7
+        env:
+          APPROVED_SHA: ${{ vars.NEWS_PRODUCTION_APPROVED_SHA }}
+        with:
+          script: |
+            const {owner,repo}=context.repo;
+            const {data}=await github.rest.repos.getContent({owner,repo,path:'news.json',ref:'daily-state-production-news'});
+            const state=JSON.parse(Buffer.from(data.content,'base64').toString('utf8'));
+            if(state?.data?.codeSha!==process.env.APPROVED_SHA)throw Error('LEDGER_RUNTIME_TRANSITION_REQUIRED');
+            core.setOutput('code_sha',state.data.codeSha);
       - uses: actions/checkout@v4
         if: steps.cycle_guard.outputs.skip != 'true'
         with:
@@ -171,4 +184,16 @@ jobs:
           node-version: '24'
       - name: Collect feeds in Node and persist at most five candidates
         if: steps.cycle_guard.outputs.skip != 'true'
-        run: node --experimental-strip-types scripts/news-via-receiver.mjs
+        run: |
+          set -o pipefail
+          node --experimental-strip-types scripts/news-via-receiver.mjs | tee news-production-result.jsonl
+      - name: Require completed News synchronization evidence
+        if: steps.cycle_guard.outputs.skip != 'true'
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const lines = readFileSync('news-production-result.jsonl', 'utf8').trim().split(/\r?\n/).filter(Boolean);
+          const result = lines.map(line => JSON.parse(line)).reverse().find(item => typeof item?.completed === 'boolean');
+          if (!result || result.completed !== true || result.status !== 'OK') throw Error('NEWS_SYNC_INCOMPLETE');
+          console.log(JSON.stringify({ completed: true, status: result.status, pending: result.pending ?? 0 }));
+          NODE
