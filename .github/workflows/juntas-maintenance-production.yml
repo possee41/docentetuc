@@ -109,7 +109,18 @@ jobs:
       - name: Verify immutable runtime
         run: test "$(git rev-parse HEAD)" = "$JUNTAS_APPROVED_SHA"
       - name: One bounded collection with ACK and mandatory close
-        run: node --experimental-strip-types scripts/juntas-production.mjs
+        run: |
+          set -o pipefail
+          node --experimental-strip-types scripts/juntas-production.mjs | tee juntas-production-result.jsonl
+      - name: Require completed Juntas evidence
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          const lines = readFileSync('juntas-production-result.jsonl', 'utf8').trim().split(/\r?\n/).filter(Boolean);
+          const result = lines.map(line => JSON.parse(line)).reverse().find(item => typeof item?.completed === 'boolean');
+          if (!result || result.completed !== true || result.status !== 'OK') throw Error('JUNTAS_SYNC_INCOMPLETE');
+          console.log(JSON.stringify({ completed: true, sourceRequests: result.sourceRequests, publicationAttempts: result.publicationAttempts }));
+          NODE
       - name: Independent idempotent closure, including failures
         if: always()
         run: node --experimental-strip-types scripts/juntas-production.mjs --close
