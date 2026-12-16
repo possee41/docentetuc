@@ -12,14 +12,19 @@ export function juntasProductionConfig(env,sha,{closing=false}={}){
   return {origin:JUNTAS_PRODUCTION_ORIGIN,owner,secret:env.JUNTAS_IMPORT_SECRET,driveKey:env.GOOGLE_DRIVE_API_KEY};
 }
 export async function runJuntasProduction(env,sha,{fetcher=fetch,maintenance=runJuntasMaintenance,closing=false,clock=()=>Date.now()}={}){
-  const cfg=juntasProductionConfig(env,sha,{closing});let deadline=Infinity;
+  const cfg=juntasProductionConfig(env,sha,{closing});let deadline=Infinity,gateExpiry=Infinity;
   const receive=async(input,init={})=>{
     const url=new URL(input);if(url.origin!==cfg.origin)throw Error('JUNTAS_DESTINATION_FORBIDDEN');
-    if(clock()>=deadline)throw Error('JUNTAS_WINDOW_EXPIRED');
+    // A release/partial cleanup call may finish inside the gate's 30 s safety
+    // margin after the bounded work deadline, so the root lease is freed safely.
+    const body=typeof init.body==='string'?init.body:'';
+    const cleanup=/^\{"op":"(?:release|partial)"/.test(body);
+    if(clock()>=deadline&&!cleanup)throw Error('JUNTAS_WINDOW_EXPIRED');
+    const remaining=(cleanup?gateExpiry:deadline)-clock();
     const headers=new Headers(init.headers);
     headers.set('Authorization',`Bearer ${cfg.secret}`);
     headers.set('X-Import-Gate-Owner',cfg.owner);
-    return fetcher(input,{...init,redirect:'error',headers,signal:AbortSignal.any([...(init.signal?[init.signal]:[]),AbortSignal.timeout(Math.max(1,Math.min(20000,deadline-clock())))])});
+    return fetcher(input,{...init,redirect:'error',headers,signal:AbortSignal.any([...(init.signal?[init.signal]:[]),AbortSignal.timeout(Math.max(1,Math.min(20000,remaining)))])});
   };
   const gate=async action=>{
     // Closure is independent of deadline and enabled flags, but always authenticated.
@@ -31,9 +36,15 @@ export async function runJuntasProduction(env,sha,{fetcher=fetch,maintenance=run
   const identity=await receive(cfg.origin+'/api/internal/import-identity?source=juntas');if(!identity.ok)throw Error('JUNTAS_IDENTITY_HTTP_'+identity.status);const id=await identity.json();if(id.id!==env.JUNTAS_DATABASE_ID||id.name!==env.JUNTAS_DATABASE_NAME)throw Error('JUNTAS_IDENTITY_MISMATCH');
   let attempted=false,result;
   try{
-    attempted=true;const opened=await gate('open'),expires=Date.parse(opened.expiresAt);if(!Number.isFinite(expires)||expires<=clock()||expires-clock()>600000)throw Error('JUNTAS_EXPIRATION_INVALID');deadline=expires-30000;
+    attempted=true;const opened=await gate('open'),expires=Date.parse(opened.expiresAt);if(!Number.isFinite(expires)||expires<=clock()||expires-clock()>600000)throw Error('JUNTAS_EXPIRATION_INVALID');deadline=expires-30000;gateExpiry=expires;
     const db=createJuntasGatewayDb({origin:cfg.origin,secret:cfg.secret},receive);
-    const sourceFetch=(input,init={})=>{if(clock()>=deadline)throw Error('JUNTAS_WINDOW_EXPIRED');return fetcher(input,{...init,signal:AbortSignal.any([...(init.signal?[init.signal]:[]),AbortSignal.timeout(Math.max(1,deadline-clock()))])});};
+    const sourceFetch=(input,init={})=>{
+      if(clock()>=deadline)throw Error('JUNTAS_WINDOW_EXPIRED');
+      const controller=new AbortController();
+      const timer=setTimeout(()=>controller.abort(new Error('JUNTAS_WINDOW_EXPIRED')),Math.max(1,deadline-clock()));
+      timer.unref?.();
+      return fetcher(input,{...init,signal:AbortSignal.any([...(init.signal?[init.signal]:[]),controller.signal])});
+    };
     result=await maintenance({db,driveKey:cfg.driveKey,sources:JUNTA_EXTERNAL_SOURCES.filter(s=>['Padrones','Comunicados'].includes(s[1])),maxRequests:25,maxPublicationWrites:20,receiverRetries:4,sourceFetch,receiverOverride:{token:cfg.secret,endpoint:p=>cfg.origin+p,receiverFetch:receive}});
     if(!Number.isInteger(result.publicationAttempts)||result.publicationAttempts<0||result.publicationAttempts>20||!Number.isInteger(result.sourceRequests)||result.sourceRequests<0||result.sourceRequests>25)throw Error('JUNTAS_BUDGET_INVALID');
     return {created:result.created,updated:result.updated,unchanged:result.unchanged,publicationAttempts:result.publicationAttempts,sourceRequests:result.sourceRequests,completed:result.completed,status:result.completed?'OK':'PARTIAL',coverage:result.coverage,roots:result.results?.map(row=>({rootId:row.rootId,created:row.created,updated:row.updated,unchanged:row.unchanged,publicationAttempts:row.publicationAttempts})),checkpointTransport:db.metrics(),closed:true};

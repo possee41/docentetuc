@@ -84,7 +84,7 @@ const initial = (source, cycle = 1, lastDocHash = null) => {
   return { version: 1, cycle, queue: url.hostname === "drive.google.com"
     ? [{ id: url.pathname.split("/").at(-1), keys: url.searchParams.get("resourcekey")
       ? [{ id: url.pathname.split("/").at(-1), key: url.searchParams.get("resourcekey") }] : [], token: null, seenTokens: [] }]
-    : [], visited: [], page: null, docIndex: 0, docProcessingHash: null, lastDocHash, noticeParserVersion: 2 };
+    : [], visited: [], page: null, docIndex: 0, docProcessingHash: null, lastDocHash, lastProgressAt: null, noticeParserVersion: 2 };
 };
 const decode = (value) => {
   const state = JSON.parse(value);
@@ -93,6 +93,8 @@ const decode = (value) => {
   if (state?.version !== 1 || !Array.isArray(state.queue) || !Array.isArray(state.visited) ||
       !Number.isSafeInteger(state.cycle) || state.cycle < 1 ||
       !Number.isSafeInteger(state.docIndex) || state.docIndex < 0 ||
+      state.lastProgressAt !== undefined && state.lastProgressAt !== null &&
+      (typeof state.lastProgressAt !== "string" || !Number.isFinite(Date.parse(state.lastProgressAt))) ||
       !validPage(state.page) || state.queue.some(entry=>!validPage(entry.suspendedPage)))
     throw new Error("JUNTAS_CHECKPOINT_INVALID");
   return state;
@@ -160,18 +162,81 @@ function rootReference(source, raw) {
     startsAt: null, endsAt: null, status: "Documento público · vigencia no informada",
     officialUrl, metadata: "{}", contentHash: "", sourceUpdatedAt: null });
 }
-async function documentText(id, sourceFetch, budget, timeoutMs) {
+// A large public document can take longer than one fixed wall-clock window while
+// its body is still arriving. Reset the inactivity timeout on every received
+// chunk, but keep an absolute cap tied to the checkpoint lease so a slow stream
+// never outlives its bounded execution window or loses the lease on save.
+async function documentText(id, sourceFetch, budget, timeoutMs, totalTimeoutMs = timeoutMs) {
   if (budget.requests <= 0) return null;
   budget.requests--; budget.usedRequests++;
+  const controller = new AbortController();
+  let timer = null, hardTimer = null, timedOut = false, failIdle;
+  const idle = new Promise((_, reject) => { failIdle = reject; });
+  idle.catch(() => {});
+  const abortRead = () => {
+    if (timedOut) return;
+    timedOut = true;
+    const timeout = new DOMException("timed out", "TimeoutError");
+    controller.abort(timeout);
+    failIdle(timeout);
+  };
+  const resetIdle = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(abortRead, timeoutMs);
+    timer.unref?.();
+  };
+  const clearTimers = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+  };
+  const failure = (error) => {
+    if (error?.message === "JUNTAS_REQUEST_BUDGET_EXHAUSTED" || error?.message === "JUNTAS_WINDOW_EXPIRED") return error;
+    if (timedOut || controller.signal.aborted || error?.name === "TimeoutError") return new Error("JUNTAS_SOURCE_TIMEOUT");
+    return new Error("JUNTAS_SOURCE_NETWORK");
+  };
+  resetIdle();
+  hardTimer = setTimeout(abortRead, Math.max(1, totalTimeoutMs));
+  hardTimer.unref?.();
   let response;
-  try { response = await sourceFetch(`https://docs.google.com/document/d/${id}/export?format=txt`,
-    { signal: AbortSignal.timeout(timeoutMs) }); }
-  catch (error) { if(error?.message==='JUNTAS_REQUEST_BUDGET_EXHAUSTED')throw error;
-    throw new Error(error?.name === "TimeoutError" ? "JUNTAS_SOURCE_TIMEOUT" : "JUNTAS_SOURCE_NETWORK"); }
-  if (!response.ok) throw new Error(`JUNTAS_HTTP_${response.status}`);
-  let text;
-  try { text = await response.text(); }
-  catch (error) { throw new Error(error?.name === "TimeoutError" ? "JUNTAS_SOURCE_TIMEOUT" : "JUNTAS_SOURCE_NETWORK"); }
+  try {
+    response = await Promise.race([
+      sourceFetch(`https://docs.google.com/document/d/${id}/export?format=txt`, { signal: controller.signal }),
+      idle,
+    ]);
+  } catch (error) { clearTimers(); throw failure(error); }
+  if (!response.ok) {
+    clearTimers(); await response.body?.cancel().catch(() => {});
+    throw new Error(`JUNTAS_HTTP_${response.status}`);
+  }
+  const chunks = []; let size = 0; let reader = null;
+  try {
+    if (!response.body) {
+      const text = await Promise.race([response.text(), idle]);
+      clearTimers();
+      if (Buffer.byteLength(text, "utf8") > 2_000_000) throw new Error("JUNTAS_DOCUMENT_FORMAT_INVALID");
+      return text;
+    }
+    reader = response.body.getReader();
+    while (true) {
+      const { done, value } = await Promise.race([reader.read(), idle]);
+      if (done) break;
+      resetIdle();
+      if (!value?.byteLength) continue;
+      size += value.byteLength;
+      if (size > 2_000_000) {
+        clearTimers(); await reader.cancel().catch(() => {});
+        throw new Error("JUNTAS_DOCUMENT_FORMAT_INVALID");
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } catch (error) {
+    clearTimers();
+    await reader?.cancel().catch(() => {});
+    if (error?.message === "JUNTAS_DOCUMENT_FORMAT_INVALID" || error?.message === "JUNTAS_WINDOW_EXPIRED") throw error;
+    throw failure(error);
+  }
+  clearTimers();
+  const text = new TextDecoder().decode(Buffer.concat(chunks));
   if (Buffer.byteLength(text, "utf8") > 2_000_000) throw new Error("JUNTAS_DOCUMENT_FORMAT_INVALID");
   return text;
 }
@@ -206,7 +271,7 @@ async function applyItems(items, offset, limit, receiver, metrics, now, retries 
   }
   return index;
 }
-async function advanceDocument(db, source, state, budget, limit, receiver, metrics, sourceFetch, now, timeoutMs, prioritizeRecentNotices = false, receiverRetries = 0) {
+async function advanceDocument(db, source, state, budget, limit, receiver, metrics, sourceFetch, now, timeoutMs, prioritizeRecentNotices = false, receiverRetries = 0, totalTimeoutMs = timeoutMs) {
   if (state.noticeParserVersion !== 2) {
     state.docIndex = 0; state.docProcessingHash = null; state.lastDocHash = null;
     state.noticeParserVersion = 2;
@@ -218,7 +283,7 @@ async function advanceDocument(db, source, state, budget, limit, receiver, metri
   }
   const documentId = new URL(source[3]).pathname.split("/d/")[1]?.split("/")[0];
   if (!documentId) throw new Error("JUNTAS_CHECKPOINT_INVALID");
-  const raw = await documentText(documentId, sourceFetch, budget, timeoutMs);
+  const raw = await documentText(documentId, sourceFetch, budget, timeoutMs, totalTimeoutMs);
   if (raw === null) return { state, complete: false, progressed: false };
   const hash = digest(raw);
   if (hash === state.lastDocHash && !state.docProcessingHash) return { state, complete: true, progressed: true };
@@ -240,7 +305,7 @@ async function advanceDocument(db, source, state, budget, limit, receiver, metri
   state.lastDocHash = hash; state.docProcessingHash = null; state.docIndex = 0;
   return { state, complete: true, progressed: true };
 }
-async function advanceFolder(db, source, state, budget, limit, receiver, metrics, sourceFetch, driveKey, now, filesOnly = false, rootOnly = false, timeoutMs = 20_000, prioritizePadrones = false, receiverRetries = 0) {
+async function advanceFolder(db, source, state, budget, limit, receiver, metrics, sourceFetch, driveKey, now, filesOnly = false, rootOnly = false, timeoutMs = 20_000, prioritizePadrones = false, receiverRetries = 0, totalTimeoutMs = timeoutMs) {
   if (prioritizePadrones && source[1] === 'Padrones') prioritizePadronWork(state, now);
   const current = state.queue[0];
   if (!current) return { state, complete: true, progressed: false };
@@ -299,7 +364,7 @@ async function advanceFolder(db, source, state, budget, limit, receiver, metrics
     // Padrones are documents, not collections of news. Preserve an old partial
     // document's item cursor, but never parse a new teacher roster as notices.
     if (file.mimeType === docMime && (source[1] !== 'Padrones' || page.itemIndex > 0)) {
-      const raw = await documentText(file.id, sourceFetch, budget, timeoutMs);
+      const raw = await documentText(file.id, sourceFetch, budget, timeoutMs, totalTimeoutMs);
       if (raw === null) break;
       const processingHash = digest(raw);
       if (page.processingHash && page.processingHash !== processingHash) page.itemIndex = 0;
@@ -430,12 +495,22 @@ export async function runJuntasCheckpoint({ db, driveKey, sourceFetch = fetch, s
         state.queue.unshift(...state.queue.splice(index, 1));
         await save(db, rootId, owner, state, instant, false, clock().toISOString());
       }
+      const beforeAdvance = digest(JSON.stringify(state));
+      const documentTotalTimeoutMs = Math.max(1_000, leaseUntil - clock().getTime() - 45_000);
       const output = source[3].includes("docs.google.com/document/")
-        ? await advanceDocument(db, source, state, budget, limit, receiver, metrics, sourceFetch, now, documentTimeoutMs, prioritizeRecentNotices, receiverRetries)
-        : await advanceFolder(db, source, state, budget, limit, receiver, metrics, sourceFetch, driveKey, instant, focusFilesOnly, rootOnly, documentTimeoutMs, prioritizePadrones && !focusFolderId, receiverRetries);
-      if (output.progressed) await save(db, rootId, owner, output.state, instant, output.complete, clock().toISOString());
+        ? await advanceDocument(db, source, state, budget, limit, receiver, metrics, sourceFetch, now, documentTimeoutMs, prioritizeRecentNotices, receiverRetries, documentTotalTimeoutMs)
+        : await advanceFolder(db, source, state, budget, limit, receiver, metrics, sourceFetch, driveKey, instant, focusFilesOnly, rootOnly, documentTimeoutMs, prioritizePadrones && !focusFolderId, receiverRetries, documentTotalTimeoutMs);
+      if (output.progressed) {
+        // Persist verified forward progress separately from claim/attempt
+        // activity so Admin can distinguish recovery from stagnation.
+        if (output.state && digest(JSON.stringify(output.state)) !== beforeAdvance) output.state.lastProgressAt = clock().toISOString();
+        await save(db, rootId, owner, output.state, instant, output.complete, clock().toISOString());
+      }
       if (output.complete || !output.progressed) finished.add(rootId);
     } catch (error) {
+      // The bounded production window expired: keep saved progress and release
+      // the lease without labeling the source itself as failed.
+      if (error?.message === "JUNTAS_WINDOW_EXPIRED") break;
       if (!sourceError(error)) throw error;
       await markPartial(db, rootId, owner, error.message);
       metrics.failures.push({ rootId, category, code: error.message });
