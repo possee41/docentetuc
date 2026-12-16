@@ -45,6 +45,32 @@ inmutable. Habilitar una no habilita a las demás.
 - Preparar credenciales Turso de mínimo alcance, fuera del repositorio, y
   verificar presupuesto gratuito con sobrecuotas desactivadas.
 
+## Comprobación obligatoria antes de actualizar un SHA aprobado
+
+Ningún cambio de una variable `*_APPROVED_SHA` se publica sin ejecutar primero
+la comprobación de coherencia (solo lectura hasta la transición autorizada):
+
+```text
+GH_TOKEN=... node --experimental-strip-types scripts/preflight-runtime-publication.mjs \
+  <source> <approvedSha>
+```
+
+Matriz de mecanismos en `config/runtime-publication-mechanisms.json`:
+
+- **SIME, INFoD, CeNET y Noticias:** ledger Git `daily-state-production-<source>`
+  con `codeSha` persistido. Un SHA distinto exige la transición CAS
+  `scripts/apply-daily-runtime-transition.mjs`; un ledger suspendido, con lease,
+  `inFlight` o `pending` inconsistente se rechaza antes de tocar la variable.
+- **Juntas y Comunicados:** checkpoints Turso (`juntas_import_checkpoint`) sin
+  `codeSha` persistido. No requieren transición de ledger Git, pero exigen
+  revisión explícita de compatibilidad de esquema/lease y las compuertas
+  `JUNTAS_SCHEMA_READY`/revisión obligatoria.
+- **FDCI:** control separado (`fdci_import_checkpoint`), aislado de la secuencia
+  diaria; su compatibilidad se revisa por separado.
+- Los workflows diarios y Noticias verifican además el `codeSha` del ledger antes
+  del checkout y fallan cerrado con `LEDGER_RUNTIME_TRANSITION_REQUIRED` si la
+  variable aprobada se adelantó al estado persistido.
+
 ## Secuencia
 
 1. **Reconciliar ledgers suspendidos (INFoD, CeNET).** Solo cuando el SHA

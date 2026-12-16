@@ -5,7 +5,7 @@ import { inspectDailyHaltTransition, prepareDailyRuntimeTransition } from "./pre
 
 const oldSha = "a".repeat(40), newSha = "b".repeat(40), hash = "c".repeat(64);
 
-for (const source of ["sime", "infd", "cenet"]) {
+for (const source of ["sime", "infd", "cenet", "news"]) {
   test(`la propuesta ${source} conserva cola y progreso sin modificar el original`, () => {
     const initial = initialDailyState(source, oldSha, "production");
     const original = sealDailyState({ ...initial.data, confirmed: { old: hash },

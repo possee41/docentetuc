@@ -10,7 +10,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const [mode, source, oldSha, newSha, output] = process.argv.slice(2);
   try {
     if (mode !== "apply" || !process.env.GH_TOKEN || !output) throw Error("DAILY_TRANSITION_INPUT_REQUIRED");
-    if (!["sime", "infd", "cenet"].includes(source)) throw Error("DAILY_TRANSITION_SOURCE_INVALID");
+    if (!["sime", "infd", "cenet", "news"].includes(source)) throw Error("DAILY_TRANSITION_SOURCE_INVALID");
     const oldStore = createDailyGitStore({ source, codeSha: oldSha, environment: "production", token: process.env.GH_TOKEN });
     const nextStore = createDailyGitStore({ source, codeSha: newSha, environment: "production", token: process.env.GH_TOKEN });
     const previous = await oldStore.load();

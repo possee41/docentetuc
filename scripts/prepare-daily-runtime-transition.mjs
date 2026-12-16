@@ -21,7 +21,7 @@ export function inspectDailyHaltTransition(previous, current, source, codeSha) {
 }
 
 export function prepareDailyRuntimeTransition(state, source, oldSha, newSha) {
-  if (!["sime", "infd", "cenet"].includes(source) || !/^[a-f0-9]{40}$/.test(oldSha ?? "") ||
+  if (!["sime", "infd", "cenet", "news"].includes(source) || !/^[a-f0-9]{40}$/.test(oldSha ?? "") ||
       !/^[a-f0-9]{40}$/.test(newSha ?? "") || oldSha === newSha)
     throw Error("DAILY_RUNTIME_TRANSITION_INVALID");
   validateDailyState(state, source, oldSha);

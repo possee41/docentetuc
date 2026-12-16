@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "repository": "possee41/docentetuc",
+  "sources": {
+    "sime": {
+      "executor": "scripts/daily-sources.mjs",
+      "approvalVariable": "DAILY_PRODUCTION_SIME_APPROVED_SHA",
+      "state": { "kind": "daily-ledger", "branch": "daily-state-production-sime", "path": "sime.json", "shaField": "data.codeSha" },
+      "transition": { "supported": true, "script": "scripts/apply-daily-runtime-transition.mjs" }
+    },
+    "infd": {
+      "executor": "scripts/daily-sources.mjs",
+      "approvalVariable": "DAILY_PRODUCTION_INFD_APPROVED_SHA",
+      "state": { "kind": "daily-ledger", "branch": "daily-state-production-infd", "path": "infd.json", "shaField": "data.codeSha" },
+      "transition": { "supported": true, "script": "scripts/apply-daily-runtime-transition.mjs", "requiresHaltReconciliation": true }
+    },
+    "cenet": {
+      "executor": "scripts/daily-sources.mjs",
+      "approvalVariable": "DAILY_PRODUCTION_CENET_APPROVED_SHA",
+      "state": { "kind": "daily-ledger", "branch": "daily-state-production-cenet", "path": "cenet.json", "shaField": "data.codeSha" },
+      "transition": { "supported": true, "script": "scripts/apply-daily-runtime-transition.mjs", "requiresHaltReconciliation": true }
+    },
+    "news": {
+      "executor": "scripts/news-via-receiver.mjs",
+      "approvalVariable": "NEWS_PRODUCTION_APPROVED_SHA",
+      "state": { "kind": "daily-ledger", "branch": "daily-state-production-news", "path": "news.json", "shaField": "data.codeSha" },
+      "transition": { "supported": true, "script": "scripts/apply-daily-runtime-transition.mjs" }
+    },
+    "juntas": {
+      "executor": "scripts/juntas-production.mjs",
+      "approvalVariable": "JUNTAS_APPROVED_SHA",
+      "state": { "kind": "turso-checkpoint", "table": "juntas_import_checkpoint", "shaPersisted": false },
+      "transition": { "supported": false, "requirement": "checkpoint-schema-and-lease-review", "requiresSchemaReady": true }
+    },
+    "comunicados": {
+      "executor": "scripts/comunicados-production.mjs",
+      "approvalVariable": "COMUNICADOS_APPROVED_SHA",
+      "state": { "kind": "turso-checkpoint", "table": "juntas_import_checkpoint", "shaPersisted": false },
+      "transition": { "supported": false, "requirement": "checkpoint-schema-and-lease-review" }
+    },
+    "fdci": {
+      "executor": "scripts/import-gate.mjs",
+      "approvalVariable": "FDCI_IMPORT_APPROVED_SHA",
+      "state": { "kind": "turso-fdci-control", "table": "fdci_import_checkpoint", "shaPersisted": true },
+      "transition": { "supported": false, "requirement": "separate-fdci-compatibility-review", "isolated": true }
+    }
+  }
+}
