@@ -1,0 +1,29 @@
+name: INFoD read-only Turso lease probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: turso-news-canary-turso-read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Read-only active lease count from private production database
+        env:
+          TURSO_PRIVATE_DATABASE_URL: ${{ vars.TURSO_PRIVATE_READ_DATABASE_URL }}
+          TURSO_PRIVATE_AUTH_TOKEN: ${{ secrets.TURSO_PRIVATE_READ_AUTH_TOKEN }}
+        run: node --experimental-strip-types scripts/reconcile-daily-halt-cli.mjs probe infd-turso-probe-evidence.json
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: infd-turso-probe-evidence-${{ github.run_id }}
+          path: infd-turso-probe-evidence.json
+          retention-days: 1
