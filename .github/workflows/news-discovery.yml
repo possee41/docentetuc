@@ -20,8 +20,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: daily-public-source-writes
+  # Un despacho manual esperando revisión del entorno no debe bloquear las
+  # ejecuciones programadas. Cada evento se serializa por separado; la concesión
+  # del gateway y el CAS del ledger siguen impidiendo escrituras simultáneas.
+  group: daily-public-source-writes-${{ github.event_name }}
   cancel-in-progress: false
+  # Conserva las ejecuciones legítimas pendientes en lugar de reemplazarlas.
+  queue: max
 jobs:
   scheduled-preflight:
     if: github.repository == 'possee41/docentetuc' && github.event_name == 'schedule'
