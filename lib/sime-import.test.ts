@@ -118,6 +118,23 @@ test("SIME con abierto:false se guarda vigente por sus fechas y vence a la hora 
   assert.equal(row.normalized_status, "CLOSED");
 });
 
+test("una fila SIME almacenada como cerrada se corrige con la importación programada existente", async () => {
+  const h = harness();
+  h.sqlite.prepare(`INSERT INTO publications(id,source,external_id,kind,category,title,status,official_url,metadata,content_hash,normalized_status,source_status)
+    VALUES('sime:9401','SIME','9401','vacante','Procedimiento pendiente de verificar','Instituto de Enseñanza Superior Aguilares','cerrada',
+    'https://sime.educaciontuc.gov.ar/Vacantes/Detalle/9401','{}','legacy-old-hash','CLOSED','cerrada')`).run();
+  h.setVacancy({ ...vacancy, id: 9401, codigo: "PDVC-20261210-147498", caracter: "INTERINO", abierto: false,
+    fechaPublicacionInicio: "14/12/2026 16:00", fechaPublicacionFin: "16/12/2026 16:00",
+    cargos: "[9000340/00] INSTITUTO DE ENSEÑANZA SUPERIOR AGUILARES - 2HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES [3 / A # TURNO NOCHE] - 239820, [9000340/00] INSTITUTO DE ENSEÑANZA SUPERIOR AGUILARES - 1HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES [3 / A # TURNO NOCHE] - 426165" });
+  h.setNow(new Date("2026-12-16T16:08:00Z"));
+  const result = await h.run();
+  assert.deepEqual([result.created, result.updated, result.unchanged], [0, 1, 0]);
+  const row = h.sqlite.prepare("SELECT status,normalized_status,metadata FROM publications WHERE id='sime:9401'").get() as { status: string; normalized_status: string; metadata: string };
+  assert.equal(row.status, "vigente");
+  assert.equal(row.normalized_status, "ACTIVE");
+  assert.equal(officialMetadata(row)?.positions?.length, 2);
+});
+
 test("SIME actualiza fechas; fallo parcial o de fuente preserva éxito y publicaciones", async () => {
   const h = harness();
   await h.run();
