@@ -93,6 +93,21 @@ test("recupera vacantes compatibles con evidencia suficiente usando el matching 
   assert.match(result.context, /Compatibilidad calculada por DocenteTuc/);
 });
 
+test("una vacante SIME deja de recuperarse al cerrar su horario oficial", () => {
+  const metadata = JSON.stringify({ official: { version: 1, entity: "opportunity", topics: ["INSCRIPCION_SIME"], sources: [],
+    scope: {}, abierto: false, facts: {
+      publicationStart: { value: "2026-12-14T16:00:00-03:00", precision: "datetime", status: "reported", evidence: [] },
+      publicationEnd: { value: "2026-12-16T16:00:00-03:00", precision: "datetime", status: "reported", evidence: [] } } } });
+  const sime = { ...vacancy, id: "sime:146553", source: "SIME", metadata,
+    starts_at: "2026-12-14T16:00:00-03:00", ends_at: "2026-12-16T16:00:00-03:00",
+    normalized_status: "CLOSED", status: "cerrada" } as Publication;
+  const during = new Date("2026-12-16T16:08:00Z"), closed = new Date("2026-12-16T19:00:00Z");
+  assert.deepEqual(retrievePublications("¿Qué vacantes de Filosofía hay?", [sime], 8, { now: during }).map((item) => item.id), ["sime:146553"]);
+  assert.match(buildAIContext("¿Qué vacantes de Filosofía hay?", [sime], { now: during }).context, /Estado de vigencia calculado por fechas oficiales: ACTIVE/);
+  assert.deepEqual(retrievePublications("¿Qué vacantes de Filosofía hay?", [sime], 8, { now: closed }), []);
+  assert.match(buildAIContext("¿Qué vacantes de Filosofía hay?", [sime], { now: closed, context: { type: "vacante", id: sime.id } }).context, /Estado de vigencia calculado por fechas oficiales: CLOSED/);
+});
+
 test("limita la agenda a los eventos guardados", () => {
   const result = buildAIContext("¿Qué tengo en mi agenda?", records, { agendaIds: ["open"] });
   assert.deepEqual(result.sources.map((source) => source.id), ["open"]);

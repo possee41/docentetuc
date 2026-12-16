@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/docentetuc-ui";
-import { officialMetadata, type OfficialFact } from "@/lib/official-publication";
+import { officialMetadata, officialPositionsLabel, type OfficialFact } from "@/lib/official-publication";
 import { publicationLifecycleForDisplay } from "@/lib/personalized-catalog";
 import { hasOfficialTopic } from "@/lib/official-publication";
 import { linkedActFor } from "@/lib/cargo-links";
@@ -133,7 +133,15 @@ function readChecklist(): Record<string, string[]> {
 }
 
 export function ConseguirCargo({ publications, savedMap, designations, profile, matchResult, onOpen, onSave, onAgenda, onView, loading }: Props) {
-  const now = useMemo(() => new Date(), []);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const tick = () => setNow(new Date());
+    const timer = window.setInterval(tick, 30_000);
+    const onVisibility = () => { if (document.visibilityState === "visible") tick(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", tick);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisibility); window.removeEventListener("focus", tick); };
+  }, []);
   const [track, setTrack] = useState<Track>("sime");
   const [profileOnly, setProfileOnly] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -224,6 +232,7 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
   const selectableOpportunities = [...opportunities, ...unknownOpportunities];
   const selected = selectableOpportunities.find(item => item.id === selectedId) || selectableOpportunities[0] || null;
   const selectedAct = selected ? linkedActFor(selected, boards.actos.items) : null;
+  const selectedPositionsLabel = selected ? officialPositionsLabel(selected) : "";
   const selectedChecks = selected ? checks[selected.id] || [] : [];
   const tracking = selected ? designations.find(item => item.publication_id === selected.id) : undefined;
 
@@ -281,6 +290,7 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
 
   const opportunityCard = (item: Publication, index: number) => {
     const close = closeDate(item), open = openDate(item), act = linkedActFor(item, boards.actos.items);
+    const positionsLabel = officialPositionsLabel(item);
     const result = matchResult(item), matched = result.status !== "unconfigured";
     const circuit = opportunityCircuit(item);
     const isSaved = savedMap.has(item.id), inAgenda = Boolean(savedMap.get(item.id)?.in_agenda);
@@ -299,6 +309,7 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
           <span className="dt13-opportunity-meta">
             <span>{juntaLabel(item)}</span>
             {item.character && <span>{item.character}</span>}
+            {positionsLabel && <span>{positionsLabel}</span>}
             {place(item) && <span><MapPin className="size-3" />{place(item)}</span>}
             <span className={`dt13-circuit-badge is-${circuit.source}`} title={circuit.source === "official" ? "Circuito informado por la fuente" : circuit.source === "inferred" ? "Circuito inferido por departamento o localidad verificable" : "La fuente no permite determinar el circuito"}>
               <MapPin className="size-3" />{circuitSummary(circuit)}{circuit.source !== "unknown" ? <small>{circuit.source === "official" ? "oficial" : "inferido"}</small> : null}
@@ -467,6 +478,7 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
           <div className="dt13-facts">
             <div><span>Apertura</span><strong>{formatExactDate(openDate(selected)) || "No informada"}</strong><small>{openDate(selected) ? "Dato de la fuente" : "Pendiente de publicación"}</small></div>
             <div><span>Cierre</span><strong>{formatExactDate(closeDate(selected)) || "No informado"}</strong><small>{closeDate(selected) ? deadlineLabel(closeDate(selected), now) : "Pendiente de publicación"}</small></div>
+            {selectedPositionsLabel && <div><span>Cargos y horas</span><strong>{selectedPositionsLabel}</strong><small>Dato de la fuente por trámite oficial</small></div>}
             <div><span>Modalidad</span><strong>{factValue(officialMetadata(selected)?.facts.modality) || (track === "sime" ? "Inscripción SIME" : "Según la convocatoria")}</strong><small>{factIsReported(officialMetadata(selected)?.facts.modality) ? "Confirmada por la fuente" : "Revisá la fuente oficial"}</small></div>
             <div><span>Lugar</span><strong>{place(selected) || "No informado"}</strong><small>{place(selected) ? "Dato de la fuente" : "Pendiente de publicación"}</small></div>
             <div className="is-wide"><span>Circuito del establecimiento</span><strong>{circuitSummary(opportunityCircuit(selected))}</strong><small>{opportunityCircuit(selected).source === "official" ? "Informado por la fuente" : opportunityCircuit(selected).source === "inferred" ? "Inferido por departamento o localidad verificable" : "No determinado; no se inventa el circuito"}</small></div>

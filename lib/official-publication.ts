@@ -138,6 +138,18 @@ export function confirmedEventTime(item: MetadataLike): string | null {
   const m = officialMetadata(item), f = m?.facts.designation;
   return f?.precision === "datetime" && f.status === "reported" && !m?.issues.some(x => /conflict/i.test(x)) ? f.value : null;
 }
+export function officialPositionsSummary(item: MetadataLike) {
+  const positions = officialMetadata(item)?.positions || [];
+  if (!positions.length) return null;
+  const hours = positions.map(position => position.hours && /^\d+$/.test(position.hours) ? Number(position.hours) : null);
+  const totalHours = hours.every(value => value !== null) ? hours.reduce((total, value) => total + (value || 0), 0) : null;
+  return { count: positions.length, totalHours };
+}
+export function officialPositionsLabel(item: MetadataLike) {
+  const summary = officialPositionsSummary(item);
+  if (!summary) return "";
+  return `${summary.count} ${summary.count === 1 ? "cargo" : "cargos"}${summary.totalHours != null ? ` · ${summary.totalHours} hs cátedra` : ""}`;
+}
 export function officialFactLabel(f: OfficialFact) {
   if (f.precision === "text") return f.value;
   const [y, mo, d] = f.value.slice(0, 10).split("-");

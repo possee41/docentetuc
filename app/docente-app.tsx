@@ -73,7 +73,7 @@ import { useFdciCatalogPilot, FdciCatalogPilotBanner, isFdciCatalogOnly } from "
 import { sourceHealth } from "@/lib/source-health";
 import type { BoardView } from "@/lib/board-view";
 import { padronAccess } from "@/lib/padron-documents";
-import { eventDate as officialEventDate, hasOfficialTopic, officialDestination, officialMetadata, readMetadata } from "@/lib/official-publication";
+import { eventDate as officialEventDate, hasOfficialTopic, officialDestination, officialMetadata, officialPositionsLabel, readMetadata } from "@/lib/official-publication";
 import { officialSavedLookup, resolveOfficialAlias } from "@/lib/official-reconciliation";
 import { isRecentComunicado, tucumanCalendarDay } from "@/lib/recent-comunicados";
 import { OfficialPublicationDetails, OfficialPublicationSummary } from "@/components/official-publication-details";
@@ -1162,7 +1162,7 @@ function PublicationList({ items, sync, loading, savedMap, reminderMap, matchRes
     const lifecycle = publicationLifecycleForUI(item), trainingState = training ? enrollmentForUI(item) : null, sourceCurrent = sourceHealth(healthForPublication(item, sync)) === "current";
     const currentClaim = training ? trainingState === "ABIERTA" || trainingState === "ABRE_HOY" || trainingState === "PROXIMAMENTE" : lifecycle === "ACTIVE" || lifecycle === "UPCOMING";
     const unverified = !sourceCurrent && currentClaim;
-    const statusText = unverified ? "Vigencia por verificar" : training ? enrollmentLabel(item) : item.kind === "vacante" ? lifecycleLabel(lifecycle) : item.status, simeCode = item.kind === "vacante" ? simeCodeForPublication(item) : "";
+    const statusText = unverified ? "Vigencia por verificar" : training ? enrollmentLabel(item) : item.kind === "vacante" ? lifecycleLabel(lifecycle) : item.status, simeCode = item.kind === "vacante" ? simeCodeForPublication(item) : "", positionsLabel = item.kind === "vacante" ? officialPositionsLabel(item) : "";
     const urgentOpening = training && !unverified && isUrgentOpening(metadata);
     const closingSoon = training && !unverified && isClosingSoon(metadata);
     const statusTone = unverified ? "neutral" : training
@@ -1172,7 +1172,7 @@ function PublicationList({ items, sync, loading, savedMap, reminderMap, matchRes
       <div className="mb-3 flex items-start justify-between gap-3"><div className="flex flex-wrap gap-2"><StatusBadge>{publicationLabel(item)}</StatusBadge>{training && <StatusBadge tone="info">{item.source}</StatusBadge>}<StatusBadge tone={statusTone}>{!unverified && urgentOpening ? "🔥 " : !unverified && trainingState === "ABIERTA" ? "🟢 " : ""}{statusText}{!unverified && closingSoon && trainingState === "ABIERTA" ? " ⏰" : ""}</StatusBadge><MatchBadge result={compatibility} /></div>{!training && <button onClick={() => onSave(item, !saved)} aria-label={saved ? "Quitar de guardados" : "Guardar publicación"} className={`grid size-10 shrink-0 place-items-center rounded-xl ${saved ? "bg-[#fff3dd] text-[#a46c20]" : "bg-[#f1f5f2] text-[#6d837a]"}`}><Star className={`size-5 ${saved ? "fill-current" : ""}`} /></button>}</div>
       {metadata?.registrationOpensAt && (trainingState === "PROXIMAMENTE" || trainingState === "ABRE_HOY") && <div className="mb-4 rounded-2xl bg-[#fff4d6] p-4 text-[#6f4c00]"><strong className="block text-lg">{unverified || metadata.dateStatus === "tentative" ? "Fecha prevista · confirmar en fuente" : openingCountdown(metadata.registrationOpensAt, new Date(), metadata.registrationHasTime)}</strong><span className="text-sm">Abre: {dateLabel(metadata.registrationOpensAt, Boolean(metadata.registrationHasTime))}{metadata.registrationHasTime ? " hs" : ""}</span></div>}
       <button onClick={() => onOpen(item)} className="text-left"><h2 className="line-clamp-2 text-lg font-bold leading-snug hover:underline">{item.title}</h2><p className="mt-2 line-clamp-2 text-sm leading-relaxed text-[#657b73]">{summaryText(item.summary) || `Información publicada por ${item.source}.`}</p></button>
-      {simeCode && <p className="mt-2 text-xs font-bold text-[#315d7a]">ID de trámite: {simeCode}</p>}
+      {simeCode && <p className="mt-2 text-xs font-bold text-[#315d7a]">ID de trámite: {simeCode}{positionsLabel ? ` · ${positionsLabel}` : ""}</p>}
       <OfficialPublicationSummary item={item} />
       {training ? <div className="mt-4 grid grid-cols-2 gap-2 text-sm text-[#61766f]">{item.character && <span><strong>Modalidad:</strong> {item.character}</span>}{item.starts_at && <span><strong>Inicio:</strong> {dateLabel(item.starts_at)}</span>}{metadata?.registrationClosesAt && <span><strong>Inscripción hasta:</strong> {dateLabel(metadata.registrationClosesAt, true)}</span>}{item.location && <span><strong>Lugar:</strong> {item.location}</span>}<span className="col-span-2"><strong>Requisitos:</strong> {metadata?.recipients || "Consultar en la fuente oficial"}</span></div> : <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-[#61766f]">{item.character && <span>{item.character}</span>}{item.junta && <span>{item.junta}</span>}{item.shift && <span>Turno {item.shift}</span>}{item.kind === "vacante" ? <span className="ml-auto flex items-center gap-1 font-semibold text-[#9a641f]"><Clock3 className="size-4" />{item.starts_at ? `Abre ${dateLabel(item.starts_at, true)} · ` : ""}{item.ends_at ? `${unverified ? "Cierre informado" : "Cierra"}: ${dateLabel(item.ends_at, true)}` : "Cierre no informado por SIME"}</span> : item.ends_at && <span className="ml-auto flex items-center gap-1 font-semibold text-[#9a641f]"><Clock3 className="size-4" />{unverified ? "Cierre informado: " : "Cierre: "}{dateLabel(item.ends_at, true)}</span>}</div>}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[#e7eee9] pt-3">
@@ -1552,10 +1552,11 @@ function PublicationSheet({ publication, sync, saved, tracking, match, onClose, 
   const officialWindow = publication?.kind === "vacante" ? officialMetadata(publication)?.facts : null;
   const publicationOpen = officialWindow?.publicationStart?.value || publication?.starts_at || null;
   const publicationClose = officialWindow?.publicationEnd?.value || publication?.ends_at || null;
+  const positionsLabel = publication?.kind === "vacante" ? officialPositionsLabel(publication) : "";
   const facts: [string, string | number | undefined | null][] = publication ? publication.kind === "informacion" ? [
     ["Tipo", info?.recordType === "procedure" ? "Trámite" : info?.recordType === "system" ? "Sistema" : "Organismo"], ["Dirección", info?.address], ["Horario", info?.openingHours], ["Organismo", info?.parentOrganization]
   ] : publication.kind === "vacante" ? [
-    ["Código de trámite SIME", simeCodeForPublication(publication) || "No informado"], ["Junta", publication.junta || publication.level || "No informada por SIME"], ["Carácter", publication.character || "No informado por SIME"],
+    ["Código de trámite SIME", simeCodeForPublication(publication) || "No informado"], ["Cargos y horas", positionsLabel || "No informado"], ["Junta", publication.junta || publication.level || "No informada por SIME"], ["Carácter", publication.character || "No informado por SIME"],
     ["Apertura de publicación", publicationOpen ? dateLabel(publicationOpen, true) : "No informada por SIME"], ["Cierre de publicación", publicationClose ? dateLabel(publicationClose, true) : "No informada por SIME"],
     ["Circuito", "No informado de forma confiable por SIME"],
     ["Turno", publication.shift || "No informado por SIME"], ["Localidad", publication.location || "No informada por SIME"], ["Estado en DocenteTuc", unverified ? "Vigencia por verificar" : lifecycleLabel(lifecycle)]
