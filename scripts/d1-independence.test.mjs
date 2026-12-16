@@ -94,4 +94,21 @@ test("un selector no oculta un acceso directo y las rutas sin clase bloquean", (
   assert.equal(classifyD1Route("getPrivateD1().prepare('SELECT 1')", ["lib/private-database-factory.ts"], ["lib/unreviewed-direct-d1.ts"]), "operational-d1-required");
   assert.equal(classifyD1Route("getPrivateD1().prepare('SELECT 1')", []), "conditional-backend-adapter");
   assert.equal(classifyD1Route("callDatabaseHelper()", []), "unclassified-d1-path");
+  // Solo una clausura auditada sin módulos D1 puede declarar independencia;
+  // un acceso directo o un módulo no revisado siguen bloqueando.
+  assert.equal(classifyD1Route("return Response.json({ ok: true })", [], [], []), "database-independent");
+  assert.equal(classifyD1Route("getD1().prepare('SELECT 1')", [], [], []), "operational-d1-required");
+  assert.equal(classifyD1Route("callDatabaseHelper()", [], ["lib/unreviewed-direct-d1.ts"], []), "operational-d1-required");
+  assert.equal(classifyD1Route("callDatabaseHelper()", [], [], ["lib/helper.ts"]), "unclassified-d1-path");
+});
+
+test("la auditoría clasifica /api/weather sin D1 por su clausura real y no por lista blanca", () => {
+  const weather = report.routes.find((item) => item.route === "/api/weather");
+  assert.ok(weather, "/api/weather must be in the route inventory");
+  assert.deepEqual(weather.databaseDependentModules, []);
+  assert.deepEqual(report.databaseIndependentRoutes, ["/api/weather"]);
+  assert.deepEqual(report.unclassifiedD1Routes, []);
+  assert.deepEqual(report.operationalD1Routes, []);
+  assert.equal(report.d1DependentRoutes.includes("/api/weather"), false);
+  assert.equal(report.routeClassifications.find((item) => item.route === "/api/weather")?.classification, "database-independent");
 });
