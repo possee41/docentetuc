@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { probeHaltEvidence } from "./reconcile-daily-halt-cli.mjs";
+import { createDailyGitStore, initialDailyState, sealDailyState } from "./daily-sync-state-legacy.mjs";
+import { prepareDailyHaltReconciliation } from "./reconcile-daily-halt.mjs";
 import { TURSO_PRODUCTION_TARGETS } from "../workers/turso-target-identity.mjs";
 
 const host = TURSO_PRODUCTION_TARGETS.private.host;
@@ -36,4 +39,40 @@ test("la sonda envía una única consulta de conteo y valida la respuesta", asyn
   assert.equal(evidence.databaseId, TURSO_PRODUCTION_TARGETS.private.id);
   restore();
   await assert.rejects(probeHaltEvidence({}), /CREDENTIALS_MISSING/);
+});
+
+test("el guardado de reconciliación valida oldSha/newSha y confirma el CAS", async () => {
+  const oldSha = "a".repeat(40), newSha = "b".repeat(40), source = "infd";
+  const branch = "daily-state-production-infd", path = "infd.json";
+  const blob = content => createHash("sha1").update(`blob ${Buffer.byteLength(content)}\0`).update(content).digest("hex");
+  const prior = initialDailyState(source, oldSha, "production");
+  const current = sealDailyState({ ...prior.data, generation: 1, halted: true });
+  let stored = `${JSON.stringify(current)}\n`, revision = blob(stored), writes = 0;
+  const fetcher = async (url, init = {}) => {
+    if (init.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      assert.equal(body.branch, branch);
+      if (body.sha !== revision) return Response.json({ message: "conflict" }, { status: 409 });
+      stored = Buffer.from(body.content, "base64").toString("utf8"); revision = blob(stored); writes++;
+      return Response.json({ content: { sha: revision } });
+    }
+    assert.equal(String(url).endsWith(`/contents/${path}?ref=${branch}`), true);
+    const bytes = Buffer.from(stored, "utf8");
+    return Response.json({ type: "file", path, size: bytes.length, encoding: "base64", sha: revision, content: bytes.toString("base64") });
+  };
+  const target = TURSO_PRODUCTION_TARGETS.private;
+  const evidence = { checkedAt: "2026-12-11T12:00:00Z", readOnly: true, databaseId: target.id,
+    databaseName: target.name, leaseCount: 0, identity: { id: target.id, name: target.name, host: target.host } };
+  const oldStore = createDailyGitStore({ source, codeSha: oldSha, environment: "production", token: "synthetic", fetcher });
+  const loaded = await oldStore.load();
+  const proposal = prepareDailyHaltReconciliation({ previous: prior, current: loaded.state, source,
+    oldSha, newSha, evidence, now: new Date("2026-12-11T12:01:00Z") });
+  await assert.rejects(oldStore.save(loaded, proposal), /DAILY_STATE_INVALID/);
+  assert.equal(writes, 0);
+  const nextStore = createDailyGitStore({ source, codeSha: newSha, environment: "production", token: "synthetic", fetcher });
+  const saved = await nextStore.save(loaded, proposal, { previousCodeSha: oldSha });
+  assert.equal(saved.state.data.halted, false);
+  assert.equal(saved.state.data.codeSha, newSha);
+  assert.equal(saved.state.data.generation, 2);
+  assert.equal(writes, 1);
 });

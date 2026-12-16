@@ -48,12 +48,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else if (mode === "apply") {
       const [source, oldSha, newSha, priorPath, evidencePath, output] = args;
       if (!process.env.GH_TOKEN || !priorPath || !evidencePath || !output) throw Error("RECONCILE_APPLY_INPUT_REQUIRED");
-      const store = createDailyGitStore({ source, codeSha: oldSha, environment: "production", token: process.env.GH_TOKEN });
-      const current = await store.load();
+      const oldStore = createDailyGitStore({ source, codeSha: oldSha, environment: "production", token: process.env.GH_TOKEN });
+      const nextStore = createDailyGitStore({ source, codeSha: newSha, environment: "production", token: process.env.GH_TOKEN });
+      const current = await oldStore.load();
       const prior = JSON.parse(readFileSync(priorPath, "utf8"));
       const evidence = JSON.parse(readFileSync(evidencePath, "utf8"));
       const proposal = prepareDailyHaltReconciliation({ previous: prior, current, source, oldSha, newSha, evidence });
-      const saved = await store.save(current, proposal);
+      // Validación explícita: estado actual con oldSha, propuesta reconciliada
+      // con newSha y relectura CAS posterior con newSha. No se omite ninguna.
+      const saved = await nextStore.save(current, proposal, { previousCodeSha: oldSha });
       writeFileSync(output, JSON.stringify(proposal) + "\n", { flag: "wx" });
       console.log(JSON.stringify({ applied: true, source, generation: saved.state.data.generation, checksum: proposal.sha256 }));
     } else throw Error("RECONCILE_ACTION_INVALID");
