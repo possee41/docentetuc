@@ -52,7 +52,7 @@ export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, e
   initialDailyState(source, codeSha, environment);
   if (!token) throw Error("DAILY_GITHUB_TOKEN_REQUIRED");
   const branch = `daily-state-${environment === 'production' ? 'production-' : ''}${source}`, path = `${source}.json`;
-  const scoped = state => { validateDailyState(state, source, codeSha); if ((state.data.environment ?? 'canary') !== environment) throw Error('DAILY_STATE_ENVIRONMENT_MISMATCH'); return state; };
+  const scoped = (state, expectedCodeSha = codeSha) => { validateDailyState(state, source, expectedCodeSha); if ((state.data.environment ?? 'canary') !== environment) throw Error('DAILY_STATE_ENVIRONMENT_MISMATCH'); return state; };
   const base = `https://api.github.com/repos/${DAILY_REPOSITORY}`;
   const request = (route, method = "GET", body) => fetcher(base + route, { method, redirect: "error",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.object+json", "Content-Type": "application/json" },
@@ -76,8 +76,8 @@ export function createDailyGitStore({ source, codeSha, token, fetcher = fetch, e
     if (!r.ok) throw Error(r.status === 404 ? "DAILY_STATE_MISSING_NO_RESET" : `DAILY_STATE_READ_${r.status}`);
     return decode(await r.json());
   };
-  const save = async (previous, state) => {
-    scoped(previous.state); scoped(state);
+  const save = async (previous, state, { previousCodeSha = codeSha } = {}) => {
+    scoped(previous.state, previousCodeSha); scoped(state);
     if (!hex.test(previous.revision) || state.data.generation !== previous.state.data.generation + 1) throw Error("DAILY_STATE_TRANSITION_INVALID");
     const content = JSON.stringify(state) + "\n", proposed = blob(content);
     const confirm = async () => { const actual = await load(); if (actual.revision !== proposed) throw Error("DAILY_STATE_WRITE_UNCERTAIN"); return actual; };
