@@ -1,8 +1,10 @@
-# Production daily collection runs once a day at 08:47 Tucuman. Manual dispatch
-# remains available and dry_run defaults to true. Scheduled runs use the
-# news-production-daily environment; manual runs use the reviewed news-production
-# environment. Runtime and ledger stay pinned by NEWS_PRODUCTION_APPROVED_SHA.
+# Production daily collection runs twice a day at 08:47 and 20:47 Tucuman.
+# Manual dispatch remains available and dry_run defaults to true. Scheduled and
+# coordinated cycles use the news-production-daily environment; manual runs use
+# the reviewed news-production environment. Runtime and ledger stay pinned by
+# NEWS_PRODUCTION_APPROVED_SHA.
 name: News discovery
+run-name: DocenteTuc ${{ inputs.cycle_id != '' && inputs.cycle_attempt != '' && inputs.cycle_attempt != '1' && format('{0}#{1}', inputs.cycle_id, inputs.cycle_attempt) || inputs.cycle_id || github.event_name }}
 on:
   schedule:
     - cron: '47 11,23 * * *' # 08:47 y 20:47 Tucuman: dos lotes diarios, max 5 candidatos cada uno
@@ -17,19 +19,30 @@ on:
         description: 'Solo validar configuración; sin consultas ni escrituras'
         type: boolean
         default: true
+      cycle_id:
+        description: 'Identificador del ciclo automático coordinado por Cloudflare (uso interno)'
+        type: string
+        default: ''
+      cycle_attempt:
+        description: 'Número de intento acotado del ciclo automático (uso interno)'
+        type: string
+        default: '1'
 permissions:
   contents: read
 concurrency:
   # Un despacho manual esperando revisión del entorno no debe bloquear las
-  # ejecuciones programadas. Cada evento se serializa por separado; la concesión
-  # del gateway y el CAS del ledger siguen impidiendo escrituras simultáneas.
-  group: daily-public-source-writes-${{ github.event_name }}
+  # ejecuciones programadas ni el ciclo automático. Cada grupo se serializa por
+  # separado; la concesión del gateway y el CAS del ledger siguen impidiendo
+  # escrituras simultáneas.
+  group: daily-public-source-writes-${{ github.event_name == 'schedule' && 'schedule' || inputs.cycle_id != '' && 'automation' || 'interactive' }}
   cancel-in-progress: false
   # Conserva las ejecuciones legítimas pendientes en lugar de reemplazarlas.
   queue: max
 jobs:
   scheduled-preflight:
-    if: github.repository == 'possee41/docentetuc' && github.event_name == 'schedule'
+    if: >-
+      github.repository == 'possee41/docentetuc' && github.event_name == 'schedule' &&
+      (vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED != 'true' || vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN == 'true' || !contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',news,'))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -54,7 +67,7 @@ jobs:
       github.repository == 'possee41/docentetuc' &&
       github.event_name == 'workflow_dispatch' &&
       inputs.target == 'canary' &&
-      true &&
+      vars.D1_TURSO_MIGRATION_FREEZE != 'true' &&
       github.ref == 'refs/heads/release/news-canary' &&
       vars.NEWS_CANARY_TEST_ENABLED == 'true' &&
       github.run_attempt == 1
@@ -91,21 +104,27 @@ jobs:
   production:
     if: >-
       github.repository == 'possee41/docentetuc' &&
-      true &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.target == 'production') &&
+      vars.D1_TURSO_MIGRATION_FREEZE != 'true' &&
+      (
+        (github.event_name == 'schedule' &&
+          (vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED != 'true' || vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN == 'true' || !contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',news,'))) ||
+        (github.event_name == 'workflow_dispatch' && inputs.target == 'production' &&
+          (inputs.cycle_id == '' || (github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN != 'true' && contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',news,') && (inputs.cycle_attempt == '1' || inputs.cycle_attempt == '2' || inputs.cycle_attempt == '3') && inputs.dry_run == false)))
+      ) &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       vars.NEWS_DAILY_ENABLED == 'true' &&
       vars.NEWS_PRODUCTION_APPROVED == 'true' &&
       vars.NEWS_PRODUCTION_ENABLED == 'true' &&
       github.run_attempt == 1
     runs-on: ubuntu-latest
-    # Required reviewers and a scheduled run are incompatible: GitHub leaves the
-    # job waiting for a human who is not there. Manual dispatch keeps the reviewed
-    # environment; the daily run uses a separate environment without reviewers,
-    # restricted by a deployment branch policy to the default branch.
-    environment: ${{ github.event_name == 'schedule' && 'news-production-daily' || 'news-production' }}
+    # Required reviewers and a scheduled/automated run are incompatible: GitHub
+    # leaves the job waiting for a human who is not there. Manual dispatch keeps
+    # the reviewed environment; the daily/coordinated run uses a separate
+    # environment without reviewers, restricted to the default branch.
+    environment: ${{ (github.event_name == 'schedule' || inputs.cycle_id != '') && 'news-production-daily' || 'news-production' }}
     timeout-minutes: 10
     permissions:
+      actions: read # Dedupe automático de ciclos ya completados.
       contents: write # Repository-wide; production uses daily-state-production-news.
     env:
       GH_TOKEN: ${{ github.token }}
@@ -128,12 +147,28 @@ jobs:
       IMPORT_GATEWAY_DATABASE_ID: 01a2452c-0001-7f7d-b98b-1f14f978b606
       IMPORT_GATEWAY_DATABASE_NAME: docentetuc-private-prod
     steps:
+      - uses: actions/github-script@v7
+        id: cycle_guard
+        if: inputs.cycle_id != ''
+        env:
+          WORKFLOW_FILE: news-discovery.yml
+          CYCLE_ID: ${{ inputs.cycle_id }}
+        with:
+          script: |
+            const {owner,repo}=context.repo;
+            const runs=await github.paginate(github.rest.actions.listWorkflowRuns,{owner,repo,workflow_id:process.env.WORKFLOW_FILE,per_page:100});
+            const base=`DocenteTuc ${process.env.CYCLE_ID}`;
+            const prior=runs.find(r=>r.id!==context.runId&&r.status==='completed'&&r.conclusion==='success'&&typeof r.display_title==='string'&&(r.display_title===base||r.display_title.startsWith(base+'#')));
+            core.setOutput('skip',prior?'true':'false');
       - uses: actions/checkout@v4
+        if: steps.cycle_guard.outputs.skip != 'true'
         with:
           ref: ${{ vars.NEWS_PRODUCTION_APPROVED_SHA }}
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: steps.cycle_guard.outputs.skip != 'true'
         with:
           node-version: '24'
       - name: Collect feeds in Node and persist at most five candidates
+        if: steps.cycle_guard.outputs.skip != 'true'
         run: node --experimental-strip-types scripts/news-via-receiver.mjs

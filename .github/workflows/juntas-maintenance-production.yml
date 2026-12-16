@@ -1,6 +1,7 @@
 # Daily schedule stays gated by JUNTAS_PRODUCTION_ENABLED and
 # JUNTAS_DAILY_ENABLED; without both variables every run is skipped.
 name: Juntas production maintenance
+run-name: DocenteTuc ${{ inputs.cycle_id != '' && inputs.cycle_attempt != '' && inputs.cycle_attempt != '1' && format('{0}#{1}', inputs.cycle_id, inputs.cycle_attempt) || inputs.cycle_id || github.event_name }}
 on:
   schedule: [{ cron: '7 11 * * *' }] # 08:07 Tucuman
   workflow_dispatch:
@@ -9,26 +10,60 @@ on:
         description: 'Only after inspecting a failed/cancelled previous run; exact run ID'
         type: string
         default: ''
+      cycle_id:
+        description: 'Identificador del ciclo automático coordinado por Cloudflare (uso interno)'
+        type: string
+        default: ''
+      cycle_attempt:
+        description: 'Número de intento acotado del ciclo automático (uso interno)'
+        type: string
+        default: '1'
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: daily-production-source-writes
+  group: daily-production-source-writes-${{ github.event_name == 'schedule' && 'schedule' || inputs.cycle_id != '' && 'automation' || 'interactive' }}
   cancel-in-progress: false
+  queue: max
 jobs:
   preflight:
-    if: github.repository == 'possee41/docentetuc' && true && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.JUNTAS_PRODUCTION_ENABLED == 'true' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.JUNTAS_DAILY_ENABLED == 'true'))
+    if: >-
+      github.repository == 'possee41/docentetuc' &&
+      vars.D1_TURSO_MIGRATION_FREEZE != 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      vars.JUNTAS_PRODUCTION_ENABLED == 'true' && github.run_attempt == 1 &&
+      (
+        (github.event_name == 'schedule' && vars.JUNTAS_DAILY_ENABLED == 'true' &&
+          (vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED != 'true' || vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN == 'true' || !contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',juntas,'))) ||
+        (github.event_name == 'workflow_dispatch' && (inputs.cycle_id == '' || (github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN != 'true' && contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',juntas,') && (inputs.cycle_attempt == '1' || inputs.cycle_attempt == '2' || inputs.cycle_attempt == '3') && vars.JUNTAS_DAILY_ENABLED == 'true')))
+      )
     runs-on: ubuntu-latest
     outputs:
       runtime_sha: ${{ steps.validate.outputs.runtime_sha }}
+      skip: ${{ steps.cycle_guard.outputs.skip || 'false' }}
     # No Environment here: GET must prove it exists before a job references it.
     steps:
       - uses: actions/github-script@v7
+        id: cycle_guard
+        if: inputs.cycle_id != ''
+        env:
+          WORKFLOW_FILE: juntas-maintenance-production.yml
+          CYCLE_ID: ${{ inputs.cycle_id }}
+        with:
+          script: |
+            const {owner,repo}=context.repo;
+            const runs=await github.paginate(github.rest.actions.listWorkflowRuns,{owner,repo,workflow_id:process.env.WORKFLOW_FILE,per_page:100});
+            const base=`DocenteTuc ${process.env.CYCLE_ID}`;
+            const prior=runs.find(r=>r.id!==context.runId&&r.status==='completed'&&r.conclusion==='success'&&typeof r.display_title==='string'&&(r.display_title===base||r.display_title.startsWith(base+'#')));
+            core.setOutput('skip',prior?'true':'false');
+      - uses: actions/github-script@v7
         id: validate
+        if: steps.cycle_guard.outputs.skip != 'true'
         env:
           JUNTAS_APPROVED_SHA: ${{ vars.JUNTAS_APPROVED_SHA }}
           JUNTAS_SCHEMA_READY: ${{ vars.JUNTAS_SCHEMA_READY }}
           ACK_FAILED_RUN: ${{ inputs.acknowledge_failed_run }}
+          CYCLE_ID: ${{ inputs.cycle_id }}
         with:
           script: |
             const {owner,repo}=context.repo;
@@ -38,14 +73,17 @@ jobs:
             if(env.can_admins_bypass!==false || !env.deployment_branch_policy?.custom_branch_policies || env.deployment_branch_policy?.protected_branches)throw Error('ENVIRONMENT_PROTECTION_INVALID');
             const {data:branches}=await github.rest.repos.listDeploymentBranchPolicies({owner,repo,environment_name:'juntas-production',per_page:100});
             if(branches.total_count!==1||branches.branch_policies[0].name!==context.payload.repository.default_branch||branches.branch_policies[0].type!=='branch')throw Error('ENVIRONMENT_BRANCH_INVALID');
-            if(context.eventName==='schedule'&&env.protection_rules?.some(r=>r.type==='required_reviewers'))throw Error('SCHEDULE_REQUIRES_UNATTENDED_POLICY_APPROVAL');
+            const unattended=context.eventName==='schedule'||(context.eventName==='workflow_dispatch'&&(process.env.CYCLE_ID||'')!=='');
+            if(unattended&&env.protection_rules?.some(r=>r.type==='required_reviewers'))throw Error('SCHEDULE_REQUIRES_UNATTENDED_POLICY_APPROVAL');
             const {data:history}=await github.rest.actions.listWorkflowRuns({owner,repo,workflow_id:'juntas-maintenance-production.yml',per_page:20});
-            const prior=history.workflow_runs.find(r=>r.id!==context.runId);
+            // Una ejecución manual aún pendiente de aprobación no bloquea un ciclo automático;
+            // cualquier corrida completada fallida/cancelada sigue exigiendo revisión y ACK explícito.
+            const prior=history.workflow_runs.find(r=>r.id!==context.runId&&r.status==='completed');
             if(prior&&prior.conclusion!=='success'&&!(context.eventName==='workflow_dispatch'&&process.env.ACK_FAILED_RUN===String(prior.id)))throw Error('PREVIOUS_RUN_REQUIRES_REVIEW');
             core.setOutput('runtime_sha',process.env.JUNTAS_APPROVED_SHA);
   maintain:
     needs: preflight
-    if: needs.preflight.result == 'success'
+    if: needs.preflight.result == 'success' && needs.preflight.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment: juntas-production
     timeout-minutes: 11
