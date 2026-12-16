@@ -131,7 +131,7 @@ const simeCodeForPublication = (item?: Pick<Publication, "metadata"> | null) => 
 const apiHeaders = (json = false) => {
   return deviceRequestHeaders(localStorage.getItem("docentetuc-device-id"), json);
 };
-const dateLabel = (value: string | null, withTime = false) => { const dateOnly = Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value)), date = safeDate(dateOnly ? `${value}T12:00:00-03:00` : value); return date ? new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Tucuman", day: "2-digit", month: "short", ...(withTime && !dateOnly ? { hour: "2-digit", minute: "2-digit" } : {}) }).format(date) : "Sin fecha informada"; };
+const dateLabel = (value: string | null, withTime = false) => { const dateOnly = Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value)), date = safeDate(dateOnly ? `${value}T12:00:00-03:00` : value); return date ? new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Tucuman", day: "2-digit", month: "short", ...(withTime && !dateOnly ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } : {}) }).format(date) : "Sin fecha informada"; };
 const tucumanDay = (value: Date | string) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Tucuman" }).format(typeof value === "string" ? new Date(value) : value);
 const opensToday = (item: Publication) => { const opens = parseTrainingMetadata(item.metadata)?.registrationOpensAt; return Boolean(opens && tucumanDay(opens) === tucumanDay(new Date())); };
 const healthNameForPublication = (item: Publication) => item.source === "Padrones y Comunicados" ? officialMetadata(item)?.sourceCategory || item.category : item.source;

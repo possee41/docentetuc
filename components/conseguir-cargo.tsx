@@ -55,7 +55,7 @@ const formatDate = (value?: string | null, withTime = false) => {
   const showTime = withTime && !dateOnly;
   const options: Intl.DateTimeFormatOptions = {
     day: "2-digit", month: "short", year: "numeric", timeZone: TZ,
-    ...(showTime ? { hour: "2-digit", minute: "2-digit" } : {}),
+    ...(showTime ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } : {}),
   };
   return showTime ? date.toLocaleString("es-AR", options) : date.toLocaleDateString("es-AR", options);
 };

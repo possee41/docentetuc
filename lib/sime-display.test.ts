@@ -37,6 +37,8 @@ test("tarjetas y detalle SIME muestran apertura, cierre y reloj vivo con la hora
   assert.match(cargo, /setNow\(new Date\(\)\)/);
   assert.match(cargo, /setInterval\(tick, 30_000\)/);
   assert.match(cargo, /officialPositionsLabel/);
+  assert.match(cargo, /hourCycle: "h23"/);
+  assert.match(app, /hourCycle: "h23"/);
   assert.doesNotMatch(app, /fromNow\(/);
   assert.doesNotMatch(app, /fromNow\(item\.ends_at\)/);
   assert.match(app, /Abre \$\{dateLabel\(item\.starts_at, true\)\} · /);
