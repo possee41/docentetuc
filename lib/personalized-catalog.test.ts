@@ -30,6 +30,11 @@ test("respeta evidencia, umbral, estados y cupo sin falsos positivos", () => {
       publicationEnd: { value: "2026-10-28T18:00:00-03:00", precision: "datetime" } } } });
   assert.equal(eligiblePersonalPublication(row("vacante", upcomingSime), profile, "vacante", now), true);
   assert.equal(eligiblePersonalPublication(row("vacante", upcomingSime), profile, "vacante", new Date("2026-10-29T12:00:00-03:00")), false);
+  const activeWithClosedFlag = JSON.stringify({ ...JSON.parse(upcomingSime), official: { ...JSON.parse(upcomingSime).official,
+    facts: { publicationStart: { value: "2026-10-25T09:00:00-03:00", precision: "datetime" },
+      publicationEnd: { value: "2026-10-28T18:00:00-03:00", precision: "datetime" } } } });
+  assert.equal(publicationLifecycleForDisplay(row("vacante", activeWithClosedFlag), now), "ACTIVE");
+  assert.equal(eligiblePersonalPublication(row("vacante", activeWithClosedFlag), profile, "vacante", now), true);
   assert.equal(eligiblePersonalPublication(row("vacante", official, { level: "Primario", junta: "Primario" }), profile, "vacante", now), false);
   const partial = row("vacante", official, { character: "Interino" });
   assert.equal(profileMatch(publicationForMatch(partial), { levels: ["Secundario"], areas: ["Matemática"], roles: ["Profesor de Matemática"], characters: ["Suplente"] }).status, "partial");

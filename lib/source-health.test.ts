@@ -48,7 +48,9 @@ test("la advertencia utiliza el último intento real solo desde la API pública"
   assert.doesNotMatch(app, /href=\{item\.url\}/u);
   assert.match(app, /unverified \? "Vigencia por verificar"/u);
   assert.match(app, /unverified \? "Verificar en fuente" : "INSCRIBIRME"/u);
-  assert.match(app, /unverified \? `Cierre informado: \$\{dateLabel\(item\.ends_at, true\)\}` : fromNow\(item\.ends_at\)/u);
+  assert.match(app, /item\.starts_at \? `Abre \$\{dateLabel\(item\.starts_at, true\)\} · ` : ""/u);
+  assert.match(app, /item\.ends_at \? `\$\{unverified \? "Cierre informado" : "Cierra"\}: \$\{dateLabel\(item\.ends_at, true\)\}` : "Cierre no informado por SIME"/u);
+  assert.doesNotMatch(app, /fromNow\(/u);
   assert.match(app, /unverified \? "Fechas publicadas · vigencia por verificar"/u);
   assert.match(app, /boardItems\(publications, view, now\)\.some\(\(item\) => sourceHealth\(healthForPublication\(item, sync\), now\) === "current"\)/u);
 });

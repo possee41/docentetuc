@@ -50,6 +50,7 @@ function harness() {
   let failedJunta = false;
   let detailsFail = false;
   let current = { ...vacancy };
+  let runNow = now;
   const sourceFetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     if (sourceFailure) return new Response("", { status: 503 });
@@ -62,10 +63,11 @@ function harness() {
     throw new Error("URL inesperada");
   }) as typeof fetch;
   const receiverFetch = (async (input: RequestInfo | URL, init?: RequestInit) => receiver.fetch(new Request(input, init), env)) as typeof fetch;
-  const run = () => runSimeImport({ endpoint, token: secret, sourceFetch, receiverFetch, now });
+  const run = () => runSimeImport({ endpoint, token: secret, sourceFetch, receiverFetch, now: runNow });
   return { sqlite, env, run, setSourceFailure: (value: boolean) => { sourceFailure = value; },
     setFailedJunta: (value: boolean) => { failedJunta = value; },
-    setDetailsFail: (value: boolean) => { detailsFail = value; }, setVacancy: (value: typeof vacancy) => { current = value; } };
+    setDetailsFail: (value: boolean) => { detailsFail = value; }, setVacancy: (value: typeof vacancy) => { current = value; },
+    setNow: (value: Date) => { runNow = value; } };
 }
 
 test("SIME → Node → D1 aislada → consulta pública; repetición no escribe ni duplica", async () => {
@@ -83,6 +85,37 @@ test("SIME → Node → D1 aislada → consulta pública; repetición no escribe
   assert.equal(JSON.stringify(row).includes("dato privado"), false);
   assert.equal(h.sqlite.prepare("SELECT count(*) AS n FROM publications").get()?.n, 2);
   assert.equal(h.sqlite.prepare("SELECT sync_status FROM sync_state WHERE source='SIME'").get()?.sync_status, "OK");
+});
+
+test("SIME con abierto:false se guarda vigente por sus fechas y vence a la hora exacta", async () => {
+  const h = harness();
+  h.setVacancy({ ...vacancy, id: 9401, codigo: "PDVC-20261210-147498", caracter: "INTERINO", abierto: false,
+    fechaPublicacionInicio: "14/12/2026 16:00", fechaPublicacionFin: "16/12/2026 16:00",
+    cargos: "[9000340/00] INSTITUTO DE ENSEÑANZA SUPERIOR AGUILARES - 2HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES [3 / A # TURNO NOCHE] - 239820, [9000340/00] INSTITUTO DE ENSEÑANZA SUPERIOR AGUILARES - 1HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES [3 / A # TURNO NOCHE] - 426165" });
+  h.setNow(new Date("2026-12-16T16:08:00Z"));
+  await h.run();
+  type Row = { status: string; normalized_status: string; starts_at: string; ends_at: string; registration_open_at: string; registration_close_at: string; expires_at: string; metadata: string };
+  const select = "SELECT status,normalized_status,starts_at,ends_at,registration_open_at,registration_close_at,expires_at,metadata FROM publications WHERE id='sime:9401'";
+  let row = h.sqlite.prepare(select).get() as Row;
+  assert.equal(row.status, "vigente");
+  assert.equal(row.normalized_status, "ACTIVE");
+  assert.equal(row.starts_at, "2026-12-14T16:00:00-03:00");
+  assert.equal(row.ends_at, "2026-12-16T16:00:00-03:00");
+  assert.equal(row.registration_open_at, "2026-12-14T16:00:00-03:00");
+  assert.equal(row.registration_close_at, "2026-12-16T16:00:00-03:00");
+  assert.equal(row.expires_at, "2026-12-16T16:00:00-03:00");
+  assert.equal(officialMetadata(row)?.positions?.length, 2);
+  assert.equal(officialMetadata(row)?.positions?.[0].hours, "2");
+  h.setNow(new Date("2026-12-16T18:59:59Z"));
+  await h.run();
+  row = h.sqlite.prepare(select).get() as Row;
+  assert.equal(row.status, "vigente");
+  assert.equal(row.normalized_status, "ACTIVE");
+  h.setNow(new Date("2026-12-16T19:00:00Z"));
+  await h.run();
+  row = h.sqlite.prepare(select).get() as Row;
+  assert.equal(row.status, "cerrada");
+  assert.equal(row.normalized_status, "CLOSED");
 });
 
 test("SIME actualiza fechas; fallo parcial o de fuente preserva éxito y publicaciones", async () => {

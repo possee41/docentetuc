@@ -4,7 +4,9 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeSimeVacancy } from "./sime-publications.ts";
 import { applySimeDetail } from "./sime-publications.ts";
-import { parseSimeCatalogFilters, simeCatalogPage, type SimeCatalogFilters } from "./sime-catalog.ts";
+import { parseSimeCatalogFilters, passesSimeCatalogFilters, simeCatalogPage, type SimeCatalogFilters } from "./sime-catalog.ts";
+import { officialMetadata } from "./official-publication.ts";
+import type { Publication } from "./types.ts";
 
 const now = new Date("2026-10-22T15:00:00Z");
 const boardNames = ["Inicial y Primaria", "Secundaria", "Técnica, Agrotécnica y No Formal", "Superior, Especial y Artística"];
@@ -53,6 +55,24 @@ test("recorre SIME por junta, palabras y estado sin duplicados ni tope oculto", 
   assert.throws(() => parseSimeCatalogFilters(new URLSearchParams("junta=otra")));
   await assert.rejects(simeCatalogPage(db, filters, "bad-cursor", now));
   sqlite.close();
+});
+
+test("SIME con procedimiento pendiente se clasifica por sus fechas oficiales y no por abierto", () => {
+  const vacancy = { id: 146553, codigo: "PDVC-20261210-147498", caracter: "INTERINO",
+    fechaPublicacionInicio: "14/12/2026 16:00", fechaPublicacionFin: "16/12/2026 16:00", abierto: false,
+    cargos: "[9000340/00] INSTITUTO DE ENSEÑANZA SUPERIOR AGUILARES - 2HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES [3 / A # TURNO NOCHE] - 239820, [9000340/00] INSTITUTO DE ENSEÑANZA SUPERIOR AGUILARES - 1HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES [3 / A # TURNO NOCHE] - 426165" };
+  const during = new Date("2026-12-16T16:08:00Z");
+  let item = normalizeSimeVacancy(vacancy, boardNames[3], 4, undefined, during);
+  applySimeDetail(item, { descripcion: "DESIGNACIÓN PRESENCIAL" }, "2026-12-16T04:15:14.922Z");
+  item = normalizeSimeVacancy(vacancy, boardNames[3], 4, item.metadata, during);
+  assert.deepEqual(officialMetadata(item)?.topics, ["CLASIFICACION_PENDIENTE"]);
+  assert.equal(officialMetadata(item)?.positions?.length, 2);
+  const stored = item as unknown as Publication;
+  assert.equal(passesSimeCatalogFilters(stored, filters, during), true);
+  assert.equal(passesSimeCatalogFilters(stored, { ...filters, view: "finalizadas" }, during), false);
+  const closed = new Date("2026-12-16T19:00:00Z");
+  assert.equal(passesSimeCatalogFilters(stored, filters, closed), false);
+  assert.equal(passesSimeCatalogFilters(stored, { ...filters, view: "finalizadas" }, closed), true);
 });
 
 test("el endpoint SIME usa el lector público seleccionable y no abre D1 al elegir Turso", () => {

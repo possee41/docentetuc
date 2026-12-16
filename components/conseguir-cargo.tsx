@@ -46,28 +46,44 @@ const CHECKLIST = [
   { id: "confirmed", label: "Confirmé fecha, hora y lugar del acto" },
 ] as const;
 
+const hasTimePrecision = (value?: string | null) => Boolean(value && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value));
 const formatDate = (value?: string | null, withTime = false) => {
   if (!value) return "";
-  const date = new Date(value);
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const date = new Date(dateOnly ? `${value}T12:00:00-03:00` : value);
   if (!Number.isFinite(date.getTime())) return "";
-  return date.toLocaleDateString("es-AR", {
+  const showTime = withTime && !dateOnly;
+  const options: Intl.DateTimeFormatOptions = {
     day: "2-digit", month: "short", year: "numeric", timeZone: TZ,
-    ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
-  });
+    ...(showTime ? { hour: "2-digit", minute: "2-digit" } : {}),
+  };
+  return showTime ? date.toLocaleString("es-AR", options) : date.toLocaleDateString("es-AR", options);
 };
+const formatExactDate = (value?: string | null) => formatDate(value, hasTimePrecision(value));
 
 const dayDistance = (value?: string | null, now = new Date()) => {
   if (!value) return null;
-  const target = new Date(value);
+  const target = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00-03:00` : value);
   if (!Number.isFinite(target.getTime())) return null;
   const day = (date: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
   return Math.round((Date.parse(`${day(target)}T12:00:00Z`) - Date.parse(`${day(now)}T12:00:00Z`)) / 86_400_000);
 };
 
-const deadlineLabel = (value?: string | null) => {
-  const days = dayDistance(value);
+const isPastClose = (value?: string | null, now = new Date()) => {
+  if (!value) return false;
+  if (hasTimePrecision(value)) {
+    const time = Date.parse(value);
+    return Number.isFinite(time) && time <= now.getTime();
+  }
+  const days = dayDistance(value, now);
+  return days !== null && days < 0;
+};
+
+const deadlineLabel = (value?: string | null, now = new Date()) => {
+  if (!value) return "Fecha no informada";
+  if (isPastClose(value, now)) return "Vencida";
+  const days = dayDistance(value, now);
   if (days === null) return "Fecha no informada";
-  if (days < 0) return "Vencida";
   if (days === 0) return "Vence hoy";
   if (days === 1) return "Vence mañana";
   return `Vence en ${days} días`;
@@ -96,7 +112,7 @@ function instructions(item: Publication) {
 }
 function isOpen(item: Publication, now: Date) {
   const close = closeDate(item);
-  if (close && Date.parse(close) < now.getTime()) return false;
+  if (isPastClose(close, now)) return false;
   const lifecycle = publicationLifecycleForDisplay(item, now);
   return lifecycle === "ACTIVE" || lifecycle === "UPCOMING" || lifecycle === "UNKNOWN";
 }
@@ -236,7 +252,7 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
     const rows: { id: string; title: string; date: string; kind: "cierre" | "acto"; item: Publication }[] = [];
     for (const item of [...visibleSime, ...visibleCalls]) {
       const close = closeDate(item);
-      if (close && Date.parse(close) >= now.getTime()) rows.push({ id: `${item.id}:close`, title: item.title, date: close, kind: "cierre", item });
+      if (close && !isPastClose(close, now)) rows.push({ id: `${item.id}:close`, title: item.title, date: close, kind: "cierre", item });
       const act = actDate(item);
       if (act && Date.parse(act) >= now.getTime()) rows.push({ id: `${item.id}:act`, title: `Acto · ${item.title}`, date: act, kind: "acto", item });
     }
@@ -248,8 +264,9 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
   })();
 
   const closeSoon = [...visibleSime, ...visibleCalls].filter(item => {
-    const days = dayDistance(closeDate(item));
-    return days !== null && days >= 0 && days <= 7;
+    const close = closeDate(item);
+    const days = dayDistance(close);
+    return !isPastClose(close, now) && days !== null && days >= 0 && days <= 7;
   }).length;
 
   const progress = selectedChecks.length;
@@ -276,7 +293,7 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
             <Badge className="dt13-source-badge">{track === "sime" ? "SIME" : "Llamado abierto"}</Badge>
             {track === "sime" && !simeProcedureConfirmed(item) && <Badge className="dt13-pending-badge">Modalidad a confirmar</Badge>}
             {matched && <Badge className="dt13-match-badge">{result.score}% compatible</Badge>}
-            {close && dayDistance(close) !== null && (dayDistance(close) as number) >= 0 && (dayDistance(close) as number) <= 3 && <Badge className="dt13-urgent-badge">{deadlineLabel(close)}</Badge>}
+            {close && !isPastClose(close, now) && dayDistance(close, now) !== null && (dayDistance(close, now) as number) >= 0 && (dayDistance(close, now) as number) <= 3 && <Badge className="dt13-urgent-badge">{deadlineLabel(close, now)}</Badge>}
           </span>
           <strong className="dt13-opportunity-title">{item.title}</strong>
           <span className="dt13-opportunity-meta">
@@ -288,8 +305,8 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
             </span>
           </span>
           <span className="dt13-opportunity-dates">
-            {open ? <span><CalendarClock className="size-3.5" />Abre {formatDate(open)}</span> : <span className="is-pending"><CircleHelp className="size-3.5" />Apertura no informada</span>}
-            {close ? <span><Clock3 className="size-3.5" />{deadlineLabel(close)} · {formatDate(close)}</span> : <span className="is-pending"><CircleHelp className="size-3.5" />Cierre no informado</span>}
+            {open ? <span><CalendarClock className="size-3.5" />Abre {formatExactDate(open)}</span> : <span className="is-pending"><CircleHelp className="size-3.5" />Apertura no informada</span>}
+            {close ? <span><Clock3 className="size-3.5" />{deadlineLabel(close, now)} · {formatExactDate(close)}</span> : <span className="is-pending"><CircleHelp className="size-3.5" />Cierre no informado</span>}
             {act ? <span className="is-confirmed"><BadgeCheck className="size-3.5" />Acto vinculado</span> : <span className="is-pending"><CircleHelp className="size-3.5" />Sin acto verificable</span>}
           </span>
         </span>
@@ -327,7 +344,7 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
         <span className="dt13-hero-node dt13-hero-node-a"><FileText className="size-5" /></span>
         <span className="dt13-hero-node dt13-hero-node-b"><ClipboardCheck className="size-5" /></span>
         <span className="dt13-hero-node dt13-hero-node-c"><BadgeCheck className="size-5" /></span>
-        <span className="dt13-hero-card"><small>PRÓXIMO PASO</small><strong>{selected ? (selectedAct ? "Preparar el acto" : "Revisar requisitos") : "Elegir una oportunidad"}</strong><span>{selected ? formatDate(closeDate(selected)) || "Fecha a confirmar" : "Hay dos caminos posibles"}</span></span>
+        <span className="dt13-hero-card"><small>PRÓXIMO PASO</small><strong>{selected ? (selectedAct ? "Preparar el acto" : "Revisar requisitos") : "Elegir una oportunidad"}</strong><span>{selected ? formatExactDate(closeDate(selected)) || "Fecha a confirmar" : "Hay dos caminos posibles"}</span></span>
       </div>
     </section>
 
@@ -448,8 +465,8 @@ export function ConseguirCargo({ publications, savedMap, designations, profile, 
           <div className="dt13-detail-head"><div><p className="dt13-kicker">OPORTUNIDAD SELECCIONADA</p><h2>{selected.title}</h2><p>{juntaLabel(selected)}{selected.character ? ` · ${selected.character}` : ""}</p></div><Badge className="dt13-source-badge">{track === "sime" ? "SIME" : "Llamado"}</Badge>
             {track === "sime" && !simeProcedureConfirmed(selected) && <Badge className="dt13-pending-badge">Modalidad a confirmar</Badge>}</div>
           <div className="dt13-facts">
-            <div><span>Apertura</span><strong>{formatDate(openDate(selected)) || "No informada"}</strong><small>{openDate(selected) ? "Dato de la fuente" : "Pendiente de publicación"}</small></div>
-            <div><span>Cierre</span><strong>{formatDate(closeDate(selected)) || "No informado"}</strong><small>{closeDate(selected) ? deadlineLabel(closeDate(selected)) : "Pendiente de publicación"}</small></div>
+            <div><span>Apertura</span><strong>{formatExactDate(openDate(selected)) || "No informada"}</strong><small>{openDate(selected) ? "Dato de la fuente" : "Pendiente de publicación"}</small></div>
+            <div><span>Cierre</span><strong>{formatExactDate(closeDate(selected)) || "No informado"}</strong><small>{closeDate(selected) ? deadlineLabel(closeDate(selected), now) : "Pendiente de publicación"}</small></div>
             <div><span>Modalidad</span><strong>{factValue(officialMetadata(selected)?.facts.modality) || (track === "sime" ? "Inscripción SIME" : "Según la convocatoria")}</strong><small>{factIsReported(officialMetadata(selected)?.facts.modality) ? "Confirmada por la fuente" : "Revisá la fuente oficial"}</small></div>
             <div><span>Lugar</span><strong>{place(selected) || "No informado"}</strong><small>{place(selected) ? "Dato de la fuente" : "Pendiente de publicación"}</small></div>
             <div className="is-wide"><span>Circuito del establecimiento</span><strong>{circuitSummary(opportunityCircuit(selected))}</strong><small>{opportunityCircuit(selected).source === "official" ? "Informado por la fuente" : opportunityCircuit(selected).source === "inferred" ? "Inferido por departamento o localidad verificable" : "No determinado; no se inventa el circuito"}</small></div>

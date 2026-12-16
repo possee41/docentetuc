@@ -86,10 +86,13 @@ export function extractCodes(text: string) {
 export function extractOfficialScope(text: string): OfficialScope {
   const n = normalizeOfficialText(text);
   const school = text.match(/\[(\d{7,9}\/\d{2})\]/)?.[1] || text.match(/(?:establecimiento|escuela)\s*:\s*([^\n;]+)/i)?.[1]?.trim() || null;
-  const role = text.match(/(?:cargo|materia)\s*:\s*([^\n;]+)/i)?.[1]?.trim() ||
-    text.match(/-\s*([^,\n[\]]+\s-\s\d{2,4})(?:#|\s*\[|$)/)?.[1]?.trim() || null;
-  return { school, role, subject: text.match(/materia\s*:\s*([^\n;]+)/i)?.[1]?.trim() || null,
-    hours: n.match(/\b(\d+)\s*(?:horas(?:\s+catedra)?|hs?\s*catedra|h\.?c\.?)\b/)?.[1] || null,
+  const hoursSubject = text.match(/\b(\d+)\s*hs?\.?\s+de\s+(.+?)(?=\s*(?:\[|\s-\s\d+\s*$|$))/i);
+  const explicitRole = text.match(/(?:cargo|materia)\s*:\s*([^\n;]+)/i)?.[1]?.trim();
+  const codedRole = text.match(/-\s*([^,\n[\]]+\s-\s\d{2,4})(?:#|\s*\[|$)/)?.[1]?.trim();
+  const role = explicitRole || codedRole || hoursSubject?.[0]?.trim() || null;
+  const subject = text.match(/materia\s*:\s*([^\n;]+)/i)?.[1]?.trim() || hoursSubject?.[2]?.trim() || null;
+  return { school, role, subject,
+    hours: hoursSubject?.[1] || n.match(/\b(\d+)\s*(?:horas(?:\s+catedra)?|hs?\s*catedra|h\.?c\.?)\b/)?.[1] || null,
     shift: text.match(/TURNO\s+([^\]\n,;]+)/i)?.[1]?.trim() || null,
     character: n.match(/\b(interino|suplente|titular)\b/)?.[1] || null,
     circuit: n.match(/\bcircuito\s+(iv|iii|ii|i|v|[1-5])\b/)?.[1]?.toUpperCase() || null };
@@ -135,23 +138,36 @@ export function confirmedEventTime(item: MetadataLike): string | null {
   const m = officialMetadata(item), f = m?.facts.designation;
   return f?.precision === "datetime" && f.status === "reported" && !m?.issues.some(x => /conflict/i.test(x)) ? f.value : null;
 }
+export function officialFactLabel(f: OfficialFact) {
+  if (f.precision === "text") return f.value;
+  const [y, mo, d] = f.value.slice(0, 10).split("-");
+  const date = `${d}/${mo}/${y}`;
+  if (f.precision === "datetime") {
+    const time = f.value.slice(11, 16);
+    return `${date} · ${time}${f.status === "provisional" ? " (horario a confirmar)" : f.status === "conflict" ? " (dato en conflicto)" : " hs"}`;
+  }
+  return `${date}${f.status === "conflict" ? " · fecha en conflicto" : f.status === "provisional" ? " · fecha a confirmar" : " · horario no informado"}`;
+}
 export function officialDateLabel(item: MetadataLike) {
   const f = officialMetadata(item)?.facts.designation;
   if (!f) return "Fecha no informada";
-  const [y, mo, d] = f.value.slice(0, 10).split("-");
-  const time = f.precision === "datetime" ? f.value.slice(11, 16) : "";
-  return `${d}/${mo}/${y}${time ? ` · ${time}${f.status === "provisional" ? " (horario a confirmar)" : f.status === "conflict" ? " (dato en conflicto)" : " hs"}` : f.status === "conflict" ? " · fecha en conflicto" : f.status === "provisional" ? " · horario a confirmar" : " · horario no informado"}`;
+  return officialFactLabel(f);
 }
 export function officialLifecycle(item: MetadataLike, now = new Date()): "ACTIVE" | "UPCOMING" | "CLOSED" | "EXPIRED" | "UNKNOWN" | null {
   const m = officialMetadata(item);
   if (!m) return null;
-  if (m.canonicalId || m.entity === "reference" || m.topics.includes("CLASIFICACION_PENDIENTE")) return "UNKNOWN";
-  if (m.entity === "opportunity" && m.topics.includes("INSCRIPCION_SIME")) {
+  if (m.canonicalId || m.entity === "reference") return "UNKNOWN";
+  if (m.entity === "opportunity" && (m.facts.publicationStart || m.facts.publicationEnd || m.topics.includes("INSCRIPCION_SIME"))) {
     const open = m.facts.publicationStart, close = m.facts.publicationEnd;
-    if (!open || !close || open.precision !== "datetime" || close.precision !== "datetime") return "UNKNOWN";
-    if (Date.parse(close.value) < now.getTime()) return "CLOSED";
-    if (Date.parse(open.value) > now.getTime()) return m.abierto === false ? "UPCOMING" : "UNKNOWN";
-    return m.abierto === true ? "ACTIVE" : m.abierto === false ? "CLOSED" : "UNKNOWN";
+    // SIME publication window: exact official datetimes decide vigencia.
+    // `abierto` identifies an open-call modality (docs/FUENTES.md), never date validity.
+    if (!open || !close || open.precision !== "datetime" || close.precision !== "datetime" ||
+        open.status === "conflict" || close.status === "conflict") return "UNKNOWN";
+    const start = Date.parse(open.value), end = Date.parse(close.value), current = now.getTime();
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return "UNKNOWN";
+    if (current >= end) return "CLOSED";
+    if (current < start) return "UPCOMING";
+    return "ACTIVE";
   }
   if (m.entity === "opportunity" && m.topics.includes("LLAMADO_ABIERTO") && !m.topics.includes("INSCRIPCION_SIME")) {
     const close = m.facts.registrationEnd, open = m.facts.registrationStart;

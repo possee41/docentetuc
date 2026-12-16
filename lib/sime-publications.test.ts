@@ -49,17 +49,51 @@ test("SIME espera evidencia, reclasifica sin cambiar ID y mantiene el acto separ
   assert.equal(item.id, "sime:1");
   assert.deepEqual(officialMetadata(item)?.topics, ["LLAMADO_ABIERTO"]);
 });
-test("SIME no anuncia una inscripción cerrada como activa solo por sus fechas", () => {
+test("SIME evalúa vigencia por fechas oficiales exactas y no por el campo abierto", () => {
   const now = new Date("2026-10-21T16:00:00Z");
   const vacancy = { ...raw, fechaPublicacionInicio: "21/10/2026 08:00", fechaPublicacionFin: "23/10/2026 08:00", abierto: false };
   let item = normalizeSimeVacancy(vacancy, "Primaria", 1, undefined, now);
   applySimeDetail(item, { descripcion: "Inscripción online por SIME" }, now.toISOString());
   item = normalizeSimeVacancy(vacancy, "Primaria", 1, item.metadata, now);
   assert.deepEqual(officialMetadata(item)?.topics, ["INSCRIPCION_SIME"]);
-  assert.equal(officialLifecycle(item, now), "CLOSED");
+  assert.equal(item.status, "vigente");
+  assert.equal(officialLifecycle(item, now), "ACTIVE");
   const open = normalizeSimeVacancy({ ...vacancy, abierto: true }, "Primaria", 1, item.metadata, now);
   assert.equal(officialLifecycle(open, now), "ACTIVE");
   const upcoming = normalizeSimeVacancy({ ...vacancy, fechaPublicacionInicio: "22/10/2026 08:00" }, "Primaria", 1, item.metadata, now);
+  assert.equal(upcoming.status, "próximamente");
   assert.equal(officialLifecycle(upcoming, now), "UPCOMING");
+  // 23/10 08:00 ART = 11:00Z: la vigencia vence en la hora exacta informada.
+  assert.equal(officialLifecycle(open, new Date("2026-10-23T10:59:59Z")), "ACTIVE");
+  assert.equal(officialLifecycle(open, new Date("2026-10-23T11:00:00Z")), "CLOSED");
   assert.equal(officialLifecycle(open, new Date("2026-10-24T00:00:00Z")), "CLOSED");
+});
+test("SIME conserva todos los cargos, horas, materias y establecimientos en multi-cargo", () => {
+  const cargos = "[9000340/00] INSTITUTO DE ENSEÑANZA SUPERIOR AGUILARES - 2HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES [3 / A # TURNO NOCHE] - 239820, [9000340/00] INSTITUTO DE ENSEÑANZA SUPERIOR AGUILARES - 1HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES [3 / A # TURNO NOCHE] - 426165";
+  const vacancy = { id: 146553, codigo: "PDVC-20261210-147498", caracter: "INTERINO", fechaPublicacionInicio: "14/12/2026 16:00",
+    fechaPublicacionFin: "16/12/2026 16:00", cargos, abierto: false };
+  const now = new Date("2026-12-16T16:08:00Z");
+  const item = normalizeSimeVacancy(vacancy, "Superior, Especial y Artística", 4, undefined, now);
+  const official = officialMetadata(item)!;
+  assert.equal(item.status, "vigente");
+  assert.equal(officialLifecycle(item, now), "ACTIVE");
+  assert.equal(item.startsAt, "2026-12-14T16:00:00-03:00");
+  assert.equal(item.endsAt, "2026-12-16T16:00:00-03:00");
+  assert.equal(item.summary.includes("426165"), true);
+  assert.equal(official.positions?.length, 2);
+  assert.deepEqual(official.positions?.map(p => ({ school: p.school, role: p.role, subject: p.subject, hours: p.hours, shift: p.shift, character: p.character })), [
+    { school: "9000340/00", role: "2HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES", subject: "DIDACTICA DE LAS CIENCIAS SOCIALES", hours: "2", shift: "NOCHE", character: "INTERINO" },
+    { school: "9000340/00", role: "1HS. DE DIDACTICA DE LAS CIENCIAS SOCIALES", subject: "DIDACTICA DE LAS CIENCIAS SOCIALES", hours: "1", shift: "NOCHE", character: "INTERINO" },
+  ]);
+  assert.equal(official.scope.school, null);
+  // 16:00 ART = 19:00Z: cierre exacto.
+  assert.equal(officialLifecycle(item, new Date("2026-12-16T18:59:59Z")), "ACTIVE");
+  assert.equal(officialLifecycle(item, new Date("2026-12-16T19:00:00Z")), "CLOSED");
+  assert.equal(normalizeSimeVacancy(vacancy, "Superior, Especial y Artística", 4, item.metadata, new Date("2026-12-16T19:00:00Z")).status, "cerrada");
+  const supervisor = normalizeSimeVacancy({ id: 146557, codigo: "PDVC-20261211-147502", caracter: "INTERINO",
+    fechaPublicacionInicio: "14/12/2026 17:00", fechaPublicacionFin: "16/12/2026 17:00", abierto: false,
+    cargos: "[9000000/00] MINISTERIO DE EDUCACION - SUPERVISOR ESCOLAR - 103 [TURNO SIN DATOS] - 8177" }, "Inicial y Primaria", 1, undefined, now);
+  assert.equal(officialMetadata(supervisor)?.positions?.[0]?.role, "SUPERVISOR ESCOLAR - 103");
+  assert.equal(officialMetadata(supervisor)?.positions?.[0]?.shift, "SIN DATOS");
+  assert.equal(supervisor.status, "vigente");
 });
