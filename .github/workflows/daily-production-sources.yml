@@ -1,5 +1,5 @@
 name: Production daily sources
-run-name: DocenteTuc ${{ inputs.cycle_id || github.event_name }}
+run-name: DocenteTuc ${{ inputs.cycle_id != '' && inputs.cycle_attempt != '' && inputs.cycle_attempt != '1' && format('{0}#{1}', inputs.cycle_id, inputs.cycle_attempt) || inputs.cycle_id || github.event_name }}
 on:
   schedule:
     - cron: '7 9 * * *'
@@ -19,11 +19,16 @@ on:
         description: 'Identificador del ciclo automático coordinado por Cloudflare (uso interno)'
         type: string
         default: ''
+      cycle_attempt:
+        description: 'Número de intento acotado del ciclo automático (uso interno)'
+        type: string
+        default: '1'
 permissions:
   contents: read
 concurrency:
   group: daily-production-source-writes-${{ github.event_name == 'schedule' && 'schedule' || inputs.cycle_id != '' && 'automation' || 'interactive' }}
   cancel-in-progress: false
+  queue: max
 jobs:
   sync:
     if: >-
@@ -33,17 +38,40 @@ jobs:
       github.run_attempt == 1 &&
       vars.DAILY_PRODUCTION_ENABLED == 'true' && vars.DAILY_PRODUCTION_APPROVED == 'true' &&
       (
-        ((github.event_name == 'schedule' && github.event.schedule == '7 9 * * *' && vars.DAILY_PRODUCTION_SIME_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.source == 'sime' && inputs.confirm_sime_recovery && github.actor_id == '296786704' && vars.SIME_PRODUCTION_RECOVERY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.source == 'sime' && inputs.cycle_id != '' && github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars.DAILY_PRODUCTION_SIME_ENABLED == 'true')) ||
-        (((github.event_name == 'schedule' && github.event.schedule == '7 10 * * *') || (github.event_name == 'workflow_dispatch' && inputs.source == 'infd' && (inputs.cycle_id == '' || github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true'))) && vars.DAILY_PRODUCTION_INFD_ENABLED == 'true') ||
-        (((github.event_name == 'schedule' && github.event.schedule == '37 10 * * *') || (github.event_name == 'workflow_dispatch' && inputs.source == 'cenet' && (inputs.cycle_id == '' || github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true'))) && vars.DAILY_PRODUCTION_CENET_ENABLED == 'true')
+        (
+          (github.event_name == 'schedule' && github.event.schedule == '7 9 * * *' && vars.DAILY_PRODUCTION_SIME_ENABLED == 'true' &&
+            (vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED != 'true' || vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN == 'true' || !contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',sime,'))) ||
+          (github.event_name == 'workflow_dispatch' && inputs.source == 'sime' && inputs.confirm_sime_recovery && github.actor_id == '296786704' && vars.SIME_PRODUCTION_RECOVERY_ENABLED == 'true') ||
+          (github.event_name == 'workflow_dispatch' && inputs.source == 'sime' && inputs.cycle_id != '' && github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN != 'true' && contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',sime,') && (inputs.cycle_attempt == '1' || inputs.cycle_attempt == '2' || inputs.cycle_attempt == '3') && vars.DAILY_PRODUCTION_SIME_ENABLED == 'true')
+        ) ||
+        (
+          (
+            (github.event_name == 'schedule' && github.event.schedule == '7 10 * * *' &&
+              (vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED != 'true' || vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN == 'true' || !contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',infd,'))) ||
+            (github.event_name == 'workflow_dispatch' && inputs.source == 'infd' && (inputs.cycle_id == '' || (github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN != 'true' && contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',infd,') && (inputs.cycle_attempt == '1' || inputs.cycle_attempt == '2' || inputs.cycle_attempt == '3'))))
+          ) && vars.DAILY_PRODUCTION_INFD_ENABLED == 'true'
+        ) ||
+        (
+          (
+            (github.event_name == 'schedule' && github.event.schedule == '37 10 * * *' &&
+              (vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED != 'true' || vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN == 'true' || !contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',cenet,'))) ||
+            (github.event_name == 'workflow_dispatch' && inputs.source == 'cenet' && (inputs.cycle_id == '' || (github.actor_id == '296786704' && vars.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars.AUTOMATION_CLOUD_SCHEDULER_DRY_RUN != 'true' && contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',cenet,') && (inputs.cycle_attempt == '1' || inputs.cycle_attempt == '2' || inputs.cycle_attempt == '3'))))
+          ) && vars.DAILY_PRODUCTION_CENET_ENABLED == 'true'
+        )
       )
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      actions: read # Dedupe automático de ciclos ya completados.
       contents: write # Repository-wide; the runtime confines ledger writes to fixed production branches with CAS.
     environment: ${{ format('production-{0}', inputs.source || (github.event.schedule == '7 9 * * *' && 'sime') || (github.event.schedule == '7 10 * * *' && 'infd') || (github.event.schedule == '37 10 * * *' && 'cenet')) }}
     env:
       SIME_PRODUCTION_APPROVED_SHA: ${{ vars.DAILY_PRODUCTION_SIME_APPROVED_SHA }}
+      # The inline validator reads the per-source approval by name. Export all
+      # three so INFoD and CeNET can prove the same immutable runtime as SIME.
+      DAILY_PRODUCTION_SIME_APPROVED_SHA: ${{ vars.DAILY_PRODUCTION_SIME_APPROVED_SHA }}
+      DAILY_PRODUCTION_INFD_APPROVED_SHA: ${{ vars.DAILY_PRODUCTION_INFD_APPROVED_SHA }}
+      DAILY_PRODUCTION_CENET_APPROVED_SHA: ${{ vars.DAILY_PRODUCTION_CENET_APPROVED_SHA }}
       SIME_PRODUCTION_DAILY_ENABLED: ${{ vars.DAILY_PRODUCTION_SIME_ENABLED }}
       SIME_PRODUCTION_RECOVERY_ENABLED: ${{ vars.SIME_PRODUCTION_RECOVERY_ENABLED }}
       SIME_PRODUCTION_RECOVERY_CONFIRM: ${{ inputs.confirm_sime_recovery && 'true' || 'false' }}
@@ -65,14 +93,30 @@ jobs:
       IMPORT_GATEWAY_DATABASE_ID: 01a2452c-0001-7f7d-b98b-1f14f978b606
       IMPORT_GATEWAY_DATABASE_NAME: docentetuc-private-prod
     steps:
+      - uses: actions/github-script@v7
+        id: cycle_guard
+        if: inputs.cycle_id != ''
+        env:
+          WORKFLOW_FILE: daily-production-sources.yml
+          CYCLE_ID: ${{ inputs.cycle_id }}
+        with:
+          script: |
+            const {owner,repo}=context.repo;
+            const runs=await github.paginate(github.rest.actions.listWorkflowRuns,{owner,repo,workflow_id:process.env.WORKFLOW_FILE,per_page:100});
+            const base=`DocenteTuc ${process.env.CYCLE_ID}`;
+            const prior=runs.find(r=>r.id!==context.runId&&r.status==='completed'&&r.conclusion==='success'&&typeof r.display_title==='string'&&(r.display_title===base||r.display_title.startsWith(base+'#')));
+            core.setOutput('skip',prior?'true':'false');
       - uses: actions/checkout@v4
+        if: steps.cycle_guard.outputs.skip != 'true'
         with:
           ref: ${{ (inputs.source == 'sime' || github.event.schedule == '7 9 * * *') && vars.DAILY_PRODUCTION_SIME_APPROVED_SHA || (inputs.source == 'infd' || github.event.schedule == '7 10 * * *') && vars.DAILY_PRODUCTION_INFD_APPROVED_SHA || vars.DAILY_PRODUCTION_CENET_APPROVED_SHA }}
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: steps.cycle_guard.outputs.skip != 'true'
         with:
           node-version: '24'
       - name: Verify exact schedule mapping and immutable approved runtime
+        if: steps.cycle_guard.outputs.skip != 'true'
         run: |
           node --input-type=module <<'NODE'
           // BEGIN_EVENT_VALIDATION
@@ -90,14 +134,26 @@ jobs:
           console.log(JSON.stringify({source,event:process.env.DAILY_EVENT_NAME,runtime:approved}));
           // END_EVENT_VALIDATION
           NODE
+      - name: Probe CeNET source availability
+        id: cenet_probe
+        if: steps.cycle_guard.outputs.skip != 'true' && env.SYNC_SOURCE == 'cenet'
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 25 'https://cenet.inet.edu.ar/mod/page/view.php?id=30493' || true)
+          echo "CeNET HTTP $code"
+          if [ "$code" = "200" ]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Synchronize one bounded source and close its temporary lease
+        if: steps.cycle_guard.outputs.skip != 'true' && (env.SYNC_SOURCE != 'cenet' || steps.cenet_probe.outputs.available == 'true')
         env:
           GH_TOKEN: ${{ github.token }}
           DAILY_IMPORT_SECRET: ${{ secrets.IMPORT_SECRET }}
         run: node --experimental-strip-types scripts/daily-sources.mjs
 
       - uses: actions/upload-artifact@v4
-        if: always() && env.SYNC_SOURCE == 'sime'
+        if: always() && steps.cycle_guard.outputs.skip != 'true' && env.SYNC_SOURCE == 'sime'
         with:
           name: sime-production-result-${{ github.run_id }}
           path: sime-production-result.json
@@ -105,5 +161,5 @@ jobs:
           retention-days: 30
 
       - name: Report SIME progress without exposing source payloads
-        if: always() && env.SYNC_SOURCE == 'sime'
+        if: always() && steps.cycle_guard.outputs.skip != 'true' && env.SYNC_SOURCE == 'sime'
         run: node scripts/sime-daily-summary.mjs

@@ -20,7 +20,10 @@ export function createScheduledHandler(applicationFetch, automationScheduler = n
         console.log("automation_scheduler_completed", JSON.stringify({
           status: summary?.status || "unknown",
           dispatched: (Array.isArray(summary?.dispatched) ? summary.dispatched : []).map((item) => ({
-            scheduleId: item.scheduleId, cycleId: item.cycleId, action: item.action, ...(item.code ? { code: item.code } : {}),
+            scheduleId: item.scheduleId, cycleId: item.cycleId, action: item.action,
+            ...(Number.isInteger(item.attempt) ? { attempt: item.attempt } : {}),
+            ...(Number.isInteger(item.runId) ? { runId: item.runId } : {}),
+            ...(item.code ? { code: item.code } : {}),
           })),
         }));
       } catch (error) {

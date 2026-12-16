@@ -37,6 +37,16 @@ export function dailyReceiver(target, fetcher = fetch) {
     return r.json();
   };
 }
+export function scheduledCycleDisposition(data, scheduleDay) {
+  if (!scheduleDay || data?.lastScheduledDay !== scheduleDay) return { completed: false, resume: false };
+  const pending = Number.isSafeInteger(data.pending) ? data.pending : 0;
+  const lastAt = Date.parse(data.lastRun?.at || '');
+  const lastArtDay = Number.isFinite(lastAt)
+    ? new Intl.DateTimeFormat('en-CA',{timeZone:'America/Argentina/Tucuman',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(lastAt))
+    : null;
+  if (pending === 0 && data.lastRun?.completed === true && lastArtDay === scheduleDay) return { completed: true, resume: false };
+  return { completed: false, resume: true };
+}
 export async function runDailySource(config, codeSha, { store, sourceFetch = fetch, receiverFetch = fetch, now = new Date(), signal } = {}) {
   if (config.DAILY_SOURCES_ENABLED !== "true" || !["sime", "infd", "cenet", "juntas"].includes(config.SYNC_SOURCE)) throw Error("DAILY_SOURCE_DISABLED");
   const secretName = `${config.SYNC_SOURCE.toUpperCase()}_IMPORT_SECRET`;
@@ -80,12 +90,17 @@ export async function runDailySource(config, codeSha, { store, sourceFetch = fet
       (!['sime','infd','cenet'].includes(target.source) || config.DAILY_STATE_ENVIRONMENT !== 'production' || initial.state.data.environment !== 'production'))
     throw Error('DAILY_PRODUCTION_STATE_REQUIRED');
   if (initial.state.data.halted || initial.state.data.inFlight) throw Error("DAILY_HALTED_REVIEW_REQUIRED");
-  if (scheduleDay && initial.state.data.lastScheduledDay === scheduleDay) return {
-    source: target.source, examined: 0, processed: 0, pending: initial.state.data.pending || 0,
-    completed: (initial.state.data.pending || 0) === 0, created: 0, updated: 0, unchanged: 0,
-    skipped: true, code: 'SIME_DAILY_ALREADY_ATTEMPTED', cycleId: scheduleCycle?.cycleId || null,
+  const disposition = scheduledCycleDisposition(initial.state.data, scheduleDay);
+  if (disposition.completed) return {
+    source: target.source, examined: 0, processed: 0, pending: 0,
+    completed: true, created: 0, updated: 0, unchanged: 0,
+    skipped: true, code: 'SIME_DAILY_ALREADY_COMPLETED', cycleId: scheduleCycle?.cycleId || null,
     lastSuccessAt: initial.state.data.lastSuccessAt || null, cursor: '', closed: null, invocations,
   };
+  // Reintento acotado del mismo ciclo: retoma el trabajo pendiente o el intento
+  // fallido sin volver a marcar el día ni duplicar escrituras. El ledger, el
+  // lease y el guard de ciclo en el workflow siguen siendo la autoridad.
+  const batchScheduleDay = disposition.resume ? undefined : scheduleDay;
   const recoveryRunId = sime && config.IMPORT_GATEWAY_TARGET === 'production' && config.DAILY_EVENT_NAME === 'workflow_dispatch' && !automatedDispatch ? config.GITHUB_RUN_ID : undefined;
   if (recoveryRunId && initial.state.data.recoveryRunId) throw Error('DAILY_RECOVERY_ALREADY_USED_OR_INVALID');
   if (sime && signal?.aborted) throw Error('SIME_CANCELLED');
@@ -125,7 +140,7 @@ export async function runDailySource(config, codeSha, { store, sourceFetch = fet
     try {
       if (target.source === "juntas") { await open(); return await runGatewayImport(target, config, sourceFetch, ownedFetch); }
       return await runDailyBatch({ source: target.source, codeSha, store, now, owner, limit: maintenanceMode ? 48 : 50, recoveryRunId, check,
-        redistribute:maintenanceMode,scheduleDay,
+        redistribute:maintenanceMode,scheduleDay:batchScheduleDay,
         collect: async state => { await open(); const snapshot = await collectDailySnapshot(target, { sourceFetch: sime ? boundedSource : sourceFetch, receiverFetch: ownedFetch, now,
           maintenance: maintenanceMode ? {...state.simeMaintenance,queue:state.queue} : undefined });
           if (snapshot.maintenance) snapshot.maintenance.sourceRequests=sourceRequests;

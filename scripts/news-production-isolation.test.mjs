@@ -245,7 +245,8 @@ test('News workflow keeps the guarded production schedule and a closed worker', 
   assert.match(yaml, /^\s*schedule:/m);
   assert.match(yaml, /- cron: '47 11,23 \* \* \*'/);
   assert.match(yaml, /scheduled-preflight:[\s\S]*?NEWS_PRODUCTION_ENABLED is not true/);
-  assert.match(yaml, /github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'/);
+  assert.match(yaml, /github\.event_name == 'schedule' &&/);
+  assert.match(yaml, /github\.event_name == 'workflow_dispatch' && inputs\.target == 'production'/);
   assert.match(yaml, /github\.event_name == 'schedule' && 'false'/);
   assert.match(yaml, /dry_run:[\s\S]*?default: true/);
   assert.match(yaml, /github\.run_attempt == 1/);
@@ -259,13 +260,13 @@ test('News workflow keeps the guarded production schedule and a closed worker', 
   assert.doesNotMatch(yaml, /vars\.DAILY_SOURCES_ENABLED/);
   assert.doesNotMatch(yaml, /vars\.DAILY_PRODUCTION_APPROVED/);
   // Reviewers gate manual dispatch only; a scheduled run cannot wait for a human.
-  assert.match(yaml, /environment: \$\{\{ github\.event_name == 'schedule' && 'news-production-daily' \|\| 'news-production' \}\}/);
+  assert.match(yaml, /environment: \$\{\{ \(github\.event_name == 'schedule' \|\| inputs\.cycle_id != ''\) && 'news-production-daily' \|\| 'news-production' \}\}/);
   assert.match(yaml, /github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/);
   assert.match(yaml, /ref: \$\{\{ vars\.NEWS_PRODUCTION_APPROVED_SHA \}\}/);
   assert.match(yaml, /NEWS_PRODUCTION_APPROVED_SHA/);
   // Separar el grupo por evento evita que un despacho manual esperando revisión
   // del entorno bloquee las ejecuciones programadas.
-  assert.match(yaml, /group: daily-public-source-writes-\$\{\{ github\.event_name \}\}/);
+  assert.match(yaml, /group: daily-public-source-writes-\$\{\{ github\.event_name == 'schedule' && 'schedule' \|\| inputs\.cycle_id != '' && 'automation' \|\| 'interactive' \}\}/);
   assert.match(yaml, /cancel-in-progress: false/);
   assert.match(yaml, /queue: max/);
   assert.match(yaml, /NODE_EXTRA_CA_CERTS: \$\{\{ github\.workspace \}\}\/config\/zerossl-rsa-dv-ssl-ca-2\.pem/);

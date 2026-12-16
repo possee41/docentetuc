@@ -2,6 +2,8 @@
 // Trigger to dispatch GitHub Actions at their nominal UTC slots. It never
 // changes workflow permissions, environments, crons, or manual recovery paths.
 export const AUTOMATION_SCHEDULER_FLAG = "AUTOMATION_CLOUD_SCHEDULER_ENABLED";
+export const AUTOMATION_SOURCES_FLAG = "AUTOMATION_CLOUD_SCHEDULER_SOURCES";
+export const AUTOMATION_DRY_RUN_FLAG = "AUTOMATION_CLOUD_SCHEDULER_DRY_RUN";
 export const AUTOMATION_REPOSITORY = Object.freeze({
   owner: "possee41",
   name: "docentetuc",
@@ -11,34 +13,37 @@ export const AUTOMATION_SCHEDULES = Object.freeze([
   Object.freeze({
     id: "sime", workflow: "daily-production-sources.yml", slotsUtc: ["09:07"],
     inputs: Object.freeze({ source: "sime", confirm_sime_recovery: "false" }),
-    concurrencyGroup: "daily-production-source-writes",
+    concurrencyGroup: "daily-production-source-writes", requiredJob: "sync",
   }),
   Object.freeze({
     id: "infd", workflow: "daily-production-sources.yml", slotsUtc: ["10:07"],
     inputs: Object.freeze({ source: "infd", confirm_sime_recovery: "false" }),
-    concurrencyGroup: "daily-production-source-writes",
+    concurrencyGroup: "daily-production-source-writes", requiredJob: "sync",
   }),
   Object.freeze({
     id: "cenet", workflow: "daily-production-sources.yml", slotsUtc: ["10:37"],
     inputs: Object.freeze({ source: "cenet", confirm_sime_recovery: "false" }),
-    concurrencyGroup: "daily-production-source-writes",
+    concurrencyGroup: "daily-production-source-writes", requiredJob: "sync",
   }),
   Object.freeze({
     id: "juntas", workflow: "juntas-maintenance-production.yml", slotsUtc: ["11:07"],
     inputs: Object.freeze({ acknowledge_failed_run: "" }),
-    concurrencyGroup: "daily-production-source-writes",
+    concurrencyGroup: "daily-production-source-writes", requiredJob: "maintain", failureRequiresReview: true,
   }),
   Object.freeze({
     id: "news", workflow: "news-discovery.yml", slotsUtc: ["11:47", "23:47"],
     inputs: Object.freeze({ target: "production", dry_run: "false" }),
-    concurrencyGroup: "daily-public-source-writes",
+    concurrencyGroup: "daily-public-source-writes", requiredJob: "production",
   }),
 ]);
 export const DEFAULT_RECOVERY_MINUTES = 120;
 export const MAX_RECOVERY_MINUTES = 240;
+export const MAX_CYCLE_ATTEMPTS = 3;
+export const ACTIVE_RUN_TIMEOUT_MINUTES = 20;
 export const RUN_TITLE_PREFIX = "DocenteTuc ";
 const SCHEDULE_BY_ID = new Map(AUTOMATION_SCHEDULES.map((item) => [item.id, item]));
 const ACTIVE_RUN_STATUSES = new Set(["queued", "in_progress", "waiting", "requested", "pending", "action_required"]);
+const BLOCKED_RUN_STATUSES = new Set(["action_required", "waiting"]);
 const CYCLE_TIMEZONE = "America/Argentina/Tucuman";
 
 function scheduleOf(scheduleId) {
@@ -81,8 +86,9 @@ export function cycleIdForSlot(scheduleId, slotDate) {
   if (!schedule.slotsUtc.includes(time)) throw Error("AUTOMATION_SLOT_INVALID");
   return `${schedule.id}:${slot.toISOString().slice(0, 16)}Z`;
 }
-export function runNameForCycle(cycleId) {
-  return `${RUN_TITLE_PREFIX}${cycleId}`;
+export function runNameForCycle(cycleId, attempt = 1) {
+  if (!Number.isInteger(attempt) || attempt < 1 || attempt > MAX_CYCLE_ATTEMPTS) throw Error("AUTOMATION_ATTEMPT_INVALID");
+  return `${RUN_TITLE_PREFIX}${cycleId}${attempt === 1 ? "" : `#${attempt}`}`;
 }
 export function parseCycleId(value, scheduleId) {
   if (typeof value !== "string" || value.length > 80) return null;
@@ -110,12 +116,14 @@ export function nominalCycleForSchedule(scheduleId, now, maxAgeHours = 36) {
   if (!slot || current.getTime() - slot.getTime() > maxAgeHours * 3_600_000) throw Error("AUTOMATION_SLOT_NOT_FOUND");
   return { cycleId: cycleIdForSlot(schedule.id, slot), slotAt: slot.toISOString(), artDate: cycleArtDate(cycleIdForSlot(schedule.id, slot)) };
 }
-export function dueSchedules(now, recoveryMinutes = DEFAULT_RECOVERY_MINUTES) {
+/** @param {Date} now @param {number} [recoveryMinutes] @param {Set<string>|null} [allowedScheduleIds] */
+export function dueSchedules(now, recoveryMinutes = DEFAULT_RECOVERY_MINUTES, allowedScheduleIds = null) {
   const current = dateOrThrow(now);
   if (!Number.isFinite(recoveryMinutes) || recoveryMinutes < 5 || recoveryMinutes > MAX_RECOVERY_MINUTES) throw Error("AUTOMATION_RECOVERY_INVALID");
   const start = current.getTime() - recoveryMinutes * 60_000;
   const due = [];
   for (const schedule of AUTOMATION_SCHEDULES) {
+    if (allowedScheduleIds && !allowedScheduleIds.has(schedule.id)) continue;
     const slots = slotsInRange(schedule, start, current.getTime());
     const slot = slots.at(-1);
     if (!slot) continue;
@@ -125,21 +133,79 @@ export function dueSchedules(now, recoveryMinutes = DEFAULT_RECOVERY_MINUTES) {
   }
   return due;
 }
-
 async function githubRequest(fetcher, token, route, init = {}) {
-  const response = await fetcher(`https://api.github.com/repos/${AUTOMATION_REPOSITORY.owner}/${AUTOMATION_REPOSITORY.name}${route}`, {
-    method: init.method || "GET", redirect: "manual",
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "DocenteTuc-automation-scheduler",
-      ...(init.body ? { "Content-Type": "application/json" } : {}) },
-    ...(init.body ? { body: JSON.stringify(init.body) } : {}),
-    signal: AbortSignal.timeout(15_000),
-  });
+  let response;
+  try {
+    response = await fetcher(`https://api.github.com/repos/${AUTOMATION_REPOSITORY.owner}/${AUTOMATION_REPOSITORY.name}${route}`, {
+      method: init.method || "GET", redirect: "manual",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "DocenteTuc-automation-scheduler",
+        ...(init.body ? { "Content-Type": "application/json" } : {}) },
+      ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    const wrapped = Error(/^(TimeoutError|AbortError)$/.test(error?.name || "") ? "GITHUB_TIMEOUT" : "GITHUB_NETWORK_ERROR");
+    wrapped.ambiguous = true;
+    throw wrapped;
+  }
   if (!response.ok) { const error = Error(`GITHUB_HTTP_${response.status}`); error.status = response.status; throw error; }
   return response;
 }
 function publicResult(result) {
   return { scheduleId: result.scheduleId, cycleId: result.cycleId, action: result.action,
+    ...(Number.isInteger(result.attempt) ? { attempt: result.attempt } : {}),
+    ...(Number.isInteger(result.runId) ? { runId: result.runId } : {}),
     ...(result.code ? { code: result.code } : {}) };
+}
+function parseAllowlist(environment) {
+  const raw = environment?.[AUTOMATION_SOURCES_FLAG];
+  if (typeof raw !== "string" || !raw.trim()) return { empty: true, ids: new Set() };
+  const tokens = raw.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
+  if (!tokens.length || tokens.some((item) => !SCHEDULE_BY_ID.has(item))) return { invalid: true, ids: new Set() };
+  return { empty: false, ids: new Set(tokens) };
+}
+function attemptsForCycle(cycleId, runs) {
+  const base = runNameForCycle(cycleId, 1);
+  const found = [];
+  for (const run of runs) {
+    if (run.event !== "workflow_dispatch") continue;
+    const title = typeof run.display_title === "string" ? run.display_title : "";
+    let attempt = 0;
+    if (title === base) attempt = 1;
+    else if (title.startsWith(`${base}#`)) {
+      const suffix = title.slice(base.length + 1);
+      if (/^[1-9]\d?$/.test(suffix)) attempt = Number(suffix);
+    }
+    if (attempt >= 1 && attempt <= MAX_CYCLE_ATTEMPTS) found.push({ run, attempt });
+  }
+  return found;
+}
+function attemptNumberFromTitle(cycleId, title) {
+  if (typeof title !== "string") return 0;
+  const base = runNameForCycle(cycleId, 1);
+  if (title === base) return 1;
+  if (!title.startsWith(`${base}#`)) return 0;
+  const suffix = title.slice(base.length + 1);
+  if (!/^[1-9]\d?$/.test(suffix)) return 0;
+  const attempt = Number(suffix);
+  return attempt <= MAX_CYCLE_ATTEMPTS ? attempt : 0;
+}
+function isAutomationCycleRun(run) {
+  if (run?.event !== "workflow_dispatch" || typeof run.display_title !== "string") return false;
+  const match = run.display_title.match(/^DocenteTuc ([a-z]+):\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z(?:#[1-9]\d?)?$/);
+  return Boolean(match && SCHEDULE_BY_ID.has(match[1]));
+}
+function runAgeMinutes(run, now) {
+  const stamps = [run.run_started_at, run.created_at, run.updated_at].map((value) => Date.parse(value || "")).filter(Number.isFinite);
+  if (!stamps.length) return 0;
+  return Math.max(0, (now.getTime() - Math.max(...stamps)) / 60_000);
+}
+async function verifyRunSuccess(fetcher, token, run, schedule) {
+  if (!Number.isInteger(run?.id) || !schedule.requiredJob) return false;
+  const response = await githubRequest(fetcher, token, `/actions/runs/${run.id}/jobs?per_page=100`);
+  const data = await response.json();
+  if (!data || !Array.isArray(data.jobs)) throw Error("GITHUB_RESPONSE_INVALID");
+  return data.jobs.some((job) => job.name === schedule.requiredJob && job.conclusion === "success");
 }
 
 export async function runAutomationScheduler({ now = new Date(), environment = {}, fetcher = fetch, recoveryMinutes = DEFAULT_RECOVERY_MINUTES, dryRun = false } = {}) {
@@ -149,9 +215,13 @@ export async function runAutomationScheduler({ now = new Date(), environment = {
   if (typeof environment?.CRON_SECRET !== "string" || !environment.CRON_SECRET) return { status: "credential-missing", dispatched: [] };
   const token = typeof environment?.GITHUB_AUTOMATION_TOKEN === "string" ? environment.GITHUB_AUTOMATION_TOKEN.trim() : "";
   if (!validToken(token)) return { status: "credential-missing", dispatched: [] };
-  const due = dueSchedules(when, recoveryMinutes);
+  const allowlist = parseAllowlist(environment);
+  if (allowlist.invalid) return { status: "failed", code: "AUTOMATION_SOURCES_INVALID", dispatched: [] };
+  if (allowlist.empty) return { status: "disabled", code: "AUTOMATION_SOURCES_EMPTY", dispatched: [] };
+  const due = dueSchedules(when, recoveryMinutes, allowlist.ids);
   if (!due.length) return { status: "idle", dispatched: [] };
   if (typeof fetcher !== "function") return { status: "failed", code: "AUTOMATION_FETCH_INVALID", dispatched: [] };
+  const isDryRun = dryRun || environment?.[AUTOMATION_DRY_RUN_FLAG] === "true";
   const results = [];
   try {
     const repoResponse = await githubRequest(fetcher, token, "");
@@ -162,36 +232,101 @@ export async function runAutomationScheduler({ now = new Date(), environment = {
       if (schedule.concurrencyGroup === item.concurrencyGroup) neededWorkflows.add(schedule.workflow);
     const runsByWorkflow = new Map();
     for (const workflow of [...neededWorkflows].sort()) {
-      const response = await githubRequest(fetcher, token, `/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=30`);
+      const response = await githubRequest(fetcher, token, `/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=50`);
       const data = await response.json();
       if (!data || !Array.isArray(data.workflow_runs)) throw Error("GITHUB_RESPONSE_INVALID");
       runsByWorkflow.set(workflow, data.workflow_runs);
     }
-    const virtualBusy = new Set();
+    const virtualBusyGroups = new Set();
     for (const cycle of due) {
+      const schedule = scheduleOf(cycle.scheduleId);
       const runs = runsByWorkflow.get(cycle.workflow) || [];
-      const existing = runs.find((run) => run.event === "workflow_dispatch" && run.display_title === runNameForCycle(cycle.cycleId));
-      if (existing) { results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "skip-existing" }); continue; }
-      const groupWorkflows = [...new Set(AUTOMATION_SCHEDULES.filter((schedule) => schedule.concurrencyGroup === cycle.concurrencyGroup).map((schedule) => schedule.workflow))];
-      const busy = groupWorkflows.some((workflow) => virtualBusy.has(workflow) ||
-        (runsByWorkflow.get(workflow) || []).some((run) => ACTIVE_RUN_STATUSES.has(String(run.status || "").toLowerCase())));
-      if (busy) { results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "skip-busy" }); continue; }
-      if (dryRun) { results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "would-dispatch" }); continue; }
+      const cycleRuns = attemptsForCycle(cycle.cycleId, runs);
+      const verifiedSuccess = [];
+      for (const candidate of cycleRuns) {
+        const run = candidate.run;
+        if (String(run.status || "").toLowerCase() !== "completed" || run.conclusion !== "success") continue;
+        if (await verifyRunSuccess(fetcher, token, run, schedule)) verifiedSuccess.push({ run, attempt: candidate.attempt });
+      }
+      if (verifiedSuccess.length) {
+        const best = verifiedSuccess.sort((a, b) => b.attempt - a.attempt)[0];
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "complete", attempt: best.attempt, runId: best.run.id });
+        continue;
+      }
+      const activeRuns = cycleRuns.filter(({ run }) => ACTIVE_RUN_STATUSES.has(String(run.status || "").toLowerCase()));
+      const blockedActive = activeRuns.find(({ run }) => BLOCKED_RUN_STATUSES.has(String(run.status || "").toLowerCase()));
+      if (blockedActive) {
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "blocked", attempt: blockedActive.attempt,
+          runId: blockedActive.run.id, code: "AUTOMATION_RUN_BLOCKED" });
+        continue;
+      }
+      const freshActive = activeRuns.find(({ run }) => runAgeMinutes(run, when) <= ACTIVE_RUN_TIMEOUT_MINUTES);
+      if (freshActive) {
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "wait-active", attempt: freshActive.attempt,
+          runId: freshActive.run.id, code: "AUTOMATION_RUN_ACTIVE" });
+        continue;
+      }
+      // Juntas preserves its mandatory PREVIOUS_RUN_REQUIRES_REVIEW control:
+      // a completed failed/cancelled cycle is surfaced for review and is never
+      // automatically acknowledged with a fabricated acknowledge_failed_run.
+      const failedCandidates = cycleRuns.filter(({ run }) => String(run.status || "").toLowerCase() === "completed");
+      if (schedule.failureRequiresReview && failedCandidates.length) {
+        const failed = failedCandidates.sort((a, b) => b.attempt - a.attempt)[0];
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "manual-review", attempt: failed.attempt,
+          runId: failed.run.id, code: "PREVIOUS_RUN_REQUIRES_REVIEW" });
+        continue;
+      }
+      const observedMaxAttempt = cycleRuns.reduce((max, item) => Math.max(max, item.attempt), 0);
+      const nextAttempt = observedMaxAttempt + 1;
+      const groupWorkflows = [...new Set(AUTOMATION_SCHEDULES.filter((item) => item.concurrencyGroup === cycle.concurrencyGroup).map((item) => item.workflow))];
+      const activeOtherCycle = groupWorkflows.some((workflow) => (runsByWorkflow.get(workflow) || []).some((run) => {
+        if (!ACTIVE_RUN_STATUSES.has(String(run.status || "").toLowerCase()) || !isAutomationCycleRun(run)) return false;
+        if (attemptNumberFromTitle(cycle.cycleId, run.display_title) > 0) return false;
+        return runAgeMinutes(run, when) <= ACTIVE_RUN_TIMEOUT_MINUTES;
+      }));
+      if (virtualBusyGroups.has(cycle.concurrencyGroup) || activeOtherCycle) {
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "skip-busy", attempt: nextAttempt, code: "AUTOMATION_GROUP_BUSY" });
+        continue;
+      }
+      if (nextAttempt > MAX_CYCLE_ATTEMPTS) {
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "exhausted", attempt: observedMaxAttempt, code: "AUTOMATION_RETRY_EXHAUSTED" });
+        continue;
+      }
+      if (isDryRun) {
+        virtualBusyGroups.add(cycle.concurrencyGroup);
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "would-dispatch", attempt: nextAttempt });
+        continue;
+      }
       try {
         const response = await githubRequest(fetcher, token, `/actions/workflows/${encodeURIComponent(cycle.workflow)}/dispatches`, {
-          method: "POST", body: { ref: repo.default_branch, inputs: { ...cycle.inputs, cycle_id: cycle.cycleId } },
+          method: "POST", body: { ref: repo.default_branch, inputs: { ...cycle.inputs, cycle_id: cycle.cycleId, cycle_attempt: String(nextAttempt) } },
         });
         await response.body?.cancel?.();
-        virtualBusy.add(cycle.workflow);
-        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "dispatched" });
+        virtualBusyGroups.add(cycle.concurrencyGroup);
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "dispatched", attempt: nextAttempt });
       } catch (error) {
-        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: "failed", code: safeErrorCode(error) });
+        const ambiguous = !Number.isFinite(error?.status) || error.status >= 500 || error.status === 408;
+        results.push({ scheduleId: cycle.scheduleId, cycleId: cycle.cycleId, action: ambiguous ? "ambiguous" : "failed",
+          attempt: nextAttempt, code: safeErrorCode(error) });
       }
     }
   } catch (error) {
     return { status: "failed", code: safeErrorCode(error), dispatched: results.map(publicResult) };
   }
-  const failed = results.some((item) => item.action === "failed");
-  return { status: failed ? "partial" : results.some((item) => item.action === "dispatched" || item.action === "would-dispatch") ? "dispatched" : "idle",
-    dispatched: results.map(publicResult) };
+  const publicResults = results.map(publicResult);
+  const hasFailure = results.some((item) => ["failed", "ambiguous", "exhausted"].includes(item.action));
+  const hasDispatched = results.some((item) => item.action === "dispatched");
+  const hasWould = results.some((item) => item.action === "would-dispatch");
+  const hasBlocked = results.some((item) => ["blocked", "manual-review"].includes(item.action));
+  const hasComplete = results.some((item) => item.action === "complete");
+  const hasWaiting = results.some((item) => ["wait-active", "skip-busy"].includes(item.action));
+  let status;
+  if (hasFailure) status = hasDispatched || hasWould || hasComplete ? "partial" : "failed";
+  else if (hasDispatched) status = "dispatched";
+  else if (hasWould) status = "dry-run";
+  else if (hasBlocked) status = "blocked";
+  else if (hasWaiting) status = "waiting";
+  else if (hasComplete) status = "complete";
+  else status = "idle";
+  return { status, dispatched: publicResults };
 }

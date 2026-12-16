@@ -169,34 +169,42 @@ test('receptor dedicado: sin credenciales Turso deniega antes de abrir base o le
   }finally{h.close();}
 });
 
-test('workflow inerte: preflight sin Environment, SHA fijado por output, concurrencia y cierre always',async()=>{
+test('workflow: programador gated, preflight sin Environment, SHA por output, concurrencia y cierre always',async()=>{
   const eslint=createRequire(realpathSync('node_modules/eslint/package.json'));
   const yaml=createRequire(eslint.resolve('@eslint/eslintrc'))('js-yaml');
   const workflow=yaml.load(read('.github/workflows/juntas-maintenance-production.yml'));
   const receiverConfig=JSON.parse(read('wrangler.juntas-production.jsonc'));assert.equal(receiverConfig.account_id,'6bbc3dae7e111660f0c835677ceffb69');assert.equal(receiverConfig.workers_dev,false);assert.equal(receiverConfig.vars.JUNTAS_PRODUCTION_ENABLED,'false');assert.deepEqual(receiverConfig.triggers.crons,[]);assert.equal(receiverConfig.d1_databases,undefined);assert.equal(receiverConfig.vars.AUTH_DATABASE_BACKEND,'turso');assert.equal(receiverConfig.vars.IMPORT_DATABASE_ID,config.JUNTAS_DATABASE_ID);
-  assert.equal(Object.hasOwn(workflow.on,'schedule'),false);assert.deepEqual(Object.keys(workflow.on),['workflow_dispatch']);
+  assert.equal(Object.hasOwn(workflow.on,'schedule'),true);assert.deepEqual(Object.keys(workflow.on).sort(),['schedule','workflow_dispatch']);
   assert.equal(workflow.permissions.contents,'read');assert.equal(workflow.permissions.actions,'read');
-  assert.equal(workflow.concurrency.group,'daily-production-source-writes');assert.equal(workflow.concurrency['cancel-in-progress'],false);
+  assert.match(workflow.concurrency.group,/^daily-production-source-writes-\$\{\{ github\.event_name == 'schedule'/);assert.equal(workflow.concurrency['cancel-in-progress'],false);
   assert.equal(Object.hasOwn(workflow.jobs.preflight,'environment'),false);
   assert.equal(workflow.jobs.maintain.environment,'juntas-production');assert.equal(workflow.jobs.maintain.needs,'preflight');
+  assert.match(workflow.jobs.maintain.if,/needs\.preflight\.outputs\.skip != 'true'/);
   assert.equal(workflow.jobs.maintain.steps[0].with.ref,'${{ needs.preflight.outputs.runtime_sha }}');
   assert.equal(workflow.jobs.maintain.steps.at(-1).if,'always()');assert.match(workflow.jobs.maintain.steps.at(-1).run,/--close$/);
-  const script=workflow.jobs.preflight.steps[0].with.script,AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
+  const validateStep=workflow.jobs.preflight.steps.find(step=>step.id==='validate');assert.ok(validateStep);
+  assert.ok(workflow.jobs.preflight.steps.find(step=>step.id==='cycle_guard'));
+  const script=validateStep.with.script,AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
   const evaluate=new AsyncFunction('github','context','core',script);
-  const saved=Object.fromEntries(['JUNTAS_APPROVED_SHA','JUNTAS_SCHEMA_READY','ACK_FAILED_RUN'].map(k=>[k,process.env[k]]));
-  process.env.JUNTAS_APPROVED_SHA=sha;process.env.JUNTAS_SCHEMA_READY='true';process.env.ACK_FAILED_RUN='';
+  const saved=Object.fromEntries(['JUNTAS_APPROVED_SHA','JUNTAS_SCHEMA_READY','ACK_FAILED_RUN','CYCLE_ID'].map(k=>[k,process.env[k]]));
+  process.env.JUNTAS_APPROVED_SHA=sha;process.env.JUNTAS_SCHEMA_READY='true';process.env.ACK_FAILED_RUN='';process.env.CYCLE_ID='';
   const context={repo:{owner:'possee41',repo:'docentetuc'},actor:'possee41',eventName:'workflow_dispatch',runId:123,payload:{sender:{id:296786704},repository:{default_branch:'fix/navigation-community-1.1'}}};
   const baseEnv={can_admins_bypass:false,deployment_branch_policy:{custom_branch_policies:true,protected_branches:false},protection_rules:[]};
-  const mock=({missing=false,bypass=false,branches=['fix/navigation-community-1.1'],prior=null}={})=>({rest:{repos:{
-    getEnvironment:async()=>{if(missing)throw Error('403_OR_MISSING_ENVIRONMENT');return{data:{...baseEnv,can_admins_bypass:bypass}};},
+  const mock=({missing=false,bypass=false,branches=['fix/navigation-community-1.1'],prior=null,protectionRules=[]}={})=>({rest:{repos:{
+    getEnvironment:async()=>{if(missing)throw Error('403_OR_MISSING_ENVIRONMENT');return{data:{...baseEnv,can_admins_bypass:bypass,protection_rules:protectionRules}};},
     listDeploymentBranchPolicies:async()=>({data:{total_count:branches.length,branch_policies:branches.map(name=>({name,type:'branch'}))}})
   },actions:{listWorkflowRuns:async()=>({data:{workflow_runs:prior?[prior]:[]}})}}});
   try{
     let output;await evaluate(mock(),context,{setOutput:(_,value)=>output=value});assert.equal(output,sha);
-    for(const fixture of [{missing:true},{bypass:true},{branches:['*']},{prior:{id:99,conclusion:'failure'}},{prior:{id:99,conclusion:'cancelled'}}])await assert.rejects(evaluate(mock(fixture),context,{setOutput(){}}));
-    process.env.ACK_FAILED_RUN='99';await evaluate(mock({prior:{id:99,conclusion:'failure'}}),context,{setOutput(){}});
-    await assert.rejects(evaluate(mock({prior:{id:99,conclusion:'failure'}}),{...context,eventName:'schedule'},{setOutput(){}}));
+    for(const fixture of [{missing:true},{bypass:true},{branches:['*']},{prior:{id:99,status:'completed',conclusion:'failure'}},{prior:{id:99,status:'completed',conclusion:'cancelled'}}])await assert.rejects(evaluate(mock(fixture),context,{setOutput(){}}));
+    await evaluate(mock({prior:{id:99,status:'waiting',conclusion:null}}),context,{setOutput(){}});
+    process.env.ACK_FAILED_RUN='99';await evaluate(mock({prior:{id:99,status:'completed',conclusion:'failure'}}),context,{setOutput(){}});
+    await assert.rejects(evaluate(mock({prior:{id:99,status:'completed',conclusion:'failure'}}),{...context,eventName:'schedule'},{setOutput(){}}));
     await assert.rejects(evaluate(mock(),{...context,actor:'other'},{setOutput(){}}));
+    process.env.CYCLE_ID='juntas:2026-12-17T11:07Z';
+    await assert.rejects(evaluate(mock({protectionRules:[{type:'required_reviewers'}]}),context,{setOutput(){}}));
+    await evaluate(mock(),context,{setOutput(){}});
+    process.env.CYCLE_ID='';
   }finally{for(const[k,v]of Object.entries(saved))if(v===undefined)delete process.env[k];else process.env[k]=v;}
 });
 

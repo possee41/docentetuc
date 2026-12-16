@@ -2,161 +2,373 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  AUTOMATION_REPOSITORY, AUTOMATION_SCHEDULER_FLAG, AUTOMATION_SCHEDULES, cycleArtDate, cycleIdForSlot,
-  dueSchedules, nominalCycleForSchedule, parseCycleId, runAutomationScheduler, runNameForCycle,
+  AUTOMATION_DRY_RUN_FLAG, AUTOMATION_REPOSITORY, AUTOMATION_SCHEDULER_FLAG, AUTOMATION_SCHEDULES, AUTOMATION_SOURCES_FLAG,
+  MAX_CYCLE_ATTEMPTS, cycleArtDate, cycleIdForSlot, dueSchedules, nominalCycleForSchedule, parseCycleId,
+  runAutomationScheduler, runNameForCycle,
 } from "../scripts/automation-scheduler.mjs";
 import { createScheduledHandler } from "../scripts/scheduled-task.mjs";
+import { scheduledCycleDisposition } from "../scripts/daily-sources.mjs";
 
 const TOKEN = "test_token_1234567890abcdef";
-const ENV = { [AUTOMATION_SCHEDULER_FLAG]: "true", CRON_SECRET: "synthetic-cron-secret", GITHUB_AUTOMATION_TOKEN: TOKEN };
+const ENV = {
+  [AUTOMATION_SCHEDULER_FLAG]: "true",
+  [AUTOMATION_SOURCES_FLAG]: "sime,infd,cenet,juntas,news",
+  CRON_SECRET: "synthetic-cron-secret",
+  GITHUB_AUTOMATION_TOKEN: TOKEN,
+};
+const JOB_FOR_WORKFLOW: Record<string, string> = {
+  "daily-production-sources.yml": "sync",
+  "juntas-maintenance-production.yml": "maintain",
+  "news-discovery.yml": "production",
+};
 
-type FixtureOptions = { defaultBranch?: string; runs?: Record<string, Record<string, unknown>[]>; record?: boolean; dispatchStatus?: number; failDispatches?: number };
-function fixture({ defaultBranch = AUTOMATION_REPOSITORY.defaultBranch, runs = {}, record = false, dispatchStatus = 204, failDispatches = 0 }: FixtureOptions = {}) {
+type RunRow = {
+  id: number;
+  event?: string;
+  status?: string;
+  conclusion?: string | null;
+  display_title?: string;
+  created_at?: string;
+  run_started_at?: string;
+  updated_at?: string;
+  jobs?: { name: string; conclusion: string }[];
+  [key: string]: unknown;
+};
+type FixtureOptions = {
+  defaultBranch?: string;
+  runs?: Record<string, RunRow[]>;
+  record?: boolean;
+  recordConclusion?: string;
+  recordJobs?: { name: string; conclusion: string }[];
+  recordAt?: string;
+  dispatchStatus?: number;
+  failDispatches?: number;
+  throwOnDispatch?: boolean;
+};
+function fixture(options: FixtureOptions = {}) {
+  const { defaultBranch = AUTOMATION_REPOSITORY.defaultBranch, record = false, recordConclusion = "success",
+    recordJobs, recordAt = "2026-12-17T09:10:00.000Z", dispatchStatus = 204, failDispatches = 0, throwOnDispatch = false } = options;
   const calls: { method: string; url: string; auth: string | null; body: unknown }[] = [];
-  const state: Record<string, Record<string, unknown>[]> = Object.fromEntries(Object.entries(runs).map(([key, value]) => [key, [...value]]));
-  let failures = failDispatches;
+  const state: Record<string, RunRow[]> = Object.fromEntries(Object.entries(options.runs || {}).map(([key, value]) => [key, value.map((run) => ({ ...run }))]));
+  let nextRunId = 9000, failures = failDispatches;
+  const jobsFor = (workflow: string, run: RunRow) => run.jobs || [{ name: JOB_FOR_WORKFLOW[workflow], conclusion: run.conclusion === "success" ? "success" : "failure" }];
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input), method = init?.method || "GET", headers = new Headers(init?.headers);
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     calls.push({ method, url, auth: headers.get("authorization"), body });
     if (url === `https://api.github.com/repos/${AUTOMATION_REPOSITORY.owner}/${AUTOMATION_REPOSITORY.name}`) return Response.json({ default_branch: defaultBranch });
-    const runsMatch = url.match(/\/actions\/workflows\/([^/]+)\/runs\?per_page=30$/);
+    const runsMatch = url.match(/\/actions\/workflows\/([^/]+)\/runs\?per_page=50$/);
     if (runsMatch) return Response.json({ workflow_runs: state[decodeURIComponent(runsMatch[1])] || [] });
+    const jobsMatch = url.match(/\/actions\/runs\/(\d+)\/jobs\?per_page=100$/);
+    if (jobsMatch) {
+      const id = Number(jobsMatch[1]);
+      for (const [workflow, rows] of Object.entries(state)) {
+        const run = rows.find((item) => item.id === id);
+        if (run) return Response.json({ jobs: jobsFor(workflow, run) });
+      }
+      return Response.json({ jobs: [] });
+    }
     const dispatchMatch = url.match(/\/actions\/workflows\/([^/]+)\/dispatches$/);
     if (dispatchMatch) {
+      if (throwOnDispatch) throw Error(`network secret ${TOKEN}`);
       if (failures > 0) { failures--; return Response.json({ message: `secret ${TOKEN}` }, { status: dispatchStatus }); }
-      if (record) (state[decodeURIComponent(dispatchMatch[1])] ||= []).push({ event: "workflow_dispatch", status: "completed", display_title: runNameForCycle(body.inputs.cycle_id) });
+      if (record) {
+        const workflow = decodeURIComponent(dispatchMatch[1]);
+        const cycleId = body.inputs.cycle_id, attempt = Number(body.inputs.cycle_attempt || "1");
+        const row: RunRow = {
+          id: nextRunId++, event: "workflow_dispatch", status: "completed", conclusion: recordConclusion,
+          display_title: runNameForCycle(cycleId, attempt), created_at: recordAt, updated_at: recordAt, run_started_at: recordAt,
+          ...(recordJobs ? { jobs: recordJobs } : {}),
+        };
+        (state[workflow] ||= []).unshift(row);
+      }
       return new Response(null, { status: 204 });
     }
     return Response.json({}, { status: 404 });
   }) as typeof fetch;
-  return { calls, fetcher, state, posts: () => calls.filter(call => call.method === "POST") };
+  return { calls, fetcher, state, posts: () => calls.filter((call) => call.method === "POST") };
 }
+const at = (iso: string) => new Date(iso);
 
-test("horarios nominales, ciclos UTC y guardas ART quedan identificados sin ambigüedad", () => {
-  assert.deepEqual(AUTOMATION_SCHEDULES.map(item => [item.id, item.workflow, [...item.slotsUtc]]), [
-    ["sime", "daily-production-sources.yml", ["09:07"]],
-    ["infd", "daily-production-sources.yml", ["10:07"]],
-    ["cenet", "daily-production-sources.yml", ["10:37"]],
-    ["juntas", "juntas-maintenance-production.yml", ["11:07"]],
-    ["news", "news-discovery.yml", ["11:47", "23:47"]],
+test("horarios nominales, ciclos UTC, cambio de fecha ART y límites de intentos", () => {
+  assert.deepEqual(AUTOMATION_SCHEDULES.map(item => [item.id, item.workflow, [...item.slotsUtc], item.requiredJob]), [
+    ["sime", "daily-production-sources.yml", ["09:07"], "sync"],
+    ["infd", "daily-production-sources.yml", ["10:07"], "sync"],
+    ["cenet", "daily-production-sources.yml", ["10:37"], "sync"],
+    ["juntas", "juntas-maintenance-production.yml", ["11:07"], "maintain"],
+    ["news", "news-discovery.yml", ["11:47", "23:47"], "production"],
   ]);
+  assert.equal(AUTOMATION_SCHEDULES.find(item => item.id === "news")?.concurrencyGroup, "daily-public-source-writes");
   const slot = new Date("2026-12-17T09:07:00.000Z");
   const cycle = cycleIdForSlot("sime", slot);
   assert.equal(cycle, "sime:2026-12-17T09:07Z");
-  assert.equal(runNameForCycle(cycle), "DocenteTuc sime:2026-12-17T09:07Z");
+  assert.equal(runNameForCycle(cycle, 1), "DocenteTuc sime:2026-12-17T09:07Z");
+  assert.equal(runNameForCycle(cycle, 2), "DocenteTuc sime:2026-12-17T09:07Z#2");
+  assert.equal(runNameForCycle(cycle, 3), "DocenteTuc sime:2026-12-17T09:07Z#3");
+  assert.throws(() => runNameForCycle(cycle, MAX_CYCLE_ATTEMPTS + 1), /AUTOMATION_ATTEMPT_INVALID/);
   assert.deepEqual(parseCycleId(cycle, "sime"), { scheduleId: "sime", slotAt: slot.toISOString(), cycleId: cycle });
   assert.equal(parseCycleId(cycle, "news"), null);
   assert.equal(parseCycleId("sime:2026-12-17T09:08Z", "sime"), null);
   assert.equal(cycleArtDate(cycle), "2026-12-17");
-  const recovered = nominalCycleForSchedule("sime", new Date("2026-12-17T15:30:00.000Z"));
-  assert.equal(recovered.cycleId, "sime:2026-12-17T09:07Z");
-  assert.equal(recovered.artDate, "2026-12-17");
+  assert.equal(cycleArtDate("news:2026-12-16T23:47Z"), "2026-12-16");
+  const acrossUtcMidnight = nominalCycleForSchedule("news", at("2026-12-17T00:05:00.000Z"));
+  assert.equal(acrossUtcMidnight.cycleId, "news:2026-12-16T23:47Z");
+  assert.equal(acrossUtcMidnight.artDate, "2026-12-16");
   assert.throws(() => cycleIdForSlot("sime", new Date("2026-12-17T09:08:00.000Z")), /AUTOMATION_SLOT_INVALID/);
 });
 
-test("la ventana de recuperación despacha una vez por ciclo y no adelanta horarios futuros", () => {
-  assert.deepEqual(dueSchedules(new Date("2026-12-17T09:04:00.000Z")), []);
-  const due = dueSchedules(new Date("2026-12-17T09:10:00.000Z"));
+test("el ledger distingue ciclo ya completado de intento fallido o pendiente que debe retomarse", () => {
+  const day = "2026-12-17";
+  assert.deepEqual(scheduledCycleDisposition({ lastScheduledDay: undefined }, day), { completed: false, resume: false });
+  assert.deepEqual(scheduledCycleDisposition({ lastScheduledDay: "2026-12-16" }, day), { completed: false, resume: false });
+  assert.deepEqual(scheduledCycleDisposition({ lastScheduledDay: day, pending: 0, lastRun: undefined }, day), { completed: false, resume: true });
+  assert.deepEqual(scheduledCycleDisposition({ lastScheduledDay: day, pending: 1, lastRun: { completed: true, at: "2026-12-17T09:20:00Z" } }, day), { completed: false, resume: true });
+  assert.deepEqual(scheduledCycleDisposition({ lastScheduledDay: day, pending: 0, lastRun: { completed: false, at: "2026-12-17T09:20:00Z" } }, day), { completed: false, resume: true });
+  assert.deepEqual(scheduledCycleDisposition({ lastScheduledDay: day, pending: 0, lastRun: { completed: true, at: "2026-12-16T09:20:00Z" } }, day), { completed: false, resume: true });
+  assert.deepEqual(scheduledCycleDisposition({ lastScheduledDay: day, pending: 0, lastRun: { completed: true, at: "2026-12-17T09:20:00Z" } }, day), { completed: true, resume: false });
+});
+
+test("la ventana de recuperación respeta allowlist y no adelanta horarios futuros", () => {
+  assert.deepEqual(dueSchedules(at("2026-12-17T09:04:00.000Z")), []);
+  const due = dueSchedules(at("2026-12-17T09:10:00.000Z"));
   assert.deepEqual(due.map(item => [item.scheduleId, item.cycleId, item.ageMinutes]), [["sime", "sime:2026-12-17T09:07Z", 3]]);
-  assert.equal(dueSchedules(new Date("2026-12-17T11:08:00.000Z")).some(item => item.scheduleId === "sime"), false);
+  assert.equal(dueSchedules(at("2026-12-17T11:08:00.000Z")).some(item => item.scheduleId === "sime"), false);
+  assert.equal(dueSchedules(at("2026-12-17T09:10:00.000Z"), 120, new Set(["infd"])).length, 0);
   assert.throws(() => dueSchedules(new Date(), 1), /AUTOMATION_RECOVERY_INVALID/);
 });
 
-test("el coordinador está desactivado por defecto y respeta mantenimiento sin tocar GitHub", async () => {
+test("desactivado por defecto, sin fuentes, mantenimiento o credenciales no toca GitHub", async () => {
   const f = fixture();
-  assert.equal((await runAutomationScheduler({ now: new Date("2026-12-17T09:10:00.000Z"), environment: {}, fetcher: f.fetcher })).status, "disabled");
-  assert.equal((await runAutomationScheduler({ now: new Date("2026-12-17T09:10:00.000Z"), environment: { ...ENV, DOCENTETUC_MAINTENANCE_MODE: "true" }, fetcher: f.fetcher })).status, "maintenance-paused");
-  assert.equal((await runAutomationScheduler({ now: new Date("2026-12-17T09:10:00.000Z"), environment: { [AUTOMATION_SCHEDULER_FLAG]: "true", CRON_SECRET: "x" }, fetcher: f.fetcher })).status, "credential-missing");
+  assert.equal((await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: {}, fetcher: f.fetcher })).status, "disabled");
+  const empty = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "" }, fetcher: f.fetcher });
+  assert.deepEqual([empty.status, empty.code], ["disabled", "AUTOMATION_SOURCES_EMPTY"]);
+  const invalid = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime,desconocida" }, fetcher: f.fetcher });
+  assert.deepEqual([invalid.status, invalid.code], ["failed", "AUTOMATION_SOURCES_INVALID"]);
+  assert.equal((await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, DOCENTETUC_MAINTENANCE_MODE: "true" }, fetcher: f.fetcher })).status, "maintenance-paused");
+  assert.equal((await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { [AUTOMATION_SCHEDULER_FLAG]: "true", CRON_SECRET: "x" }, fetcher: f.fetcher })).status, "credential-missing");
   assert.equal(f.calls.length, 0);
 });
 
-test("despacha el ciclo SIME con SHA/inputs fijos, rama por defecto y sin exponer el token", async () => {
+test("despacha el ciclo SIME con SHA/inputs fijos, intento y rama por defecto sin exponer el token", async () => {
   const f = fixture();
-  const result = await runAutomationScheduler({ now: new Date("2026-12-17T09:10:00.000Z"), environment: ENV, fetcher: f.fetcher });
+  const result = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: f.fetcher });
   assert.equal(result.status, "dispatched");
-  assert.deepEqual(result.dispatched, [{ scheduleId: "sime", cycleId: "sime:2026-12-17T09:07Z", action: "dispatched" }]);
+  assert.deepEqual(result.dispatched, [{ scheduleId: "sime", cycleId: "sime:2026-12-17T09:07Z", action: "dispatched", attempt: 1 }]);
   assert.equal(JSON.stringify(result).includes(TOKEN), false);
   assert.equal(f.calls.every(call => !call.url.includes(TOKEN)), true);
   assert.equal(f.calls.every(call => call.auth === `Bearer ${TOKEN}`), true);
-  assert.equal(f.calls.some(call => call.method === "POST"), true);
   const post = f.posts()[0];
   assert.equal(post.url.endsWith("/actions/workflows/daily-production-sources.yml/dispatches"), true);
   assert.deepEqual(post.body, { ref: AUTOMATION_REPOSITORY.defaultBranch,
-    inputs: { source: "sime", confirm_sime_recovery: "false", cycle_id: "sime:2026-12-17T09:07Z" } });
-  assert.equal(f.calls.some(call => call.url.includes("news-discovery.yml") || call.url.includes("juntas-maintenance-production.yml")), true);
+    inputs: { source: "sime", confirm_sime_recovery: "false", cycle_id: "sime:2026-12-17T09:07Z", cycle_attempt: "1" } });
+  assert.equal(f.calls.some(call => call.url.includes("news-discovery.yml")), false);
+  assert.equal(f.calls.some(call => call.url.includes("juntas-maintenance-production.yml")), true);
 });
 
-test("no redispara un ciclo existente ni uno bloqueado por ejecución activa del mismo grupo", async () => {
+test("dry-run valida sin despachos productivos y respeta concurrencia virtual", async () => {
+  const f = fixture();
+  const result = await runAutomationScheduler({ now: at("2026-12-17T11:50:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas,news", [AUTOMATION_DRY_RUN_FLAG]: "true" }, fetcher: f.fetcher });
+  assert.equal(result.status, "dry-run");
+  assert.equal(f.posts().length, 0);
+  assert.deepEqual(result.dispatched.map(item => [item.scheduleId, item.action, item.attempt]), [
+    ["infd", "would-dispatch", 1], ["cenet", "skip-busy", 1], ["juntas", "skip-busy", 1], ["news", "would-dispatch", 1],
+  ]);
+});
+
+test("solo un run exitoso con el job requerido completa el ciclo; un run fallido no se confunde con éxito", async () => {
+  const cycle = "sime:2026-12-17T09:07Z";
   const existing = fixture({ runs: { "daily-production-sources.yml": [
-    { event: "workflow_dispatch", status: "completed", display_title: "DocenteTuc sime:2026-12-17T09:07Z" },
+    { id: 101, event: "workflow_dispatch", status: "completed", conclusion: "success", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
   ] } });
-  const repeated = await runAutomationScheduler({ now: new Date("2026-12-17T09:15:00.000Z"), environment: ENV, fetcher: existing.fetcher });
-  assert.equal(repeated.status, "idle");
-  assert.deepEqual(repeated.dispatched, [{ scheduleId: "sime", cycleId: "sime:2026-12-17T09:07Z", action: "skip-existing" }]);
+  const repeated = await runAutomationScheduler({ now: at("2026-12-17T09:20:00.000Z"), environment: ENV, fetcher: existing.fetcher });
+  assert.equal(repeated.status, "complete");
+  assert.deepEqual(repeated.dispatched, [{ scheduleId: "sime", cycleId: cycle, action: "complete", attempt: 1, runId: 101 }]);
   assert.equal(existing.posts().length, 0);
-  const busy = fixture({ runs: { "juntas-maintenance-production.yml": [
-    { event: "schedule", status: "queued", display_title: "DocenteTuc schedule", id: 77 },
+  const skippedJob = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 102, event: "workflow_dispatch", status: "completed", conclusion: "success", display_title: "DocenteTuc sime:2026-12-17T09:07Z",
+      created_at: "2026-12-17T09:10:00.000Z", jobs: [{ name: "sync", conclusion: "skipped" }] },
   ] } });
-  const skipped = await runAutomationScheduler({ now: new Date("2026-12-17T09:10:00.000Z"), environment: ENV, fetcher: busy.fetcher });
-  assert.deepEqual(skipped.dispatched, [{ scheduleId: "sime", cycleId: "sime:2026-12-17T09:07Z", action: "skip-busy" }]);
-  assert.equal(busy.posts().length, 0);
+  const incomplete = await runAutomationScheduler({ now: at("2026-12-17T09:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: skippedJob.fetcher });
+  assert.equal(incomplete.dispatched[0].action, "dispatched");
+  assert.equal(incomplete.dispatched[0].attempt, 2);
+  assert.equal((skippedJob.posts()[0].body as { inputs: Record<string, string> }).inputs.cycle_attempt, "2");
+
+  const failed = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 103, event: "workflow_dispatch", status: "completed", conclusion: "failure", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
+  ] }, record: true, recordAt: "2026-12-17T09:25:00.000Z" });
+  const retried = await runAutomationScheduler({ now: at("2026-12-17T09:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: failed.fetcher });
+  assert.equal(retried.status, "dispatched");
+  assert.equal(retried.dispatched[0].attempt, 2);
+  assert.equal(failed.posts().length, 1);
+  const completed = await runAutomationScheduler({ now: at("2026-12-17T09:30:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: failed.fetcher });
+  assert.equal(completed.dispatched[0].action, "complete");
+  assert.equal(completed.dispatched[0].attempt, 2);
+  assert.equal(failed.posts().length, 1);
 });
 
-test("un fallo transitorio se reintenta en el siguiente tick sin duplicar y falla cerrado si cambia la rama", async () => {
-  const first = fixture({ dispatchStatus: 503, failDispatches: 1 });
-  const failed = await runAutomationScheduler({ now: new Date("2026-12-17T09:10:00.000Z"), environment: ENV, fetcher: first.fetcher });
-  assert.equal(failed.status, "partial");
-  assert.deepEqual(failed.dispatched, [{ scheduleId: "sime", cycleId: "sime:2026-12-17T09:07Z", action: "failed", code: "GITHUB_HTTP_503" }]);
-  assert.equal(JSON.stringify(failed).includes(TOKEN), false);
-  const second = fixture({ record: true });
-  const recovered = await runAutomationScheduler({ now: new Date("2026-12-17T09:15:00.000Z"), environment: ENV, fetcher: second.fetcher });
-  assert.equal(recovered.dispatched[0].action, "dispatched");
-  const third = await runAutomationScheduler({ now: new Date("2026-12-17T09:20:00.000Z"), environment: ENV, fetcher: second.fetcher });
-  assert.equal(third.dispatched[0].action, "skip-existing");
-  assert.equal(second.posts().length, 1);
-  const wrongBranch = fixture({ defaultBranch: "main" });
-  const rejected = await runAutomationScheduler({ now: new Date("2026-12-17T09:10:00.000Z"), environment: ENV, fetcher: wrongBranch.fetcher });
-  assert.deepEqual(rejected, { status: "failed", code: "AUTOMATION_DEFAULT_BRANCH_MISMATCH", dispatched: [] });
-  assert.equal(wrongBranch.posts().length, 0);
+test("fallos, cancelados y respuestas ambiguas se reconcilian y nunca superan tres intentos", async () => {
+  const cycle = "sime:2026-12-17T09:07Z";
+  const ambiguousHttp = fixture({ failDispatches: 1, dispatchStatus: 503 });
+  const first = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: ambiguousHttp.fetcher });
+  assert.equal(first.status, "failed");
+  assert.deepEqual(first.dispatched, [{ scheduleId: "sime", cycleId: cycle, action: "ambiguous", attempt: 1, code: "GITHUB_HTTP_503" }]);
+  assert.equal(JSON.stringify(first).includes(TOKEN), false);
+  const ambiguousNetwork = fixture({ failDispatches: 1, throwOnDispatch: true });
+  const network = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: ambiguousNetwork.fetcher });
+  assert.equal(network.dispatched[0].action, "ambiguous");
+  assert.equal(network.dispatched[0].code, "GITHUB_NETWORK_ERROR");
+  // La respuesta ambigua pudo haber creado el run: al aparecer, se reconcilia sin nuevo POST.
+  const appeared = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 201, event: "workflow_dispatch", status: "completed", conclusion: "success", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
+  ] } });
+  const reconciled = await runAutomationScheduler({ now: at("2026-12-17T09:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: appeared.fetcher });
+  assert.equal(reconciled.dispatched[0].action, "complete");
+  assert.equal(appeared.posts().length, 0);
+  // Fallos HTTP sin run visible: los reintentos quedan acotados por la ventana de recuperación (120 min).
+  const hiddenFailures = fixture({ failDispatches: 100, dispatchStatus: 503 });
+  const attempts = [];
+  for (const iso of ["2026-12-17T09:10:00.000Z", "2026-12-17T09:15:00.000Z", "2026-12-17T09:25:00.000Z"]) {
+    const result = await runAutomationScheduler({ now: at(iso), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: hiddenFailures.fetcher });
+    attempts.push(result.dispatched[0]);
+  }
+  assert.equal(hiddenFailures.posts().length, 3);
+  assert.equal(attempts.every(item => item.action === "ambiguous" && item.code === "GITHUB_HTTP_503" && item.attempt === 1), true);
+  const afterWindow = await runAutomationScheduler({ now: at("2026-12-17T11:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: hiddenFailures.fetcher });
+  assert.equal(afterWindow.status, "idle");
+  assert.equal(hiddenFailures.posts().length, 3);
+  // Tres intentos visibles fallidos/cancelados quedan agotados y no generan un cuarto POST.
+  const exhaustedRuns = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 211, event: "workflow_dispatch", status: "completed", conclusion: "failure", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
+    { id: 212, event: "workflow_dispatch", status: "completed", conclusion: "cancelled", display_title: "DocenteTuc sime:2026-12-17T09:07Z#2", created_at: "2026-12-17T09:20:00.000Z" },
+    { id: 213, event: "workflow_dispatch", status: "completed", conclusion: "timed_out", display_title: "DocenteTuc sime:2026-12-17T09:07Z#3", created_at: "2026-12-17T09:30:00.000Z" },
+  ] } });
+  const exhausted = await runAutomationScheduler({ now: at("2026-12-17T09:40:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: exhaustedRuns.fetcher });
+  assert.equal(exhausted.status, "failed");
+  assert.deepEqual(exhausted.dispatched[0], { scheduleId: "sime", cycleId: cycle, action: "exhausted", attempt: 3, code: "AUTOMATION_RETRY_EXHAUSTED" });
+  assert.equal(exhaustedRuns.posts().length, 0);
 });
 
-test("la recuperación de varios ciclos vencidos serializa el grupo y recupera los omitidos en ticks siguientes", async () => {
-  const f = fixture({ record: true });
-  const first = await runAutomationScheduler({ now: new Date("2026-12-17T11:10:00.000Z"), environment: ENV, fetcher: f.fetcher });
-  assert.deepEqual(first.dispatched.map(item => [item.scheduleId, item.action]), [["infd", "dispatched"], ["cenet", "skip-busy"], ["juntas", "skip-busy"]]);
-  assert.equal(f.posts().length, 1);
-  const second = await runAutomationScheduler({ now: new Date("2026-12-17T11:15:00.000Z"), environment: ENV, fetcher: f.fetcher });
-  assert.deepEqual(second.dispatched.map(item => [item.scheduleId, item.action]), [["infd", "skip-existing"], ["cenet", "dispatched"], ["juntas", "skip-busy"]]);
+test("retraso de visibilidad: reintenta dentro de la ventana de recuperación y el guard de workflow deduplica escrituras", async () => {
+  const delayed = fixture();
+  const first = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: delayed.fetcher });
+  assert.equal(first.dispatched[0].action, "dispatched");
+  assert.equal(first.dispatched[0].attempt, 1);
+  const stillHidden = await runAutomationScheduler({ now: at("2026-12-17T09:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: delayed.fetcher });
+  assert.equal(stillHidden.dispatched[0].action, "dispatched");
+  assert.equal(stillHidden.dispatched[0].attempt, 1);
+  assert.equal(delayed.posts().length, 2);
+  const afterWindow = await runAutomationScheduler({ now: at("2026-12-17T11:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: delayed.fetcher });
+  assert.equal(afterWindow.status, "idle");
+  assert.equal(delayed.posts().length, 2);
+  const late = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 301, event: "workflow_dispatch", status: "completed", conclusion: "success", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
+  ] } });
+  const complete = await runAutomationScheduler({ now: at("2026-12-17T09:55:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: late.fetcher });
+  assert.equal(complete.dispatched[0].action, "complete");
+  assert.equal(late.posts().length, 0);
+});
+
+test("runs activos, bloqueados y concurrencia entre importadores; una aprobación manual pendiente no bloquea", async () => {
+  const cycle = "sime:2026-12-17T09:07Z";
+  // Los resultados de cada escenario se validan por acción, intento y runId.
+  const fresh = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 401, event: "workflow_dispatch", status: "in_progress", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
+  ] } });
+  const waiting = await runAutomationScheduler({ now: at("2026-12-17T09:15:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: fresh.fetcher });
+  assert.deepEqual(waiting.dispatched, [{ scheduleId: "sime", cycleId: cycle, action: "wait-active", attempt: 1, runId: 401, code: "AUTOMATION_RUN_ACTIVE" }]);
+  assert.equal(fresh.posts().length, 0);
+  const stale = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 402, event: "workflow_dispatch", status: "in_progress", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
+  ] } });
+  const retry = await runAutomationScheduler({ now: at("2026-12-17T09:40:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: stale.fetcher });
+  assert.equal(retry.dispatched[0].action, "dispatched");
+  assert.equal(retry.dispatched[0].attempt, 2);
+  const blocked = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 403, event: "workflow_dispatch", status: "action_required", display_title: "DocenteTuc sime:2026-12-17T09:07Z", created_at: "2026-12-17T09:10:00.000Z" },
+  ] } });
+  const blockedResult = await runAutomationScheduler({ now: at("2026-12-17T09:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: blocked.fetcher });
+  assert.deepEqual(blockedResult.dispatched, [{ scheduleId: "sime", cycleId: cycle, action: "blocked", attempt: 1, runId: 403, code: "AUTOMATION_RUN_BLOCKED" }]);
+  assert.equal(blocked.posts().length, 0);
+  const manualPending = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 404, event: "workflow_dispatch", status: "waiting", display_title: "DocenteTuc workflow_dispatch", created_at: "2026-12-17T09:10:00.000Z" },
+  ] } });
+  const notBlocked = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: manualPending.fetcher });
+  assert.equal(notBlocked.dispatched[0].action, "dispatched");
+  assert.equal(manualPending.posts().length, 1);
+  const otherCycle = fixture({ runs: { "daily-production-sources.yml": [
+    { id: 405, event: "workflow_dispatch", status: "in_progress", display_title: "DocenteTuc sime:2026-12-16T09:07Z", created_at: "2026-12-17T09:08:00.000Z" },
+  ] } });
+  const busy = await runAutomationScheduler({ now: at("2026-12-17T09:10:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "sime" }, fetcher: otherCycle.fetcher });
+  assert.equal(busy.dispatched[0].action, "skip-busy");
+  assert.equal(otherCycle.posts().length, 0);
+});
+
+test("serializa el grupo diario compartido y permite que Noticias despache en su grupo separado", async () => {
+  const f = fixture({ record: true, recordAt: "2026-12-17T11:50:00.000Z" });
+  const first = await runAutomationScheduler({ now: at("2026-12-17T11:50:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas,news" }, fetcher: f.fetcher });
+  assert.equal(first.status, "dispatched");
+  assert.deepEqual(first.dispatched.map(item => [item.scheduleId, item.action]), [
+    ["infd", "dispatched"], ["cenet", "skip-busy"], ["juntas", "skip-busy"], ["news", "dispatched"],
+  ]);
   assert.equal(f.posts().length, 2);
+  assert.deepEqual(f.posts().map(call => (call.body as { inputs: Record<string, string> }).inputs.source || (call.body as { inputs: Record<string, string> }).inputs.target), ["infd", "production"]);
+  const second = await runAutomationScheduler({ now: at("2026-12-17T11:55:00.000Z"),
+    environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "infd,cenet,juntas,news" }, fetcher: f.fetcher });
+  assert.equal(second.dispatched.find(item => item.scheduleId === "infd")?.action, "complete");
+  assert.equal(second.dispatched.find(item => item.scheduleId === "news")?.action, "complete");
+  assert.equal(second.dispatched.find(item => item.scheduleId === "cenet")?.action, "dispatched");
+  assert.equal(second.dispatched.find(item => item.scheduleId === "juntas")?.action, "skip-busy");
+  assert.equal(f.posts().length, 3);
 });
 
-test("los workflows conservan protecciones manuales, agregan ciclo automático con gate explícito y separan concurrencia", () => {
+test("Juntas no autoaprueba ACK y un fallo completado exige revisión manual", async () => {
+  const schedule = AUTOMATION_SCHEDULES.find(item => item.id === "juntas");
+  assert.equal(schedule?.failureRequiresReview, true);
+  assert.equal(schedule?.inputs.acknowledge_failed_run, "");
+  const failed = fixture({ runs: { "juntas-maintenance-production.yml": [
+    { id: 501, event: "workflow_dispatch", status: "completed", conclusion: "failure", display_title: "DocenteTuc juntas:2026-12-17T11:07Z", created_at: "2026-12-17T11:10:00.000Z" },
+  ] } });
+  const result = await runAutomationScheduler({ now: at("2026-12-17T11:25:00.000Z"), environment: { ...ENV, [AUTOMATION_SOURCES_FLAG]: "juntas" }, fetcher: failed.fetcher });
+  assert.equal(result.status, "blocked");
+  assert.deepEqual(result.dispatched, [{ scheduleId: "juntas", cycleId: "juntas:2026-12-17T11:07Z", action: "manual-review", attempt: 1, runId: 501, code: "PREVIOUS_RUN_REQUIRES_REVIEW" }]);
+  assert.equal(failed.posts().length, 0);
+});
+
+test("los workflows conservan protecciones, gates por fuente, supresión nativa y guard de ciclo", () => {
   const daily = readFileSync(new URL("../.github/workflows/daily-production-sources.yml", import.meta.url), "utf8");
   const juntas = readFileSync(new URL("../.github/workflows/juntas-maintenance-production.yml", import.meta.url), "utf8");
   const news = readFileSync(new URL("../.github/workflows/news-discovery.yml", import.meta.url), "utf8");
   for (const workflow of [daily, juntas, news]) {
-    assert.match(workflow, /run-name: DocenteTuc \$\{\{ inputs\.cycle_id \|\| github\.event_name \}\}/u);
-    assert.match(workflow, /cycle_id:\s*\n\s+description: 'Identificador del ciclo automático/u);
+    assert.match(workflow, /run-name: DocenteTuc \$\{\{ inputs\.cycle_id != '' && inputs\.cycle_attempt != '' && inputs\.cycle_attempt != '1' && format\('\{0\}#\{1\}', inputs\.cycle_id, inputs\.cycle_attempt\) \|\| inputs\.cycle_id \|\| github\.event_name \}\}/u);
+    assert.match(workflow, /cycle_attempt:\s*\n\s+description: 'Número de intento acotado del ciclo automático \(uso interno\)'\s*\n\s+type: string\s*\n\s+default: '1'/u);
+    assert.match(workflow, /cycle_guard/u);
+    assert.match(workflow, /actions\/github-script@v7/u);
+    assert.match(workflow, /r\.status==='completed'&&r\.conclusion==='success'/u);
+    assert.match(workflow, /r\.display_title\.startsWith\(base\+'#'\)/u);
+    assert.match(workflow, /core\.setOutput\('skip',prior\?'true':'false'\)/u);
+    assert.match(workflow, /AUTOMATION_CLOUD_SCHEDULER_DRY_RUN != 'true'/u);
+    assert.match(workflow, /inputs\.cycle_attempt == '1' \|\| inputs\.cycle_attempt == '2' \|\| inputs\.cycle_attempt == '3'/u);
   }
-  // SIME conserva la recuperación manual (owner + recovery flag + confirmación) y
-  // el ciclo automático exige el gate nuevo, owner y el flag diario.
+  assert.match(daily, /daily-production-source-writes-\$\{\{ github\.event_name == 'schedule' && 'schedule' \|\| inputs\.cycle_id != '' && 'automation' \|\| 'interactive' \}\}/u);
+  assert.match(daily, /queue: max/u);
   assert.match(daily, /inputs\.source == 'sime' && inputs\.confirm_sime_recovery && github\.actor_id == '296786704' && vars\.SIME_PRODUCTION_RECOVERY_ENABLED == 'true'/u);
-  assert.match(daily, /inputs\.source == 'sime' && inputs\.cycle_id != '' && github\.actor_id == '296786704' && vars\.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars\.DAILY_PRODUCTION_SIME_ENABLED == 'true'/u);
+  assert.match(daily, /contains\(format\(',\{0\},', vars\.AUTOMATION_CLOUD_SCHEDULER_SOURCES\), ',sime,'\)/u);
+  assert.match(daily, /!contains\(format\(',\{0\},', vars\.AUTOMATION_CLOUD_SCHEDULER_SOURCES\), ',sime,'\)/u);
   assert.match(daily, /DAILY_SCHEDULED_CYCLE: \$\{\{ inputs\.cycle_id \}\}/u);
-  assert.match(daily, /group: daily-production-source-writes-\$\{\{ github\.event_name == 'schedule' && 'schedule' \|\| inputs\.cycle_id != '' && 'automation' \|\| 'interactive' \}\}/u);
-  for (const cron of ["7 9 * * *", "7 10 * * *", "37 10 * * *"]) assert.match(daily, new RegExp(`- cron: '${cron.replace(/[*]/g, "\\*")}'`));
-  // Juntas conserva entorno, protección de rama y revisión de corrida previa.
+  for (const source of ["infd", "cenet"]) assert.ok(daily.includes(`!contains(format(',{0},', vars.AUTOMATION_CLOUD_SCHEDULER_SOURCES), ',${source},')`), source);
+  assert.match(daily, /actions: read/u);
   assert.match(juntas, /environment_name:'juntas-production'/u);
   assert.match(juntas, /SCHEDULE_REQUIRES_UNATTENDED_POLICY_APPROVAL/u);
+  assert.match(juntas, /const unattended=context\.eventName==='schedule'\|\|\(context\.eventName==='workflow_dispatch'&&\(process\.env\.CYCLE_ID\|\|''\)!==''\)/u);
   assert.match(juntas, /PREVIOUS_RUN_REQUIRES_REVIEW/u);
-  assert.match(juntas, /inputs\.cycle_id == '' \|\| github\.actor_id == '296786704' && vars\.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && vars\.JUNTAS_DAILY_ENABLED == 'true'/u);
-  // Noticias conserva el entorno manual revisado y usa el entorno diario sin revisores
-  // solo para schedule o ciclo automático; el grupo de concurrencia separa manual.
-  assert.match(news, /inputs\.cycle_id == '' \|\| \(github\.actor_id == '296786704' && vars\.AUTOMATION_CLOUD_SCHEDULER_ENABLED == 'true' && inputs\.dry_run == false\)/u);
+  assert.match(juntas, /const prior=history\.workflow_runs\.find\(r=>r\.id!==context\.runId&&r\.status==='completed'\)/u);
+  assert.match(juntas, /ACK_FAILED_RUN/u);
+  assert.match(juntas, /needs\.preflight\.outputs\.skip != 'true'/u);
+  assert.match(news, /daily-public-source-writes-\$\{\{ github\.event_name == 'schedule' && 'schedule' \|\| inputs\.cycle_id != '' && 'automation' \|\| 'interactive' \}\}/u);
   assert.match(news, /environment: \$\{\{ \(github\.event_name == 'schedule' \|\| inputs\.cycle_id != ''\) && 'news-production-daily' \|\| 'news-production' \}\}/u);
-  assert.match(news, /group: daily-public-source-writes-\$\{\{ github\.event_name == 'schedule' && 'schedule' \|\| inputs\.cycle_id != '' && 'automation' \|\| 'interactive' \}\}/u);
-  assert.match(news, /queue: max/u);
+  assert.match(news, /inputs\.dry_run == false/u);
 });
 
 test("el handler del Worker ejecuta el coordinador solo en */5, aísla errores y permanece pausado en mantenimiento", async () => {
@@ -169,10 +381,11 @@ test("el handler del Worker ejecuta el coordinador solo en */5, aísla errores y
     const handler = createScheduledHandler(async () => Response.json({ ok: true }), async (_controller: unknown, environment: { AUTOMATION_CLOUD_SCHEDULER_ENABLED?: string }) => {
       calls++;
       assert.equal(environment.AUTOMATION_CLOUD_SCHEDULER_ENABLED, "true");
-      return { status: "idle", dispatched: [] };
+      return { status: "complete", dispatched: [{ scheduleId: "sime", cycleId: "sime:2026-12-17T09:07Z", action: "complete", attempt: 1, runId: 77 }] };
     });
     assert.equal(await handler({ cron: "*/5 * * * *" }, { CRON_SECRET: "x", LEGACY_SYNC_PAUSED: "true", PUSH_DISPATCH_MODE: "worker", AUTOMATION_CLOUD_SCHEDULER_ENABLED: "true" }, { waitUntil() {} } as never), "push");
     assert.equal(calls, 1);
+    assert.equal(logs.some(line => line.includes("automation_scheduler_completed") && line.includes('"runId":77')), true);
     assert.equal(await handler({ cron: "1 * * * *" }, { CRON_SECRET: "x", LEGACY_SYNC_PAUSED: "true" }, {} as never), "retention");
     assert.equal(calls, 1);
     assert.equal(await handler({ cron: "*/5 * * * *" }, { CRON_SECRET: "x", DOCENTETUC_MAINTENANCE_MODE: "true" }, {} as never), "maintenance-paused");
