@@ -1,11 +1,14 @@
 name: INFoD read-only Turso lease probe
 on:
   workflow_dispatch:
+  push:
+    branches: [candidate/turso-stage7-consolidated-20261202]
+    paths: [.github/workflows/infd-turso-readonly-probe.yml]
 permissions:
   contents: read
 jobs:
   probe:
-    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' && github.event_name == 'workflow_dispatch'
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
     environment: turso-news-canary-turso-read
     timeout-minutes: 5
