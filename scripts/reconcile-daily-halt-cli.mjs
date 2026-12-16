@@ -35,6 +35,19 @@ export async function probeHaltEvidence({ fetcher = fetch, now = new Date() } = 
     identity: { id: privateTarget.id, name: privateTarget.name, host: privateTarget.host } };
 }
 
+export async function applyHaltReconciliation({ source, oldSha, newSha, prior, evidence, token, fetcher, now = new Date() }) {
+  if (!token) throw Error("RECONCILE_APPLY_INPUT_REQUIRED");
+  const oldStore = createDailyGitStore({ source, codeSha: oldSha, environment: "production", token, fetcher });
+  const nextStore = createDailyGitStore({ source, codeSha: newSha, environment: "production", token, fetcher });
+  const loaded = await oldStore.load();
+  // `loaded` is the Git CAS envelope; the reconciler validates the sealed state.
+  const proposal = prepareDailyHaltReconciliation({ previous: prior, current: loaded.state, source, oldSha, newSha, evidence, now });
+  // Validación explícita: estado actual con oldSha, propuesta reconciliada
+  // con newSha y relectura CAS posterior con newSha. No se omite ninguna.
+  const saved = await nextStore.save(loaded, proposal, { previousCodeSha: oldSha });
+  return { proposal, saved };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   // probe <output> | apply <source> <oldSha> <newSha> <priorLedger> <evidence> <output>
   const [mode, ...args] = process.argv.slice(2);
@@ -47,16 +60,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(JSON.stringify({ localOnly: true, evidence: output, leaseCount: evidence.leaseCount }));
     } else if (mode === "apply") {
       const [source, oldSha, newSha, priorPath, evidencePath, output] = args;
-      if (!process.env.GH_TOKEN || !priorPath || !evidencePath || !output) throw Error("RECONCILE_APPLY_INPUT_REQUIRED");
-      const oldStore = createDailyGitStore({ source, codeSha: oldSha, environment: "production", token: process.env.GH_TOKEN });
-      const nextStore = createDailyGitStore({ source, codeSha: newSha, environment: "production", token: process.env.GH_TOKEN });
-      const current = await oldStore.load();
+      if (!process.env.GH_TOKEN || !source || !oldSha || !newSha || !priorPath || !evidencePath || !output)
+        throw Error("RECONCILE_APPLY_INPUT_REQUIRED");
       const prior = JSON.parse(readFileSync(priorPath, "utf8"));
       const evidence = JSON.parse(readFileSync(evidencePath, "utf8"));
-      const proposal = prepareDailyHaltReconciliation({ previous: prior, current, source, oldSha, newSha, evidence });
-      // Validación explícita: estado actual con oldSha, propuesta reconciliada
-      // con newSha y relectura CAS posterior con newSha. No se omite ninguna.
-      const saved = await nextStore.save(current, proposal, { previousCodeSha: oldSha });
+      const { proposal, saved } = await applyHaltReconciliation({ source, oldSha, newSha, prior, evidence,
+        token: process.env.GH_TOKEN });
       writeFileSync(output, JSON.stringify(proposal) + "\n", { flag: "wx" });
       console.log(JSON.stringify({ applied: true, source, generation: saved.state.data.generation, checksum: proposal.sha256 }));
     } else throw Error("RECONCILE_ACTION_INVALID");
