@@ -8,6 +8,7 @@ import {
   WEATHER_CACHE_VERSION,
   type HomeWeather,
 } from "@/lib/weather";
+import { msUntilNextClockTick } from "@/lib/tucuman-clock";
 
 export type HomeWeatherState = {
   weather: HomeWeather | null;
@@ -125,23 +126,76 @@ export function useHomeWeather(): HomeWeatherState {
 
 let clockNow = 0;
 let clockTimer: number | null = null;
+let clockEventsBound = false;
 const clockListeners = new Set<() => void>();
+
+function notifyClock() {
+  for (const current of clockListeners) current();
+}
+
+function refreshClock() {
+  const next = Date.now();
+  if (next !== clockNow) {
+    clockNow = next;
+    notifyClock();
+  }
+}
+
+function scheduleClock() {
+  if (typeof window === "undefined" || !clockListeners.size) return;
+  if (clockTimer !== null) window.clearTimeout(clockTimer);
+  clockTimer = window.setTimeout(() => {
+    clockTimer = null;
+    refreshClock();
+    scheduleClock();
+  }, msUntilNextClockTick(Date.now()));
+}
+
+function resyncClock() {
+  refreshClock();
+  scheduleClock();
+}
+
+function onClockVisibilityChange() {
+  if (document.visibilityState === "visible") resyncClock();
+}
+function onClockPageShow() { resyncClock(); }
+function onClockFocus() { resyncClock(); }
+
+function bindClockEvents() {
+  if (clockEventsBound || typeof window === "undefined") return;
+  clockEventsBound = true;
+  document.addEventListener("visibilitychange", onClockVisibilityChange);
+  window.addEventListener("pageshow", onClockPageShow);
+  window.addEventListener("focus", onClockFocus);
+}
+
+function unbindClockEvents() {
+  if (!clockEventsBound || typeof window === "undefined") return;
+  clockEventsBound = false;
+  document.removeEventListener("visibilitychange", onClockVisibilityChange);
+  window.removeEventListener("pageshow", onClockPageShow);
+  window.removeEventListener("focus", onClockFocus);
+}
 
 function subscribeClock(listener: () => void) {
   clockListeners.add(listener);
-  if (!clockTimer) {
+  if (clockListeners.size === 1) {
     clockNow = Date.now();
-    queueMicrotask(listener);
-    clockTimer = window.setInterval(() => {
-      clockNow = Date.now();
-      for (const current of clockListeners) current();
-    }, 30_000);
+    bindClockEvents();
+    queueMicrotask(() => { for (const current of clockListeners) current(); });
+    scheduleClock();
+  } else {
+    refreshClock();
   }
   return () => {
     clockListeners.delete(listener);
-    if (!clockListeners.size && clockTimer) {
-      window.clearInterval(clockTimer);
-      clockTimer = null;
+    if (!clockListeners.size) {
+      if (clockTimer !== null) {
+        window.clearTimeout(clockTimer);
+        clockTimer = null;
+      }
+      unbindClockEvents();
       clockNow = 0;
     }
   };

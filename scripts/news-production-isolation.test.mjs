@@ -263,7 +263,18 @@ test('News workflow keeps the guarded production schedule and a closed worker', 
   assert.match(yaml, /github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/);
   assert.match(yaml, /ref: \$\{\{ vars\.NEWS_PRODUCTION_APPROVED_SHA \}\}/);
   assert.match(yaml, /NEWS_PRODUCTION_APPROVED_SHA/);
-  assert.match(yaml, /daily-public-source-writes/);
+  // Separar el grupo por evento evita que un despacho manual esperando revisión
+  // del entorno bloquee las ejecuciones programadas.
+  assert.match(yaml, /group: daily-public-source-writes-\$\{\{ github\.event_name \}\}/);
+  assert.match(yaml, /cancel-in-progress: false/);
+  assert.match(yaml, /queue: max/);
+  assert.match(yaml, /NODE_EXTRA_CA_CERTS: \$\{\{ github\.workspace \}\}\/config\/zerossl-rsa-dv-ssl-ca-2\.pem/);
+  // Otros importadores conservan su exclusión propia y no comparten este grupo.
+  for (const other of ["daily-production-sources.yml", "juntas-maintenance-production.yml", "comunicados-daily-production.yml"]) {
+    const otherYaml = readFileSync(new URL(`../.github/workflows/${other}`, import.meta.url), "utf8");
+    assert.match(otherYaml, /group: daily-production-source-writes/);
+    assert.doesNotMatch(otherYaml, /daily-public-source-writes/);
+  }
   assert.doesNotMatch(yaml, /news-candidates\.yml/);
   const config = JSON.parse(readFileSync(new URL('../wrangler.news-production.json', import.meta.url), 'utf8'));
   assert.equal(config.name, 'docentetuc-news-production-1-2');

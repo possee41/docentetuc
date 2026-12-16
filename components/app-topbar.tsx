@@ -7,9 +7,8 @@ import { BookOpen, CalendarDays, CloudSun, Compass, Home, MessagesSquare, Newspa
 import { refreshHomeWeather, useHomeWeather, useWeatherClock } from "@/components/home-weather-store";
 import { WeatherDetailContent, WeatherDetailsModal } from "@/components/weather-detail";
 import { isDaylightTucuman, weatherIcon } from "@/lib/weather";
+import { formatTucumanDate, formatTucumanTime } from "@/lib/tucuman-clock";
 import type { AppView } from "@/lib/app-navigation";
-
-const TZ = "America/Argentina/Tucuman";
 
 const topNavigation: [AppView, string, typeof Home][] = [
   ["inicio", "Inicio", Home],
@@ -19,14 +18,6 @@ const topNavigation: [AppView, string, typeof Home][] = [
   ["padrones", "Padrones", BookOpen],
   ["comunidad", "Comunidad", MessagesSquare],
 ];
-
-function tucumanDate(now: Date) {
-  const raw = new Intl.DateTimeFormat("es-AR", { weekday: "short", day: "numeric", month: "short", timeZone: TZ }).format(now);
-  return raw.charAt(0).toUpperCase() + raw.slice(1);
-}
-function tucumanTime(now: Date) {
-  return new Intl.DateTimeFormat("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: TZ }).format(now);
-}
 
 export function TopbarBrand({ onHome }: { onHome: () => void }) {
   return <button type="button" className="topbar-brand" onClick={onHome} aria-label="Ir a Inicio">
@@ -64,9 +55,9 @@ export function TopbarContext() {
         {error && !weather && <p className="weather-detail-note">Podés reintentar cuando recuperes conexión.</p>}
       </WeatherDetailsModal>
     </div>
-    <div className="topbar-clock">
-      <span className="topbar-clock-date">{now ? tucumanDate(now) : "Tucumán"}</span>
-      <strong>{now ? `${tucumanTime(now)} h` : "--:-- h"}</strong>
+    <div className="topbar-clock" role="timer" aria-label="Fecha y hora actual en Tucumán" aria-live="off" title="Hora actual de Tucumán">
+      <span className="topbar-clock-date">{now ? formatTucumanDate(now) : "Tucumán"}</span>
+      <strong>{now ? <time dateTime={now.toISOString()}>{`${formatTucumanTime(now)} h`}</time> : "--:-- h"}</strong>
     </div>
   </div>;
 }

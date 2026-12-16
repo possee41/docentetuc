@@ -2,12 +2,10 @@
 
 import { useEffect, useId } from "react";
 import { createPortal } from "react-dom";
-import { Clock3, MapPin, RefreshCw, X } from "lucide-react";
+import { MapPin, RefreshCw, X } from "lucide-react";
 import {
-  formatWeatherTime,
   isDaylightTucuman,
   WEATHER_CACHE_MS,
-  weatherAgeLabel,
   weatherIcon,
   type HomeWeather,
 } from "@/lib/weather";
@@ -51,7 +49,6 @@ export function WeatherDetailContent({ weather, fetchedAt, now, onRefresh, refre
     </div>;
   }
 
-  const effectiveNow = now || Date.parse(weather.observedAt);
   const isDay = now ? isDaylightTucuman(now) : weather.isDay;
   const observation = weather.source.kind === "observation";
   const cacheStale = fetchedAt !== null && now > 0 && now - fetchedAt >= WEATHER_CACHE_MS;
@@ -76,10 +73,6 @@ export function WeatherDetailContent({ weather, fetchedAt, now, onRefresh, refre
         <dd>{weather.location.latitude.toFixed(4)}, {weather.location.longitude.toFixed(4)}</dd>
       </div>
       <div>
-        <dt>{observation ? "Hora de la observación" : "Hora de la estimación"}</dt>
-        <dd><Clock3 className="size-3" aria-hidden="true" /> <time dateTime={weather.observedAt}>{formatWeatherTime(weather.observedAt)}</time> · {weatherAgeLabel(weather.observedAt, effectiveNow)}</dd>
-      </div>
-      <div>
         <dt>Fuente</dt>
         <dd>{weather.source.name}{weather.source.station ? ` · ${weather.source.station}` : ""}</dd>
       </div>
@@ -95,11 +88,8 @@ export function WeatherDetailContent({ weather, fetchedAt, now, onRefresh, refre
         <dd>{weather.source.grid.latitude.toFixed(3)}, {weather.source.grid.longitude.toFixed(3)}</dd>
       </div>}
       {fetchedAt !== null && <div>
-        <dt>Última consulta</dt>
-        <dd>
-          <time dateTime={new Date(fetchedAt).toISOString()}>{formatWeatherTime(fetchedAt)}</time>
-          {cacheStale ? " · copia local desactualizada" : " · dato vigente en este dispositivo"}
-        </dd>
+        <dt>Estado del dato</dt>
+        <dd>{cacheStale ? "Copia local desactualizada" : "Dato vigente en este dispositivo"}</dd>
       </div>}
     </dl>
     {!observation && <p className="weather-detail-warning">Es una estimación del modelo meteorológico; no es una observación confirmada.</p>}
@@ -141,7 +131,7 @@ export function WeatherDetailsModal({ open, onClose, children }: WeatherDetailsM
         </button>
         <header className="weather-dialog-head">
           <h2 id={titleId}>Clima de referencia</h2>
-          <p id={descriptionId}>San Miguel de Tucumán, Tucumán · fuente, hora y antigüedad del dato</p>
+          <p id={descriptionId}>San Miguel de Tucumán, Tucumán · fuente y condición del dato</p>
         </header>
         {children}
       </section>

@@ -7,7 +7,7 @@ import { refreshHomeWeather, useHomeWeather, useWeatherClock } from "@/component
 import { WeatherDetailContent, WeatherDetailsModal } from "@/components/weather-detail";
 import { ArrowRight, ChevronLeft, ChevronRight, CloudSun } from "lucide-react";
 import { sectionUrl } from "@/lib/app-navigation";
-import { formatWeatherTime, isDaylightTucuman, weatherIcon } from "@/lib/weather";
+import { isDaylightTucuman, weatherIcon } from "@/lib/weather";
 import type { PublicNewsItem } from "@/lib/public-news";
 
 export function HomeBannerContext({ active = true }: { active?: boolean }) {
@@ -33,7 +33,7 @@ export function HomeBannerContext({ active = true }: { active?: boolean }) {
         <span className="home-hero-weather-copy">
           <strong>{weather ? `${weather.temperature} °C · ${weather.condition}` : loading ? "-- °C · Consultando clima…" : "-- °C · Clima no disponible"}</strong>
           <small>{weather
-            ? `${model ? "Estimación · no confirmada" : "Observación"} · ${weather.location.name} · ${formatWeatherTime(weather.observedAt)}`
+            ? `${model ? "Estimación · no confirmada" : "Observación"} · ${weather.location.name}`
             : "San Miguel de Tucumán · referencia fija"}</small>
         </span>
       </button>
@@ -55,7 +55,7 @@ export function HomeHeroBackdrop() {
   const isDay = now ? isDaylightTucuman(now) : Boolean(weather?.isDay);
   const sceneWeather = weather?.scene ?? "clear";
   const sceneLabel = weather
-    ? `${weather.source.kind === "model" ? "EST." : "OBS."} ${formatWeatherTime(weather.observedAt)}`
+    ? weather.source.kind === "model" ? "ESTIMACIÓN" : "OBSERVACIÓN"
     : "CLIMA NO DISPONIBLE";
 
   return <div className="home-hero-scene" data-weather={sceneWeather} data-daylight={isDay ? "day" : "night"} aria-hidden="true">

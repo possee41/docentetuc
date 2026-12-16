@@ -1011,6 +1011,12 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 @media (max-width: 380px) {
   .mobile-nav { inset-inline: .35rem; }
   .home-hero-greeting { font-size: 1.7rem; }
+  .topbar-main { gap: .3rem; }
+  .topbar-brand-icon { width: 2.2rem; height: 2.2rem; }
+  .topbar-icon-button { width: 2.25rem; height: 2.25rem; }
+  .topbar-clock { padding-inline: .42rem; }
+  .topbar-clock-date { font-size: .5rem; }
+  .topbar-clock strong { font-size: .88rem; }
 }
 
 /* ---------------- Accesibilidad del movimiento ---------------- */
@@ -1176,8 +1182,8 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 .topbar-weather-copy small { color: var(--text-muted); font-size: .56rem; font-weight: 700; }
 .topbar-location { color: var(--text-secondary); font-size: .56rem; font-weight: 800; }
 .topbar-clock { display: grid; gap: .02rem; padding-inline: .8rem; text-align: center; }
-.topbar-clock-date { color: var(--text-secondary); font-size: .58rem; font-weight: 750; }
-.topbar-clock strong { color: var(--text-primary); font-size: 1.05rem; font-weight: 850; letter-spacing: -.04em; line-height: 1; }
+.topbar-clock-date { color: var(--text-secondary); font-size: .58rem; font-weight: 750; white-space: nowrap; }
+.topbar-clock strong { color: var(--text-primary); font-size: 1.05rem; font-weight: 850; letter-spacing: -.04em; line-height: 1; white-space: nowrap; }
 [data-theme="dark"] .topbar-weather, [data-theme="dark"] .topbar-clock { border-color: rgb(203 184 255 / .18); background: rgb(30 20 48 / .62); }
 [data-theme="dark"] .topbar-weather-icon { color: #ffd9b3; background: rgb(243 167 111 / .16); }
 .topbar-subbar { display: flex; min-width: 0; align-items: center; gap: .75rem; }
@@ -1285,7 +1291,10 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
 .account-brand-logo { display: block; width: auto; max-width: 100%; height: 3rem; object-fit: contain; }
 
 @media (max-width: 1180px) {
-  .topbar-context { display: none; }
+  /* La hora actual de Tucumán permanece visible en tablets, móviles y PWA; el clima compacto pasa al resto de la interfaz. */
+  .topbar-context { display: flex; }
+  .topbar-context .topbar-weather-wrap { display: none; }
+  .topbar-clock { padding-inline: .65rem; }
 }
 @media (max-width: 1100px) {
   .topbar-search, .topbar-section-search { display: none; }
@@ -1298,6 +1307,9 @@ body, .app-background, .app-topbar, .mobile-nav, .dt-card, .home-hero, .home-sho
   .topbar-brand-icon { display: block; }
   .topbar-actions { gap: .25rem; }
   .topbar-icon-button { width: 2.45rem; height: 2.45rem; }
+  .topbar-clock { padding: .28rem .55rem; }
+  .topbar-clock-date { font-size: .54rem; }
+  .topbar-clock strong { font-size: .95rem; }
   .topbar-install { display: none; }
   .daily-home { gap: .7rem; }
   .home-hero { min-height: 25.5rem; margin-inline: -.8rem; border-radius: 0 0 2rem 2rem; }
