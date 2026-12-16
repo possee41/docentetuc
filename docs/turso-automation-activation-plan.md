@@ -109,3 +109,42 @@ Matriz de mecanismos en `config/runtime-publication-mechanisms.json`:
 
 Nunca registrar tokens, endpoints de suscripción push ni datos privados en
 artefactos o logs. No activar otros cron como efecto lateral de un despliegue.
+
+## Rollback de Workers y coherencia de runtimes
+
+- La referencia web productiva vigente al preparar el planificador es la
+  versión Cloudflare **#196** `8d7094ae-3990-46d3-9ecf-0df7b86f3f71`, deployment
+  `ae17213b-b002-47fd-8093-df240dd23948`, SHA
+  `e90192b0bfa702c8df7321a64cefbb4a62d3233a`. Incluye las correcciones SIME
+  publicadas y **preserva el reloj, clima, Noticias y bindings existentes**.
+- **No utilizar automáticamente la versión #195**
+  (`3d4d9c2c-b990-4831-b7e1-d00e6b036498`, deployment
+  `ed17bbf3-df0c-4adf-a7ef-593c7329ba76`) como baseline de rollback del
+  planificador: perdería las correcciones SIME publicadas. Antes de cualquier
+  activación futura, registrar la versión/deployment inmediatamente anterior y
+  promocionar únicamente una versión explícitamente elegida que conserve las
+  correcciones publicadas.
+- Para suspender el planificador, primero retirar el flag o la fuente de
+  `AUTOMATION_CLOUD_SCHEDULER_ENABLED`/`AUTOMATION_CLOUD_SCHEDULER_SOURCES`
+  para restaurar los crons nativos; esto no cambia el Worker ni la web. Sólo si
+  se requiere rollback de código, promocionar con config temporal `keep_vars`
+  la versión previamente registrada y verificar deployment al 100 %, handlers,
+  bindings, variables y crons sin cambios. No usar `--force` ni sincronizar
+  variables no versionadas.
+- **Coherencia de runtime en todo rollback:** cualquier cambio de una variable
+  `*_APPROVED_SHA`, hacia adelante o hacia atrás, debe pasar por
+  `scripts/preflight-runtime-publication.mjs`. Para SIME, INFoD, CeNET y
+  Noticias, si el `codeSha` del ledger no coincide con el SHA aprobado, primero
+  debe ejecutarse la transición CAS autorizada
+  (`scripts/apply-daily-runtime-transition.mjs apply <source> <oldSha> <newSha>
+  proposal.json`; para ledger suspendido, la reconciliación correspondiente) y
+  sólo después actualizar la variable. Nunca revertir únicamente la variable
+  dejando el ledger en otro SHA: el importador fallará cerrado con
+  `DAILY_STATE_INVALID`/`LEDGER_RUNTIME_TRANSITION_REQUIRED`.
+- Juntas y Comunicados usan checkpoints Turso sin `codeSha` persistido: su
+  rollback exige revisar compatibilidad de esquema/lease y conservar
+  `PREVIOUS_RUN_REQUIRES_REVIEW` y el entorno protegido. FDCI mantiene su
+  control separado y no se modifica desde esta secuencia.
+- Un rollback de código no borra ni reinicia ledgers, colas, confirmaciones,
+  checkpoints ni datos Turso. No ejecutar migraciones, SQL destructivo ni
+  restauraciones automáticas como parte del rollback del planificador.
