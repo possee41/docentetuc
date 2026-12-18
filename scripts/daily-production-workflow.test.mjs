@@ -32,3 +32,12 @@ test("un SHA ausente no habilita ninguna ejecución", () => {
   assert.match(workflow, /approved !== process\.env\.DAILY_APPROVED_SHA/);
   assert.match(workflow, /approved !== process\.env\.IMPORT_GATEWAY_APPROVED_SHA/);
 });
+
+test("los workflows Turso coordinados no dependen del freeze de migración D1", () => {
+  for (const name of ["daily-production-sources.yml", "juntas-maintenance-production.yml", "news-discovery.yml"]) {
+    const content = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+    assert.equal(content.includes("D1_TURSO_MIGRATION_FREEZE"), false, name);
+  }
+  const legacyD1 = readFileSync(new URL("../.github/workflows/fdci-import.yml", import.meta.url), "utf8");
+  assert.match(legacyD1, /vars\.D1_TURSO_MIGRATION_FREEZE == 'false' && vars\.D1_TURSO_MIGRATION_FREEZE != 'true'/);
+});
