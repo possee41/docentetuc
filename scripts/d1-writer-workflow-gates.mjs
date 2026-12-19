@@ -1,13 +1,15 @@
 const WORKFLOW_JOBS = Object.freeze({
   "cenet-import.yml": ["import"], "comunicados-daily-production.yml": ["preflight"],
-  "daily-production-sources.yml": ["sync"], "fdci-gateway-import.yml": ["import"],
   "fdci-import.yml": ["import"], "fdci-static-catalog-pilot.yml": ["synthetic"],
   "infd-import.yml": ["import"], "juntas-import.yml": ["import"],
-  "juntas-maintenance-production.yml": ["preflight"], "materialize-notifications.yml": ["materialize"],
-  "news-discovery.yml": ["canary", "production"], "notices-reminders.yml": ["reminders"],
+  "materialize-notifications.yml": ["materialize"],
   "push-dispatch-external.yml": ["dispatch"], "sime-import.yml": ["import"],
   "turso-news-canary.yml": ["transfer-page"],
 });
+export const TURSO_SOURCE_WORKFLOWS = Object.freeze([
+  "daily-production-sources.yml", "fdci-gateway-import.yml", "juntas-maintenance-production.yml",
+  "news-discovery.yml", "notices-reminders.yml",
+]);
 export const D1_WRITER_WORKFLOW_JOBS = WORKFLOW_JOBS;
 export const D1_WRITER_WORKFLOWS = Object.freeze(Object.keys(WORKFLOW_JOBS));
 export const ACTIVE_RUN_STATUSES = Object.freeze(["queued", "in_progress", "waiting", "requested", "pending"]);

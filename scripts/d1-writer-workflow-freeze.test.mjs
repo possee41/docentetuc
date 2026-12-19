@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { D1_WRITER_WORKFLOWS, hasD1WriterWorkflowFreezeGate } from "./d1-writer-workflow-gates.mjs";
+import { D1_WRITER_WORKFLOWS, TURSO_SOURCE_WORKFLOWS, hasD1WriterWorkflowFreezeGate } from "./d1-writer-workflow-gates.mjs";
 
-test("todos los workflows de escritura no migratoria obedecen el freeze global", async () => {
+test("todos los workflows de escritura D1 no migratoria obedecen el freeze global", async () => {
   for (const file of D1_WRITER_WORKFLOWS) {
     const source = await readFile(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
     assert.equal(hasD1WriterWorkflowFreezeGate(source, file), true, `${file} must gate writer job conditions while freeze is active`);
+  }
+});
+
+test("los workflows Turso activos no dependen del freeze de D1", async () => {
+  for (const file of TURSO_SOURCE_WORKFLOWS) {
+    const source = await readFile(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+    assert.equal(source.includes("D1_TURSO_MIGRATION_FREEZE"), false, `${file} writes Turso and must keep running with D1 frozen`);
   }
 });
 

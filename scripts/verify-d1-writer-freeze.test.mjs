@@ -27,7 +27,7 @@ function fetcher({ busy = false, busyStatus = "in_progress", malformedStatus = n
       }
       if (url.includes("/contents/.github/workflows/")) {
         const file = url.split("/contents/.github/workflows/")[1].split("?")[0];
-        return new Response(workflowSource(file, missingWorkflowGate && file === "daily-production-sources.yml"), { status: 200 });
+        return new Response(workflowSource(file, missingWorkflowGate && file === "fdci-import.yml"), { status: 200 });
       }
       if (url.includes("/rules/branches/")) {
         if (denyBranchProtection) return Response.json({ message: "forbidden" }, { status: 403 });
