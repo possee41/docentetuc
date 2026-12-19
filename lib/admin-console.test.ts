@@ -370,7 +370,7 @@ test("Android y monetización futura informan límites y no simulan funciones ac
 test("ruta de datos exige administrador y expone todas las áreas nuevas", () => {
   const route = readFileSync(new URL("../app/api/admin/data/route.ts", import.meta.url), "utf8");
   assert.ok(route.indexOf("await authorizedAdmin(request)") < route.indexOf('section === "overview"'));
-  for (const section of ["overview", "directory", "opportunities", "trainings", "sources", "notifications", "ai", "android", "monetization", "infrastructure", "security", "dashboard", "users", "publications", "sync", "config"]) {
+  for (const section of ["overview", "growth", "directory", "opportunities", "trainings", "sources", "notifications", "ai", "android", "monetization", "infrastructure", "security", "dashboard", "users", "publications", "sync", "config"]) {
     assert.ok(route.includes(`section === "${section}"`), `Falta la sección ${section}`);
   }
   for (const legacy of ["adminDashboard", "adminUsers", "adminPublications", "adminSyncStatus", "adminConfiguration"]) {
@@ -387,11 +387,12 @@ test("panel Admin 1.0 conserva módulos, navegación agrupada, tema y avisos rea
   assert.match(panel, /section === "news" && <NewsAdminPanel \/>/);
   assert.match(panel, /<CommunityAdminPanel embedded \/>/);
   assert.match(panel, /docentetuc-logo-dark\.webp/);
-  for (const label of ["Resumen general", "Usuarios", "Oportunidades docentes", "Capacitaciones", "Noticias", "Avisos de Inicio",
+  for (const label of ["Resumen general", "Estadísticas y crecimiento", "Usuarios", "Oportunidades docentes", "Capacitaciones", "Noticias", "Avisos de Inicio",
     "Comunidad", "Fuentes y automatizaciones", "Notificaciones", "IA", "Android", "Monetización futura", "Infraestructura y consumo", "Seguridad y configuración"]) {
     assert.ok(panel.includes(label), `Falta el área ${label}`);
   }
   assert.match(panel, /aria-pressed=\{preference === value\}/);
+  assert.ok(panel.includes("DocenteTuc Admin 3.0"));
   assert.ok(sections.includes("No existe una interfaz para enviar notificaciones masivas"));
   assert.ok(sections.includes("No hay cobros, planes comerciales definitivos ni integraciones de pago activas"));
   assert.ok(sections.includes("Diagnóstico técnico"));
@@ -399,6 +400,48 @@ test("panel Admin 1.0 conserva módulos, navegación agrupada, tema y avisos rea
   assert.ok(css.includes("[data-theme=\"dark\"] .dt-admin"));
   assert.ok(css.includes("@media (max-width: 960px)"));
   assert.equal(/^\s*body\s*\{/m.test(css), false);
+});
+
+test("Estadísticas y crecimiento separa cuentas, perfiles, instalaciones y métricas no disponibles", () => {
+  const sections = readFileSync(new URL("../components/admin/admin-sections.tsx", import.meta.url), "utf8");
+  const growth = readFileSync(new URL("../lib/admin-growth.ts", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("../components/admin-panel.tsx", import.meta.url), "utf8");
+  for (const marker of [
+    "Estadísticas y crecimiento", "Cuentas registradas", "no administradoras", "no se etiquetan automáticamente como docentes",
+    "Altas últimos 7 días", "Altas últimos 30 días", "Cuentas con sesión no vencida", "no equivale a usuarios activos",
+    "Perfiles personalizados", "Perfiles automáticos vacíos", "Instalaciones vinculadas", "Credenciales de instalación",
+    "no son descargas ni personas", "Suscripciones activas", "Plataforma aproximada", "Despacho de notificaciones",
+    "No disponible", "No se implementó seguimiento nuevo de visitantes",
+  ]) assert.ok(sections.includes(marker), `Falta el marcador de crecimiento: ${marker}`);
+  for (const marker of ["Visitantes únicos", "Visitantes anónimos únicos", "Cuentas activas diarias, semanales y mensuales", "Personas alcanzadas por push"]) {
+    assert.ok(growth.includes(marker), `Falta el motivo no disponible: ${marker}`);
+  }
+  for (const obsolete of ["Perfil docente completo", "Sin perfil docente", "Perfiles docentes"]) assert.equal(sections.includes(obsolete), false, `No debe conservarse el texto engañoso: ${obsolete}`);
+  assert.match(panel, /section === "growth" && <GrowthSection \/>/);
+  assert.equal(panel.includes("DocenteTuc Admin 1.0"), false);
+});
+
+test("fechas mixtas no rompen sesiones ni altas y el directorio ordena por fecha normalizada", async () => {
+  const { raw, database } = fixture();
+  try {
+    raw.prepare('UPDATE "user" SET createdAt=? WHERE email=?').run(Date.parse("2026-12-12T10:00:00.000Z"), "admin@example.invalid");
+    raw.prepare("UPDATE session SET expiresAt=? WHERE id='s1'").run(Date.parse("2026-12-20T10:00:00.000Z"));
+    raw.prepare('INSERT INTO "session" VALUES(?,?,?,?)').run("s3", USER, Date.parse("2026-12-21T10:00:00.000Z"), "token");
+    const directory = await adminUsersDirectory(database, "", NOW);
+    assert.equal(directory.stats.activeSessions, 2);
+    assert.equal(directory.stats.activeSessionRows, 2);
+    assert.equal(directory.stats.last7, 2);
+    assert.equal(directory.stats.last30, 2);
+    assert.equal(directory.items[0].email, "admin@example.invalid");
+    assert.equal(directory.items[1].email, "docente@example.invalid");
+    assert.equal(directory.items[1].profileKind, "personalized");
+    assert.equal(directory.items[0].profileKind, "none");
+    assert.equal(directory.items.find((item) => item.email === "docente@example.invalid")?.hasNonExpiredSession, true);
+    const overview = await adminConsoleOverview(database, database, {}, NOW);
+    assert.equal(overview.counts.users, 2);
+    assert.equal(overview.counts.activeSessions, 2);
+    forbidden({ directory, overview });
+  } finally { raw.close(); }
 });
 
 test("fuentes distingue Juntas parciales, registros históricos, estáticos y frescura diaria", async () => {

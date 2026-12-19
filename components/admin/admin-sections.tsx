@@ -35,6 +35,7 @@ type OverviewData = {
     communityPosts: number; communityComments: number; openReports: number; pendingPreModeration: number;
     newsPublished: number; newsCandidates: number; newsApproved: number; newsRejected: number; newsArchived: number;
     activeNotices: number; pushSubscriptionsActive: number; savedPublications: number; manualEvents: number;
+    personalizedProfiles: number; automaticProfiles: number;
   };
   opportunities: { total: number; sime: { total: number; active: number; toReview: number }; acts: { total: number; current: number };
     calls: { total: number; active: number }; padrones: { total: number }; comunicados: { total: number };
@@ -86,8 +87,8 @@ export function OverviewSection({ onNavigate }: { onNavigate: Navigate }) {
     </SectionHeader>
 
     <div className="dt-admin-metrics dt-admin-metrics-6">
-      <Metric label="Usuarios registrados" value={formatNumber(data.counts.users)} hint={`${formatNumber(data.counts.activeSessions)} con sesión vigente`} />
-      <Metric label="Perfiles docentes" value={formatNumber(data.counts.profiles)} hint={`${formatNumber(data.counts.publicProfiles)} perfiles públicos · ${formatNumber(data.counts.linkedInstallations)} instalaciones vinculadas`} />
+      <Metric label="Cuentas registradas" value={formatNumber(data.counts.users)} hint={`${formatNumber(data.counts.activeSessions)} con sesión no vencida · no equivale a usuarios activos`} />
+      <Metric label="Perfiles creados" value={formatNumber(data.counts.profiles)} hint={`${formatNumber(data.counts.personalizedProfiles)} personalizados · ${formatNumber(data.counts.automaticProfiles)} automáticos · ${formatNumber(data.counts.publicProfiles)} públicos`} />
       <Metric label="Oportunidades vigentes" value={formatNumber(activeOpportunities)} hint={`${formatNumber(data.opportunities.sime.total + data.opportunities.acts.total + data.opportunities.calls.total)} documentos de SIME, actos y llamados`} tone={activeOpportunities > 0 ? "ok" : "neutral"} />
       <Metric label="Capacitaciones vigentes" value={formatNumber(data.trainings.active)} hint={`${formatNumber(data.trainings.total)} registradas · ${formatNumber(data.trainings.unknown)} sin fecha confirmada`} />
       <Metric label="Noticias publicadas" value={formatNumber(data.counts.newsPublished)} hint={`${formatNumber(data.counts.newsCandidates)} candidatas · ${formatNumber(data.counts.newsApproved)} aprobadas sin publicar`} />
@@ -166,12 +167,131 @@ export function OverviewSection({ onNavigate }: { onNavigate: Navigate }) {
   </>;
 }
 
+type GrowthBucket = { total: number; automatic: number; personalized: number };
+type GrowthData = {
+  generatedAt: string;
+  accounts: { total: number; admins: number; nonAdminAccounts: number; last7Days: number; last30Days: number;
+    withGoogleAccount: number; withPrivateProfile: number; withPersonalizedProfile: number; withAutomaticProfile: number;
+    withoutPrivateProfile: number; withPublicProfile: number; withLinkedInstallation: number };
+  sessions: { totalRows: number; usersWithAnySession: number; nonExpiredRows: number;
+    accountsWithNonExpiredSession: number; note: string };
+  profiles: { total: number; personalized: number; automatic: number; withTrainingAlerts: number;
+    buckets: { account: GrowthBucket; linkedSource: GrowthBucket; deviceWithCredential: GrowthBucket;
+      deviceWithoutCredential: GrowthBucket; other: GrowthBucket } };
+  installations: { linkedInstallations: number; linkedAccounts: number; linkedDevices: number;
+    accountsWithMultipleLinks: number; installationCredentials: number; credentialsWithProfile: number;
+    credentialsWithoutProfile: number; deviceProfilesWithoutCredential: number; note: string };
+  push: { activeSubscriptions: number; totalSubscriptions: number; activeDevices: number; activeAccounts: number;
+    activeDeviceProfiles: number; activeWithoutCredential: number;
+    platform: { android: number; ios: number; desktop: number; unknown: number };
+    dispatchMode: string; note: string };
+  unavailable: { activity: Record<string, null>; reasons: { key: string; label: string; reason: string }[] };
+  notes: string[];
+};
+
+export function GrowthSection() {
+  const { data, loading, error, reload } = useAdminSection<GrowthData>("growth");
+  if (loading && !data) return <><SectionHeader title="Estadísticas y crecimiento" description="Indicadores administrativos separados por cuentas, perfiles, instalaciones y suscripciones." loading={loading} /><LoadingMessage /></>;
+  if (error && !data) return <><SectionHeader title="Estadísticas y crecimiento" description="Indicadores administrativos separados por cuentas, perfiles, instalaciones y suscripciones." /><ErrorMessage message={error} /></>;
+  if (!data) return null;
+  const linkedPercent = data.accounts.total > 0 ? Math.round((data.installations.linkedAccounts / data.accounts.total) * 100) : 0;
+  const bucketLabels: [keyof GrowthData["profiles"]["buckets"], string][] = [
+    ["account", "Cuenta registrada"],
+    ["linkedSource", "Fuente de instalación vinculada (duplicado técnico)"],
+    ["deviceWithCredential", "Dispositivo con credencial (sin vincular)"],
+    ["deviceWithoutCredential", "Dispositivo histórico sin credencial"],
+    ["other", "Otros"],
+  ];
+  const unavailableOrder = ["uniqueVisitors", "anonymousVisitors", "activeAccounts", "platform", "pushPeople"];
+  const unavailableReasons = [...data.unavailable.reasons].sort((a, b) => unavailableOrder.indexOf(a.key) - unavailableOrder.indexOf(b.key));
+  return <>
+    <SectionHeader title="Estadísticas y crecimiento" description="Indicadores administrativos separados por cuentas registradas, perfiles, instalaciones y suscripciones. Solo lectura; las métricas sin fuente fiable se muestran como No disponible." generatedAt={data.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <div className="dt-admin-metrics dt-admin-metrics-4">
+      <Metric label="Cuentas registradas" value={formatNumber(data.accounts.total)} hint={`${formatNumber(data.accounts.nonAdminAccounts)} no administradoras · ${formatNumber(data.accounts.admins)} administración`} />
+      <Metric label="Altas últimos 7 días" value={formatNumber(data.accounts.last7Days)} hint="Fechas mixtas normalizadas" />
+      <Metric label="Altas últimos 30 días" value={formatNumber(data.accounts.last30Days)} hint="Fechas mixtas normalizadas" />
+      <Metric label="Cuentas con sesión no vencida" value={formatNumber(data.sessions.accountsWithNonExpiredSession)} hint={`${formatNumber(data.sessions.nonExpiredRows)} sesiones · no equivale a usuarios activos`} tone="neutral" />
+    </div>
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Cuentas registradas" description="Cuentas de autenticación. Las cuentas no administradoras no se clasifican automáticamente como docentes.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Total de cuentas</p><p className="dt-admin-meta">Cuentas de autenticación con proveedor Google.</p></div><strong>{formatNumber(data.accounts.total)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Administración</p><p className="dt-admin-meta">Cuentas con rol administrativo.</p></div><strong>{formatNumber(data.accounts.admins)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Otras cuentas</p><p className="dt-admin-meta">Cuentas no administradoras; no se etiquetan automáticamente como docentes.</p></div><strong>{formatNumber(data.accounts.nonAdminAccounts)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Con cuenta Google</p><p className="dt-admin-meta">Cuentas vinculadas al proveedor de autenticación.</p></div><strong>{formatNumber(data.accounts.withGoogleAccount)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Con perfil privado</p><p className="dt-admin-meta">{formatNumber(data.accounts.withPersonalizedProfile)} personalizados · {formatNumber(data.accounts.withAutomaticProfile)} automáticos vacíos.</p></div><strong>{formatNumber(data.accounts.withPrivateProfile)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Sin perfil privado</p><p className="dt-admin-meta">Cuentas registradas que todavía no abrieron o crearon su perfil privado.</p></div><strong>{formatNumber(data.accounts.withoutPrivateProfile)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Con perfil público</p><p className="dt-admin-meta">Identidad pública explícita; no es un directorio de usuarios.</p></div><strong>{formatNumber(data.accounts.withPublicProfile)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Con instalación vinculada</p><p className="dt-admin-meta">Cuentas con al menos una instalación vinculada.</p></div><strong>{formatNumber(data.accounts.withLinkedInstallation)}</strong></div>
+        </div>
+      </AdminCard>
+      <AdminCard title="Sesiones" description="Una sesión no vencida indica un registro de sesión vigente por 7 días; no demuestra actividad diaria ni identifica usuarios activos.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Filas de sesión</p><p className="dt-admin-meta">Registros históricos y vigentes de autenticación.</p></div><strong>{formatNumber(data.sessions.totalRows)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Cuentas con alguna sesión registrada</p><p className="dt-admin-meta">Cuentas distintas que alguna vez iniciaron sesión.</p></div><strong>{formatNumber(data.sessions.usersWithAnySession)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Sesiones no vencidas</p><p className="dt-admin-meta">Filas con vencimiento posterior al momento de referencia.</p></div><strong>{formatNumber(data.sessions.nonExpiredRows)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Cuentas con sesión no vencida</p><p className="dt-admin-meta">{data.sessions.note}</p></div><strong>{formatNumber(data.sessions.accountsWithNonExpiredSession)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Último acceso por cuenta</p><p className="dt-admin-meta">No se registra un último acceso confiable.</p></div><StatusBadge tone="neutral">No disponible</StatusBadge></div>
+        </div>
+      </AdminCard>
+    </div>
+    <AdminCard title="Perfiles" description="Se separan perfiles personalizados de los creados automáticamente. No se eliminan perfiles vacíos, duplicados técnicos ni registros históricos.">
+      <div className="dt-admin-metrics dt-admin-metrics-4">
+        <Metric label="Total de perfiles" value={formatNumber(data.profiles.total)} hint="Filas en profiles; no equivale a docentes" />
+        <Metric label="Perfiles personalizados" value={formatNumber(data.profiles.personalized)} hint="Difieren de los valores por defecto" />
+        <Metric label="Perfiles automáticos vacíos" value={formatNumber(data.profiles.automatic)} hint="Creados en el primer acceso con valores por defecto" />
+        <Metric label="Con alertas de capacitaciones" value={formatNumber(data.profiles.withTrainingAlerts)} hint="Preferencia de notificación activada" />
+      </div>
+      <div className="dt-admin-table-wrap"><table className="dt-admin-table">
+        <thead><tr><th>Origen del perfil</th><th>Total</th><th>Personalizados</th><th>Automáticos vacíos</th></tr></thead>
+        <tbody>{bucketLabels.map(([key, label]) => <tr key={key}><td>{label}</td><td>{formatNumber(data.profiles.buckets[key].total)}</td><td>{formatNumber(data.profiles.buckets[key].personalized)}</td><td>{formatNumber(data.profiles.buckets[key].automatic)}</td></tr>)}</tbody>
+      </table></div>
+      <p className="dt-admin-meta">Un perfil personalizado es una fila con algún dato distinto de los valores por defecto; no implica una persona ni un docente único. Los perfiles de instalación vinculada conservan su fila fuente como duplicado técnico.</p>
+    </AdminCard>
+    <div className="dt-admin-layout-2">
+      <AdminCard title="Instalaciones" description="Vinculaciones explícitas entre una instalación y una cuenta. No se cuentan credenciales como descargas ni personas únicas.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Instalaciones vinculadas</p><p className="dt-admin-meta">{formatNumber(data.installations.linkedAccounts)} cuentas ({linkedPercent} %) · {formatNumber(data.installations.linkedDevices)} dispositivos distintos.</p></div><strong>{formatNumber(data.installations.linkedInstallations)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Cuentas con más de una vinculación</p><p className="dt-admin-meta">Cuentas con más de un dispositivo vinculado.</p></div><strong>{formatNumber(data.installations.accountsWithMultipleLinks)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Credenciales de instalación</p><p className="dt-admin-meta">Identificadores técnicos creados; no son descargas ni personas.</p></div><strong>{formatNumber(data.installations.installationCredentials)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-meta">{formatNumber(data.installations.credentialsWithProfile)} con perfil de dispositivo · {formatNumber(data.installations.credentialsWithoutProfile)} sin perfil · {formatNumber(data.installations.deviceProfilesWithoutCredential)} perfiles históricos sin credencial.</p></div></div>
+        </div>
+        <Callout tone="info" title="Lectura correcta">{data.installations.note}</Callout>
+      </AdminCard>
+      <AdminCard title="Suscripciones push" description="Suscripciones guardadas por dispositivo. No representan personas ni confirman entrega.">
+        <div className="dt-admin-status-list">
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Suscripciones activas</p><p className="dt-admin-meta">Filas con active=1 en la base.</p></div><strong>{formatNumber(data.push.activeSubscriptions)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Dispositivos con suscripción activa</p><p className="dt-admin-meta">{formatNumber(data.push.activeAccounts)} de cuentas · {formatNumber(data.push.activeDeviceProfiles)} perfiles de dispositivo · {formatNumber(data.push.activeWithoutCredential)} sin credencial histórica.</p></div><strong>{formatNumber(data.push.activeDevices)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Plataforma aproximada</p><p className="dt-admin-meta">Android {formatNumber(data.push.platform.android)} · iOS {formatNumber(data.push.platform.ios)} · escritorio {formatNumber(data.push.platform.desktop)} · desconocida {formatNumber(data.push.platform.unknown)}.</p></div></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Despacho de notificaciones</p><p className="dt-admin-meta">Modo configurado actual.</p></div><StatusBadge tone={data.push.dispatchMode === "disabled" ? "neutral" : "info"}>{data.push.dispatchMode === "disabled" ? "Deshabilitado" : data.push.dispatchMode === "worker" ? "Worker" : data.push.dispatchMode === "external" ? "Externo" : data.push.dispatchMode}</StatusBadge></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Personas alcanzadas por push</p><p className="dt-admin-meta">Sin fuente fiable por dispositivo ni entrega reciente.</p></div><StatusBadge tone="neutral">No disponible</StatusBadge></div>
+        </div>
+        <Callout tone="info" title="Lectura correcta">{data.push.note}</Callout>
+      </AdminCard>
+    </div>
+    <AdminCard title="Actividad, visitantes y plataformas" description="Estas métricas no tienen todavía una fuente fiable. No se implementó seguimiento nuevo de visitantes en esta etapa.">
+      <div className="dt-admin-status-list">
+        {unavailableReasons.map((item) => <div key={item.key} className="dt-admin-status-row">
+          <div><p className="dt-admin-status-title">{item.label}</p><p className="dt-admin-meta">{item.reason}</p></div>
+          <StatusBadge tone="neutral">No disponible</StatusBadge>
+        </div>)}
+      </div>
+    </AdminCard>
+    <Callout tone="info" title="Cómo leer estos indicadores">
+      <ul className="dt-admin-plain-list">{data.notes.map((note) => <li key={note}>{note}</li>)}</ul>
+    </Callout>
+  </>;
+}
+
 type UsersData = {
   generatedAt: string;
   items: { name: string; email: string; createdAt: string | null; status: string; role: string; lastAccess: null;
-    hasPrivateProfile: boolean; hasPublicProfile: boolean; hasGoogleAccount: boolean; linkedInstallations: number }[];
-  stats: { total: number; activeSessions: number; last7: number; last30: number; admins: number; moderators: number;
-    linkedInstallations: number; privateProfiles: number; publicProfiles: number };
+    hasNonExpiredSession: boolean; hasPrivateProfile: boolean; hasPersonalizedProfile: boolean; hasAutomaticProfile: boolean;
+    profileKind: "personalized" | "automatic" | "none";
+    hasPublicProfile: boolean; hasGoogleAccount: boolean; linkedInstallations: number }[];
+  stats: { total: number; activeSessions: number; activeSessionRows: number; last7: number; last30: number; admins: number; moderators: number;
+    nonAdminAccounts: number; linkedInstallations: number; linkedAccounts: number; privateProfiles: number;
+    personalizedProfiles: number; automaticProfiles: number; publicProfiles: number };
 };
 
 export function UsersSection() {
@@ -183,14 +303,14 @@ export function UsersSection() {
   if (submitted) params.set("q", submitted);
   const { data, loading, error, reload } = useAdminSection<UsersData>("directory", params);
   return <>
-    <SectionHeader title="Usuarios" description="Cuentas registradas, perfiles y sesiones vigentes. Esta sección es de consulta: los roles y estados de cuenta se administran fuera del panel." generatedAt={data?.generatedAt} loading={loading} onRefresh={() => void reload()} />
+    <SectionHeader title="Usuarios" description="Cuentas registradas, perfiles y sesiones no vencidas. Esta sección es de consulta: los roles y estados de cuenta se administran fuera del panel." generatedAt={data?.generatedAt} loading={loading} onRefresh={() => void reload()} />
     <ErrorMessage message={error} />
     {data && <div className="dt-admin-metrics dt-admin-metrics-6">
-      <Metric label="Cuentas totales" value={formatNumber(data.stats.total)} />
-      <Metric label="Sesiones vigentes" value={formatNumber(data.stats.activeSessions)} />
+      <Metric label="Cuentas totales" value={formatNumber(data.stats.total)} hint={`${formatNumber(data.stats.nonAdminAccounts)} no administradoras`} />
+      <Metric label="Cuentas con sesión no vencida" value={formatNumber(data.stats.activeSessions)} hint={`${formatNumber(data.stats.activeSessionRows)} sesiones · no equivale a usuarios activos`} />
       <Metric label="Altas últimos 7 días" value={formatNumber(data.stats.last7)} />
       <Metric label="Altas últimos 30 días" value={formatNumber(data.stats.last30)} />
-      <Metric label="Perfiles docentes" value={formatNumber(data.stats.privateProfiles)} hint={`${formatNumber(data.stats.publicProfiles)} públicos`} />
+      <Metric label="Perfiles privados" value={formatNumber(data.stats.privateProfiles)} hint={`${formatNumber(data.stats.personalizedProfiles)} personalizados · ${formatNumber(data.stats.automaticProfiles)} automáticos · ${formatNumber(data.stats.publicProfiles)} públicos`} />
       <Metric label="Roles administrativos" value={formatNumber(data.stats.admins + data.stats.moderators)} hint={`${formatNumber(data.stats.admins)} admin · ${formatNumber(data.stats.moderators)} moderación`} />
     </div>}
     <AdminCard title="Directorio de cuentas" description="Hasta 100 cuentas por búsqueda. El último acceso no está disponible porque no se registra de forma confiable.">
@@ -209,13 +329,13 @@ export function UsersSection() {
           <div className="dt-admin-row-main">
             <div className="dt-admin-row-title-line">
               <h3>{user.name || "Sin nombre"}</h3>
-              <StatusBadge tone={user.role === "admin" ? "info" : user.role === "moderator" ? "neutral" : "neutral"}>{user.role === "admin" ? "Administración" : user.role === "moderator" ? "Moderación" : "Docente"}</StatusBadge>
-              <StatusBadge tone={user.status.startsWith("Con") ? "ok" : "neutral"}>{user.status}</StatusBadge>
+              <StatusBadge tone={user.role === "admin" ? "info" : user.role === "moderator" ? "neutral" : "neutral"}>{user.role === "admin" ? "Administración" : user.role === "moderator" ? "Moderación" : "Cuenta"}</StatusBadge>
+              <StatusBadge tone={user.hasNonExpiredSession ? "ok" : "neutral"}>{user.status}</StatusBadge>
             </div>
             <p className="dt-admin-row-email">{user.email || "Sin correo registrado"}</p>
             <p className="dt-admin-meta">Registro: {formatDate(user.createdAt)} · Último acceso: no disponible</p>
             <div className="dt-admin-tags">
-              <span className={`dt-admin-tag ${user.hasPrivateProfile ? "is-on" : ""}`}>{user.hasPrivateProfile ? "Perfil docente completo" : "Sin perfil docente"}</span>
+              <span className={`dt-admin-tag ${user.profileKind === "personalized" ? "is-on" : ""}`}>{user.profileKind === "personalized" ? "Perfil personalizado" : user.profileKind === "automatic" ? "Perfil automático vacío" : "Sin perfil privado"}</span>
               <span className={`dt-admin-tag ${user.hasPublicProfile ? "is-on" : ""}`}>{user.hasPublicProfile ? "Perfil público activo" : "Sin perfil público"}</span>
               <span className={`dt-admin-tag ${user.hasGoogleAccount ? "is-on" : ""}`}>{user.hasGoogleAccount ? "Cuenta vinculada" : "Sin cuenta vinculada"}</span>
               <span className={`dt-admin-tag ${user.linkedInstallations > 0 ? "is-on" : ""}`}>{user.linkedInstallations > 0 ? `${user.linkedInstallations} instalación${user.linkedInstallations === 1 ? "" : "es"} vinculada${user.linkedInstallations === 1 ? "" : "s"}` : "Sin instalaciones vinculadas"}</span>
@@ -715,7 +835,7 @@ export function InfrastructureSection({ onNavigate }: { onNavigate: Navigate }) 
         <div className="dt-admin-metrics dt-admin-metrics-2">
           <Metric label="Registros públicos" value={formatNumber(data.dataVolume.publicRecords)} />
           <Metric label="Usuarios" value={formatNumber(data.dataVolume.users)} />
-          <Metric label="Perfiles docentes" value={formatNumber(data.dataVolume.profiles)} />
+          <Metric label="Perfiles privados" value={formatNumber(data.dataVolume.profiles)} hint="Incluye perfiles automáticos e históricos" />
           <Metric label="Noticias" value={formatNumber(data.dataVolume.news)} />
         </div>
       </AdminCard>

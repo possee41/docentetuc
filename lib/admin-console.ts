@@ -1,4 +1,5 @@
 import { adminAIStatus, adminConfiguration, adminNotificationStatus, adminUsers } from "./admin-data.ts";
+import { adminGrowthStats, parseMixedTimestamp, PROFILE_DEFAULT_SQL, toIsoTimestamp } from "./admin-growth.ts";
 import { checkTursoFreeResourceBudget } from "../workers/turso-resource-budget.mjs";
 import { ANDROID_APP_PACKAGE, ANDROID_TESTER_SUPPORT_EMAIL, GOOGLE_PLAY_APP_URL, GOOGLE_PLAY_TESTING_URL } from "./pwa-install.ts";
 import type { CommunityDatabase } from "./community.ts";
@@ -61,19 +62,15 @@ function ternaryValue(value: unknown) {
   return value === 1 || value === "1" || value === true ? true : false;
 }
 function parseTimestamp(value: unknown) {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value !== "string" || !value.trim()) return Number.NaN;
-  return Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value.trim().replace(" ", "T")}Z`);
+  return parseMixedTimestamp(value) ?? Number.NaN;
 }
 function isoOrNull(value: unknown) {
   if (typeof value === "number" && Number.isFinite(value)) return new Date(value).toISOString();
-  if (typeof value === "string" && value.trim()) return value;
+  if (typeof value === "string" && value.trim()) {
+    if (/^\d{10,13}(?:\.0+)?$/.test(value.trim())) return toIsoTimestamp(value);
+    return value;
+  }
   return null;
-}
-function temporalThreshold(sample: unknown, now: number) {
-  if (typeof sample === "number") return now;
-  const value = String(sample ?? "");
-  return /^\d+$/.test(value) ? now : new Date(now).toISOString();
 }
 
 async function allRows<T>(database: CommunityDatabase, sql: string, ...args: unknown[]): Promise<T[]> {
@@ -745,28 +742,20 @@ export async function adminRecentActivity(database: CommunityDatabase, limit = 2
 
 // ---------- Overview ----------
 export async function adminConsoleOverview(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date(), fetcher: typeof fetch = fetch) {
-  const sessionSample = await firstRow<{ value: unknown }>(database, 'SELECT expiresAt AS value FROM "session" LIMIT 1');
-  const sessionThreshold = temporalThreshold(sessionSample?.value, now.getTime());
-  const [aggregates, syncRows, usersCount, profilesCount, linkedInstallationsCount, publicProfilesCount,
+  const [aggregates, syncRows,
     communityPostsCount, communityCommentsCount, openReportsCount, pendingPreModerationCount,
-    activeSessions, newsCounts, newsSync, newsAuto, notices, activePushSubscriptions,
-    savedPublicationsCount, manualEventsCount, notifications, activity, resources, sourceContext, operationalLedgers] = await Promise.all([
+    newsCounts, newsSync, newsAuto, notices,
+    savedPublicationsCount, manualEventsCount, notifications, activity, resources, sourceContext, operationalLedgers, growth] = await Promise.all([
     publicationAggregates(publicDatabase),
     safePublicSyncRows(publicDatabase),
-    countRows(database, 'SELECT COUNT(*) AS count FROM "user"'),
-    countRows(database, 'SELECT COUNT(*) AS count FROM profiles'),
-    countRows(database, 'SELECT COUNT(*) AS count FROM account_installations'),
-    countRows(database, 'SELECT COUNT(*) AS count FROM public_profiles'),
     countRows(database, 'SELECT COUNT(*) AS count FROM community_posts'),
     countRows(database, 'SELECT COUNT(*) AS count FROM community_comments'),
     countRows(database, "SELECT COUNT(*) AS count FROM community_reports WHERE status='open'"),
     countRows(database, "SELECT COUNT(*) AS count FROM community_pre_moderation WHERE decision='pending_review'"),
-    countRows(database, 'SELECT COUNT(DISTINCT userId) AS count FROM "session" WHERE expiresAt>?', sessionThreshold),
     allRows<Row>(database, 'SELECT status, COUNT(*) AS count FROM news_items GROUP BY status'),
     readNewsSyncStatus(database),
     firstRow<Row>(database, 'SELECT auto_publish_enabled AS enabled, policy_version AS policyVersion, updated_at AS updatedAt FROM news_automation_control WHERE id=1'),
     countRows(database, 'SELECT COUNT(*) AS count FROM admin_notices WHERE active=1'),
-    countRows(database, 'SELECT COUNT(*) AS count FROM push_subscriptions WHERE active=1'),
     countRows(database, 'SELECT COUNT(*) AS count FROM saved_publications'),
     countRows(database, 'SELECT COUNT(*) AS count FROM manual_events'),
     adminNotificationStatus(database, settings),
@@ -774,6 +763,7 @@ export async function adminConsoleOverview(database: CommunityDatabase, publicDa
     adminResourceUsage(settings, { now: now.getTime() }),
     loadSourceContext(database, settings),
     fetchOperationalLedgers(settings, now, fetcher),
+    adminGrowthStats(database, settings, now),
   ]);
   sourceContext.operationalLedgers = operationalLedgers;
   const newsOperational = buildNewsOperationalStatus(newsSync, operationalLedgers.news, now);
@@ -799,13 +789,18 @@ export async function adminConsoleOverview(database: CommunityDatabase, publicDa
   return {
     generatedAt: now.toISOString(),
     counts: {
-      users: usersCount, activeSessions, profiles: profilesCount,
-      linkedInstallations: linkedInstallationsCount, publicProfiles: publicProfilesCount,
+      users: growth.accounts.total,
+      activeSessions: growth.sessions.accountsWithNonExpiredSession,
+      profiles: growth.profiles.total,
+      personalizedProfiles: growth.profiles.personalized,
+      automaticProfiles: growth.profiles.automatic,
+      linkedInstallations: growth.installations.linkedInstallations,
+      publicProfiles: growth.accounts.withPublicProfile,
       communityPosts: communityPostsCount, communityComments: communityCommentsCount,
       openReports: openReportsCount, pendingPreModeration: pendingPreModerationCount,
       newsPublished: numberValue(news.published), newsCandidates: numberValue(news.candidate), newsApproved: numberValue(news.approved),
       newsRejected: numberValue(news.rejected), newsArchived: numberValue(news.archived),
-      activeNotices: notices, pushSubscriptionsActive: activePushSubscriptions,
+      activeNotices: notices, pushSubscriptionsActive: growth.push.activeSubscriptions,
       savedPublications: savedPublicationsCount, manualEvents: manualEventsCount,
     },
     opportunities, trainings,
@@ -838,14 +833,19 @@ export async function adminConsoleOverview(database: CommunityDatabase, publicDa
 // ---------- Users ----------
 export async function adminUsersDirectory(database: CommunityDatabase, search = "", now = new Date()) {
   const term = search.trim().slice(0, 120);
-  const sessionSample = await firstRow<{ value: unknown }>(database, 'SELECT expiresAt AS value FROM "session" LIMIT 1');
-  const sessionThreshold = temporalThreshold(sessionSample?.value, now.getTime());
+  const sessionRows = await allRows<Row>(database, 'SELECT userId, expiresAt FROM "session"');
+  const nonExpiredUsers = new Set<string>();
+  for (const session of sessionRows) {
+    const expires = parseTimestamp(session.expiresAt);
+    const userId = textValue(session.userId, 200);
+    if (userId && Number.isFinite(expires) && expires > now.getTime()) nonExpiredUsers.add(userId);
+  }
   let rows: Row[] = [];
   try {
-    rows = await allRows<Row>(database, `SELECT u.name, u.email, u.createdAt,
-      CASE WHEN EXISTS (SELECT 1 FROM "session" s WHERE s.userId=u.id AND s.expiresAt>?) THEN 1 ELSE 0 END AS activeSession,
+    const result = await database.prepare(`SELECT u.id AS id, u.name, u.email, u.createdAt,
       COALESCE(m.role, 'usuario') AS role,
       CASE WHEN p.user_id IS NOT NULL THEN 1 ELSE 0 END AS hasPrivateProfile,
+      CASE WHEN p.user_id IS NOT NULL AND (${PROFILE_DEFAULT_SQL}) THEN 1 ELSE 0 END AS isAutomaticProfile,
       CASE WHEN pp.user_id IS NOT NULL THEN 1 ELSE 0 END AS hasPublicProfile,
       CASE WHEN EXISTS (SELECT 1 FROM account a WHERE a.userId=u.id) THEN 1 ELSE 0 END AS hasGoogleAccount,
       (SELECT COUNT(*) FROM account_installations ai WHERE ai.account_id=u.id) AS linkedInstallations
@@ -853,39 +853,76 @@ export async function adminUsersDirectory(database: CommunityDatabase, search = 
       LEFT JOIN community_moderators m ON m.user_id=u.id
       LEFT JOIN profiles p ON p.user_id=u.id
       LEFT JOIN public_profiles pp ON pp.user_id=u.id
-      WHERE (?='' OR u.email LIKE ? OR u.name LIKE ?)
-      ORDER BY u.createdAt DESC LIMIT 100`, sessionThreshold, term, `%${term}%`, `%${term}%`);
+      WHERE (?='' OR u.email LIKE ? OR u.name LIKE ?)`)
+      .bind(term, `%${term}%`, `%${term}%`).all<Row>();
+    rows = result.results || [];
   } catch {
-    rows = (await adminUsers(database, search)).map((row) => ({
-      name: row.name, email: row.email, createdAt: row.createdAt, activeSession: String(row.status).startsWith("Con") ? 1 : 0,
-      role: row.role, hasPrivateProfile: 0, hasPublicProfile: 0, hasGoogleAccount: 0, linkedInstallations: 0,
-    }));
+    try {
+      const fallback = await database.prepare(`SELECT u.id AS id, u.name, u.email, u.createdAt,
+        COALESCE(m.role, 'usuario') AS role,
+        CASE WHEN p.user_id IS NOT NULL THEN 1 ELSE 0 END AS hasPrivateProfile,
+        CASE WHEN pp.user_id IS NOT NULL THEN 1 ELSE 0 END AS hasPublicProfile,
+        CASE WHEN EXISTS (SELECT 1 FROM account a WHERE a.userId=u.id) THEN 1 ELSE 0 END AS hasGoogleAccount,
+        (SELECT COUNT(*) FROM account_installations ai WHERE ai.account_id=u.id) AS linkedInstallations
+        FROM "user" u
+        LEFT JOIN community_moderators m ON m.user_id=u.id
+        LEFT JOIN profiles p ON p.user_id=u.id
+        LEFT JOIN public_profiles pp ON pp.user_id=u.id
+        WHERE (?='' OR u.email LIKE ? OR u.name LIKE ?)`)
+        .bind(term, `%${term}%`, `%${term}%`).all<Row>();
+      rows = fallback.results || [];
+    } catch {
+      rows = (await adminUsers(database, search, now)).map((row) => ({
+        name: row.name, email: row.email, createdAt: row.createdAt,
+        role: row.role, hasPrivateProfile: 0, hasPublicProfile: 0, hasGoogleAccount: 0, linkedInstallations: 0,
+      }));
+    }
   }
-  const userSample = await firstRow<{ value: unknown }>(database, 'SELECT createdAt AS value FROM "user" LIMIT 1');
-  const threshold7 = temporalThreshold(userSample?.value, now.getTime() - 7 * 86_400_000);
-  const threshold30 = temporalThreshold(userSample?.value, now.getTime() - 30 * 86_400_000);
-  const growth = await firstRow<Row>(database, `SELECT COUNT(*) AS total,
-    COALESCE(SUM(CASE WHEN createdAt>=? THEN 1 ELSE 0 END),0) AS last7,
-    COALESCE(SUM(CASE WHEN createdAt>=? THEN 1 ELSE 0 END),0) AS last30 FROM "user"`, threshold7, threshold30);
-  const activeUsers = await countRows(database, 'SELECT COUNT(DISTINCT userId) AS count FROM "session" WHERE expiresAt>?', sessionThreshold);
-  const [linkedInstallations, privateProfiles, publicProfiles] = await Promise.all([
-    countRows(database, 'SELECT COUNT(*) AS count FROM account_installations'),
-    countRows(database, 'SELECT COUNT(*) AS count FROM profiles'),
-    countRows(database, 'SELECT COUNT(*) AS count FROM public_profiles'),
-  ]);
-  const items = rows.map((row) => ({
-    name: textValue(row.name, 120) || "Sin nombre", email: textValue(row.email, 254),
-    createdAt: isoOrNull(row.createdAt), status: ternaryValue(row.activeSession) ? "Sesión vigente" : "Sin sesión vigente",
-    role: textValue(row.role, 30) || "usuario", lastAccess: null as string | null,
-    hasPrivateProfile: ternaryValue(row.hasPrivateProfile), hasPublicProfile: ternaryValue(row.hasPublicProfile),
-    hasGoogleAccount: ternaryValue(row.hasGoogleAccount), linkedInstallations: numberValue(row.linkedInstallations),
+  const growth = await adminGrowthStats(database, {}, now);
+  const mapped = rows.map((row) => {
+    const createdMs = parseTimestamp(row.createdAt);
+    const hasPrivateProfile = ternaryValue(row.hasPrivateProfile);
+    const isAutomaticProfile = hasPrivateProfile && ternaryValue(row.isAutomaticProfile);
+    const profileKind = !hasPrivateProfile ? "none" as const : isAutomaticProfile ? "automatic" as const : "personalized" as const;
+    const userId = textValue(row.id, 200);
+    const hasNonExpiredSession = Boolean(userId && nonExpiredUsers.has(userId));
+    return {
+      name: textValue(row.name, 120) || "Sin nombre", email: textValue(row.email, 254),
+      createdAt: isoOrNull(row.createdAt), createdMs: Number.isFinite(createdMs) ? createdMs : 0,
+      status: hasNonExpiredSession ? "Sesión no vencida" : "Sin sesión vigente",
+      hasNonExpiredSession,
+      role: textValue(row.role, 30) || "usuario", lastAccess: null as string | null,
+      hasPrivateProfile, hasPersonalizedProfile: profileKind === "personalized", hasAutomaticProfile: profileKind === "automatic",
+      profileKind, hasPublicProfile: ternaryValue(row.hasPublicProfile),
+      hasGoogleAccount: ternaryValue(row.hasGoogleAccount), linkedInstallations: numberValue(row.linkedInstallations),
+    };
+  }).sort((a, b) => b.createdMs - a.createdMs);
+  const items = mapped.slice(0, 100).map((item) => ({
+    name: item.name, email: item.email, createdAt: item.createdAt, status: item.status,
+    hasNonExpiredSession: item.hasNonExpiredSession, role: item.role, lastAccess: item.lastAccess,
+    hasPrivateProfile: item.hasPrivateProfile, hasPersonalizedProfile: item.hasPersonalizedProfile,
+    hasAutomaticProfile: item.hasAutomaticProfile, profileKind: item.profileKind,
+    hasPublicProfile: item.hasPublicProfile, hasGoogleAccount: item.hasGoogleAccount,
+    linkedInstallations: item.linkedInstallations,
   }));
+  const moderators = mapped.filter((item) => item.role === "moderator").length;
   return {
     items,
     stats: {
-      total: numberValue(growth?.total), activeSessions: activeUsers, last7: numberValue(growth?.last7), last30: numberValue(growth?.last30),
-      admins: items.filter((item) => item.role === "admin").length, moderators: items.filter((item) => item.role === "moderator").length,
-      linkedInstallations, privateProfiles, publicProfiles,
+      total: growth.accounts.total,
+      activeSessions: growth.sessions.accountsWithNonExpiredSession,
+      activeSessionRows: growth.sessions.nonExpiredRows,
+      last7: growth.accounts.last7Days,
+      last30: growth.accounts.last30Days,
+      admins: growth.accounts.admins,
+      moderators,
+      nonAdminAccounts: growth.accounts.nonAdminAccounts,
+      linkedInstallations: growth.installations.linkedInstallations,
+      linkedAccounts: growth.installations.linkedAccounts,
+      privateProfiles: growth.profiles.total,
+      personalizedProfiles: growth.profiles.personalized,
+      automaticProfiles: growth.profiles.automatic,
+      publicProfiles: growth.accounts.withPublicProfile,
     },
     generatedAt: now.toISOString(),
   };

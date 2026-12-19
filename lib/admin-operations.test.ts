@@ -552,3 +552,21 @@ test("paneles muestran resultados legibles en español y estados diferenciados s
   for (const marker of ["Fuentes operativas", "Fuentes degradadas", "Fuentes deshabilitadas", "Fuentes no verificadas",
     "Despacho de notificaciones deshabilitado", "Registro histórico", "Contenido estático", "Manual deshabilitado"]) assert.ok(sections.includes(marker), marker);
 });
+
+test("Centro de Incidencias usa textos y versión administrativa consistentes", async () => {
+  const { raw, database } = fixture();
+  try {
+    const result = await adminIncidents(database, database, {}, NOW);
+    const report = result.incidents[0]?.technicalReport || "";
+    assert.equal(result.systemVersion, "DocenteTuc 1.3 · Admin 3.0");
+    assert.equal(result.systemVersion.includes("candidata"), false);
+    assert.ok(report.includes("## Contexto específico para OpenCode o Codex"));
+    assert.ok(report.includes("Informe técnico · DocenteTuc Admin 3.0"));
+    const panel = readFileSync(new URL("../components/admin-panel.tsx", import.meta.url), "utf8");
+    const incidents = readFileSync(new URL("../components/admin/admin-incidents-section.tsx", import.meta.url), "utf8");
+    assert.ok(panel.includes("DocenteTuc Admin 3.0"));
+    assert.equal(panel.includes("DocenteTuc Admin 1.0"), false);
+    assert.ok(incidents.includes("Solucionables desde Administración"));
+    assert.ok(incidents.includes("Versión del sistema:"));
+  } finally { raw.close(); }
+});

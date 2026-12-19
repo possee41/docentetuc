@@ -331,7 +331,7 @@ ${attempted}
 ## Posibles soluciones
 ${incident.suggestions.map((item) => `- ${item}`).join("\n")}
 ${incident.openCodeContext?.length ? `
-## Contexto específico para OpenCode
+## Contexto específico para OpenCode o Codex
 ${incident.openCodeContext.map((item) => `- ${item}`).join("\n")}
 ` : ""}
 ## Restricciones para la corrección

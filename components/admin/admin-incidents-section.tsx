@@ -278,6 +278,7 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
         <RefreshCw className={busy === "run_diagnostics" ? "dt-admin-spin" : ""} aria-hidden="true" />{busy === "run_diagnostics" ? "Diagnosticando…" : "Ejecutar diagnóstico general"}
       </button>
     </SectionHeader>
+    {data?.systemVersion && <p className="dt-admin-meta">Versión del sistema: {data.systemVersion}</p>}
     <ErrorMessage message={actionError} />
     {outcome && <Callout tone={outcomeTone(outcome.status)} title={outcomeTitle(outcome)}>
       <p>{outcome.summary}</p>
@@ -291,7 +292,7 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
       <div className="dt-admin-metrics dt-admin-metrics-5">
         <Metric label="Incidencias activas" value={formatNumber(data.counts.active)} tone={data.counts.active > 0 ? "warning" : "ok"} />
         <Metric label="Gravedad alta" value={formatNumber(data.counts.high)} tone={data.counts.high > 0 ? "danger" : "ok"} />
-        <Metric label="Solucionables desde Admin" value={formatNumber(data.counts.resolvableAdmin)} hint="Incluye acciones seguras o enlaces a moderación" tone={data.counts.resolvableAdmin > 0 ? "info" : "ok"} />
+        <Metric label="Solucionables desde Administración" value={formatNumber(data.counts.resolvableAdmin)} hint="Incluye acciones seguras o enlaces a moderación" tone={data.counts.resolvableAdmin > 0 ? "info" : "ok"} />
         <Metric label="Requieren técnica o configuración" value={formatNumber(data.counts.requiresTechnical)} tone={data.counts.requiresTechnical > 0 ? "warning" : "ok"} />
         <Metric label="Resueltas recientemente" value={formatNumber(data.counts.resolvedRecent)} tone="ok" />
       </div>

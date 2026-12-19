@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ComponentType } from "react";
 import Image from "next/image";
 import {
   AlertTriangle, Bell, Briefcase, GraduationCap, LayoutDashboard, Megaphone, Menu, MessageSquare, Monitor, Moon, Newspaper,
-  RefreshCw, Server, ShieldCheck, Smartphone, Sparkles, Sun, Users, Wallet, Workflow, X,
+  RefreshCw, Server, ShieldCheck, Smartphone, Sparkles, Sun, TrendingUp, Users, Wallet, Workflow, X,
 } from "lucide-react";
 import { CommunityAdminPanel } from "@/components/community-admin-panel";
 import { NewsAdminPanel } from "@/components/news-admin-panel";
@@ -14,20 +14,21 @@ import { AdminNoticesSection } from "@/components/admin/admin-notices-section";
 import { IncidentsSection } from "@/components/admin/admin-incidents-section";
 import { AutomationsSection } from "@/components/admin/admin-automations-section";
 import {
-  AISection, AndroidSection, InfrastructureSection, MonetizationSection, NotificationsSection, OpportunitiesSection,
+  AISection, AndroidSection, GrowthSection, InfrastructureSection, MonetizationSection, NotificationsSection, OpportunitiesSection,
   OverviewSection, SecuritySection, SourcesSection, TrainingsSection, UsersSection,
 } from "@/components/admin/admin-sections";
 import { HorizontalBrandLogo } from "@/components/docentetuc-logo";
 import { useAdminTheme } from "@/components/admin/admin-ui";
 import type { ThemePreference } from "@/lib/theme";
 
-type Section = "overview" | "incidents" | "users" | "opportunities" | "trainings" | "news" | "notices" | "community"
+type Section = "overview" | "growth" | "incidents" | "users" | "opportunities" | "trainings" | "news" | "notices" | "community"
   | "automations" | "sources" | "notifications" | "ai" | "android" | "infrastructure" | "monetization" | "security";
 
 type NavItem = { key: Section; label: string; short: string; Icon: ComponentType<{ className?: string; "aria-hidden"?: "true" }> };
 const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   { label: "General", items: [
     { key: "overview", label: "Resumen general", short: "Resumen", Icon: LayoutDashboard },
+    { key: "growth", label: "Estadísticas y crecimiento", short: "Estadísticas", Icon: TrendingUp },
     { key: "incidents", label: "Centro de incidencias", short: "Incidencias", Icon: AlertTriangle },
     { key: "security", label: "Seguridad y configuración", short: "Seguridad", Icon: ShieldCheck },
   ] },
@@ -213,7 +214,7 @@ export function AdminPanel() {
         <div className="dt-admin-sidebar-foot">
           <a href="/?section=cuentas" className="dt-admin-sidebar-link">← Volver a Cuenta</a>
           <a href="/" className="dt-admin-sidebar-link dt-admin-sidebar-link-muted">Ver sitio público</a>
-          <p className="dt-admin-sidebar-footnote">DocenteTuc Admin 1.0 · entorno de administración</p>
+          <p className="dt-admin-sidebar-footnote">DocenteTuc Admin 3.0 · entorno de administración</p>
         </div>
       </aside>
 
@@ -252,6 +253,7 @@ export function AdminPanel() {
         <div id="admin-contenido" className="dt-admin-content" tabIndex={-1}>
           <div className={`dt-admin-section-wrap${section === "news" || section === "community" ? " dt-admin-embed" : ""}`}>
             {section === "overview" && <OverviewSection onNavigate={changeSection} />}
+            {section === "growth" && <GrowthSection />}
             {section === "incidents" && <IncidentsSection onNavigate={changeSection} detailId={detailId} onOpenIncident={openIncident} onCloseIncident={closeIncident} />}
             {section === "users" && <UsersSection />}
             {section === "opportunities" && <OpportunitiesSection />}

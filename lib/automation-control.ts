@@ -56,7 +56,7 @@ export type AutomationsData = {
   operations: AutomationOperation[];
 };
 
-export const AUTOMATION_SYSTEM_VERSION = "DocenteTuc 1.3 · Admin 1.0 (tercera etapa, candidata)";
+export const AUTOMATION_SYSTEM_VERSION = "DocenteTuc 1.3 · Admin 3.0";
 
 type AutomationDefinition = {
   id: string; name: string; category: string; description: string; targetSection: string;

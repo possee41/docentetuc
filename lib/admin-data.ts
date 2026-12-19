@@ -1,5 +1,6 @@
 import { hasOfficialTopic, officialMetadata } from "./official-publication.ts";
 import { boardItems, type BoardPublication } from "./board-view.ts";
+import { parseMixedTimestamp } from "./admin-growth.ts";
 import type { CommunityDatabase } from "./community.ts";
 
 type Row = Record<string, unknown>;
@@ -71,20 +72,29 @@ export async function adminSyncStatus(database: CommunityDatabase) {
     }));
 }
 
-export async function adminUsers(database: CommunityDatabase, search = "") {
+export async function adminUsers(database: CommunityDatabase, search = "", now = new Date()) {
   const term = search.trim().slice(0, 120);
-  const result = await database.prepare(`SELECT u.name, u.email, u.createdAt AS createdAt,
-    CASE WHEN EXISTS (SELECT 1 FROM "session" s WHERE s.userId=u.id AND s.expiresAt>?) THEN 'Con sesión vigente' ELSE 'Sin sesión vigente' END AS status,
-    COALESCE(m.role, 'usuario') AS role
-    FROM "user" u LEFT JOIN community_moderators m ON m.user_id=u.id
-    WHERE (?='' OR u.email LIKE ? OR u.name LIKE ?)
-    ORDER BY u.createdAt DESC LIMIT 100`)
-    .bind(Date.now(), term, `%${term}%`, `%${term}%`).all<Row>();
+  const [result, sessionResult] = await Promise.all([
+    database.prepare(`SELECT u.id AS id, u.name, u.email, u.createdAt AS createdAt,
+      COALESCE(m.role, 'usuario') AS role
+      FROM "user" u LEFT JOIN community_moderators m ON m.user_id=u.id
+      WHERE (?='' OR u.email LIKE ? OR u.name LIKE ?)`)
+      .bind(term, `%${term}%`, `%${term}%`).all<Row>(),
+    database.prepare('SELECT userId, expiresAt FROM "session"').bind().all<Row>(),
+  ]);
+  const nonExpired = new Set<string>();
+  for (const session of sessionResult.results || []) {
+    const expires = parseMixedTimestamp(session.expiresAt);
+    const userId = typeof session.userId === "string" ? session.userId : "";
+    if (userId && expires !== null && expires > now.getTime()) nonExpired.add(userId);
+  }
   return (result.results || []).map((row) => ({
     name: row.name, email: row.email, createdAt: row.createdAt,
     // Better Auth does not persist a reliable last-access timestamp. Do not infer one from session refresh.
-    lastAccess: null, status: row.status, role: row.role,
-  }));
+    lastAccess: null,
+    status: nonExpired.has(String(row.id || "")) ? "Con sesión no vencida" : "Sin sesión vigente",
+    role: row.role,
+  })).sort((a, b) => (parseMixedTimestamp(b.createdAt) ?? 0) - (parseMixedTimestamp(a.createdAt) ?? 0)).slice(0, 100);
 }
 
 export async function adminPublications(database: CommunityDatabase, filters: URLSearchParams) {
