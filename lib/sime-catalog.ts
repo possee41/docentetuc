@@ -9,6 +9,16 @@ export const SIME_CATALOG_SCAN_SIZE = 120;
 export const SIME_CATALOG_PAGE_SIZE = 20;
 // The (source, external_id) index bounds this cursor walk to SIME rows.
 export const SIME_CATALOG_SQL = `SELECT * FROM publications WHERE source='SIME' AND kind='vacante' AND external_id<? ORDER BY external_id DESC LIMIT ${SIME_CATALOG_SCAN_SIZE + 1}`;
+// Standardized import statuses plus an already elapsed official end date prove
+// that a row can only belong to "finalizadas". Keeping this coarse predicate in
+// SQL avoids transferring and parsing thousands of historical rows while the
+// exact lifecycle/query rules still run below for the returned candidates.
+export const SIME_CATALOG_ACTIVE_FILTER_SQL = `NOT (
+  COALESCE(normalized_status,'') IN ('CLOSED','EXPIRED','REMOVED_FROM_SOURCE')
+  AND ends_at IS NOT NULL
+  AND COALESCE(julianday(ends_at) < julianday(?), 0) = 1
+)`;
+export const SIME_CATALOG_ACTIVE_SQL = `SELECT * FROM publications WHERE source='SIME' AND kind='vacante' AND external_id<? AND ${SIME_CATALOG_ACTIVE_FILTER_SQL} ORDER BY external_id DESC LIMIT ${SIME_CATALOG_SCAN_SIZE + 1}`;
 
 export function parseSimeCatalogFilters(params: URLSearchParams) {
   const filters: SimeCatalogFilters = { query: params.get("query") || "", junta: params.get("junta") || "todas", character: params.get("character") || "todos", view: params.get("view") === "finalizadas" ? "finalizadas" : "todas" };
@@ -32,7 +42,9 @@ type CatalogDB = { prepare(sql: string): { bind(...values: string[]): { all<T>()
 
 export async function simeCatalogPage(db: CatalogDB, filters: SimeCatalogFilters, cursor = "", now = new Date()) {
   if (cursor && !/^sime:\d+$/.test(cursor)) throw new Error("Cursor inválido.");
-  const rows = await db.prepare(SIME_CATALOG_SQL).bind(cursor ? cursor.slice("sime:".length) : "\uffff").all<Publication>();
+  const activeView = filters.view !== "finalizadas";
+  const statement = db.prepare(activeView ? SIME_CATALOG_ACTIVE_SQL : SIME_CATALOG_SQL);
+  const rows = await statement.bind(cursor ? cursor.slice("sime:".length) : "\uffff", ...(activeView ? [now.toISOString()] : [])).all<Publication>();
   const items: Publication[] = [];
   let scanned = 0;
   for (const item of rows.results.slice(0, SIME_CATALOG_SCAN_SIZE)) {

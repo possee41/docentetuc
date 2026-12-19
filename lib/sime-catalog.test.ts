@@ -4,7 +4,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeSimeVacancy } from "./sime-publications.ts";
 import { applySimeDetail } from "./sime-publications.ts";
-import { parseSimeCatalogFilters, passesSimeCatalogFilters, simeCatalogPage, type SimeCatalogFilters } from "./sime-catalog.ts";
+import { parseSimeCatalogFilters, passesSimeCatalogFilters, simeCatalogPage, SIME_CATALOG_ACTIVE_SQL, type SimeCatalogFilters } from "./sime-catalog.ts";
 import { officialMetadata } from "./official-publication.ts";
 import type { Publication } from "./types.ts";
 
@@ -55,6 +55,49 @@ test("recorre SIME por junta, palabras y estado sin duplicados ni tope oculto", 
   assert.throws(() => parseSimeCatalogFilters(new URLSearchParams("junta=otra")));
   await assert.rejects(simeCatalogPage(db, filters, "bad-cursor", now));
   sqlite.close();
+});
+
+test("la vista activa omite historial finalizado estandarizado sin páginas vacías", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    sqlite.exec(`CREATE TABLE publications(id TEXT PRIMARY KEY,source TEXT,external_id TEXT,kind TEXT,category TEXT,title TEXT,summary TEXT,level TEXT,area TEXT,junta TEXT,location TEXT,shift TEXT,character TEXT,status TEXT,normalized_status TEXT,starts_at TEXT,ends_at TEXT,metadata TEXT,updated_at TEXT);
+      CREATE INDEX idx_publications_source_external ON publications(source,external_id)`);
+    const insert = sqlite.prepare("INSERT INTO publications VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+    const observation = new Date("2026-12-22T12:00:00-03:00");
+    const add = (n: number, juntaId: number, normalized: string, start: string, end: string) => {
+      const vacancy = { id: n, codigo: `PDVC-20261222-${n}`, caracter: "INTERINO", fechaPublicacionInicio: start,
+        fechaPublicacionFin: end, cargos: `[9000306/00] ESC. 172 - MAESTRO DE JARDIN ${n}`, abierto: true };
+      const item = normalizeSimeVacancy(vacancy, boardNames[juntaId - 1], juntaId, undefined, observation);
+      insert.run(item.id, item.source, item.externalId, item.kind, item.category, item.title, item.summary, item.level,
+        item.area, item.junta, item.location, item.shift, item.character, item.status, normalized,
+        item.startsAt, item.endsAt, item.metadata || "{}", observation.toISOString());
+    };
+    sqlite.exec("BEGIN");
+    for (let n = 1; n <= 3000; n++) add(n, n % 4 + 1, "EXPIRED", "01/10/2026 08:00", "02/10/2026 18:00");
+    for (let n = 5000; n < 5025; n++) add(n, n % 4 + 1, "ACTIVE", "22/12/2026 08:00", "23/12/2026 18:00");
+    sqlite.exec("COMMIT");
+    const db = { prepare: (sql: string) => ({ bind: (...values: string[]) => ({ all: async <T>() => ({ results: sqlite.prepare(sql).all(...values) as T[] }) }) }) };
+    const pages: Array<{ items: number; scanned: number; nextCursor: string | null }> = [];
+    const ids: string[] = [];
+    let cursor = "";
+    do {
+      const page = await simeCatalogPage(db, filters, cursor, observation);
+      pages.push({ items: page.items.length, scanned: page.scanned, nextCursor: page.nextCursor });
+      ids.push(...page.items.map(item => item.id!));
+      cursor = page.nextCursor || "";
+    } while (cursor);
+    assert.equal(pages.length, 2);
+    assert.deepEqual(pages.map(page => page.items), [20, 5]);
+    assert.ok(pages.every(page => page.items > 0));
+    assert.equal(pages[1].nextCursor, null);
+    assert.equal(pages.reduce((total, page) => total + page.scanned, 0), 25);
+    assert.equal(ids.length, 25);
+    assert.equal(new Set(ids).size, 25);
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${SIME_CATALOG_ACTIVE_SQL}`).all("\uffff", observation.toISOString()) as { detail: string }[];
+    assert.ok(plan.some(row => row.detail.includes("idx_publications_source_external")), JSON.stringify(plan));
+    const filtered = await simeCatalogPage(db, { ...filters, query: "inexistente" }, "", observation);
+    assert.deepEqual(filtered, { items: [], scanned: 25, nextCursor: null });
+  } finally { sqlite.close(); }
 });
 
 test("SIME con procedimiento pendiente se clasifica por sus fechas oficiales y no por abierto", () => {
