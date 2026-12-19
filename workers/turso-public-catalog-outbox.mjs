@@ -104,7 +104,7 @@ export async function syncPublicCatalogOutbox(env, dependencies = {}) {
     throw new Error("TURSO_OUTBOX_NOT_CONFIGURED");
   const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env, dependencies.fetcher || fetch);
   if (!budget.ok) return { status: "resource_budget", reason: budget.reason };
-  const now = (dependencies.now || Date.now)(), owner = (dependencies.randomUUID || crypto.randomUUID)();
+  const now = (dependencies.now || Date.now)(), owner = (dependencies.randomUUID || (() => crypto.randomUUID()))();
   const client = (dependencies.createClient || createClient)({ url: env.TURSO_DATABASE_URL, authToken: env.TURSO_SYNC_AUTH_TOKEN });
   const sourceClient = privateSource
     ? (dependencies.createClient || createClient)({ url: env.TURSO_PRIVATE_DATABASE_URL, authToken: env.TURSO_PRIVATE_AUTH_TOKEN }) : null;

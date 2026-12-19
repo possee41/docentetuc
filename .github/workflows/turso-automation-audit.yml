@@ -1,0 +1,64 @@
+name: Turso automation audit
+on:
+  pull_request:
+    branches:
+      - 'fix/navigation-community-1.1'
+  push:
+    paths:
+      - 'lib/**'
+      - 'scripts/**'
+      - 'workers/**'
+      - 'app/**'
+      - 'turso/**'
+      - 'wrangler.*'
+      - '.github/workflows/turso-automation-audit.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - name: Install locked project dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Type-check the whole application
+        run: pnpm exec tsc --noEmit
+      - name: Test Turso automation runtime
+        run: >-
+          node --experimental-strip-types --test
+          scripts/prepare-daily-runtime-transition.test.mjs
+          scripts/apply-daily-runtime-transition.test.mjs
+          scripts/reconcile-daily-halt.test.mjs
+          scripts/reconcile-daily-halt-cli.test.mjs
+          scripts/sime-maintenance-port.test.mjs
+          scripts/daily-legacy-port.test.mjs
+          scripts/import-sime.test.mjs
+          scripts/reminders-worker.test.mjs
+          workers/turso-target-identity.test.mjs
+          workers/turso-auxiliary-config.test.mjs
+          workers/news-only-gateway.test.mjs
+          workers/notices-receiver-turso.test.mjs
+          workers/juntas-production-maintenance.test.mjs
+          scripts/daily-production-workflow.test.mjs
+          scripts/workflow-turso-targets.test.mjs
+      - name: Lint changed automation files
+        run: >-
+          pnpm exec eslint
+          lib/private-auth-settings.ts lib/private-database-factory.ts
+          scripts/daily-sources.mjs scripts/import-via-gateway.mjs scripts/import-gate.mjs
+          scripts/import-sime.mjs scripts/import-public-sources.mjs
+          scripts/juntas-production.mjs scripts/news-via-receiver.mjs
+          scripts/reconcile-daily-halt.mjs scripts/reconcile-daily-halt-cli.mjs
+          scripts/prepare-daily-runtime-transition.mjs scripts/apply-daily-runtime-transition.mjs
+          workers/source-import-gateway.mjs workers/news-only-gateway.mjs
+          workers/juntas-production.mjs workers/notices-receiver.mjs

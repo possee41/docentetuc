@@ -16,7 +16,10 @@ export async function runJuntasProduction(env,sha,{fetcher=fetch,maintenance=run
   const receive=async(input,init={})=>{
     const url=new URL(input);if(url.origin!==cfg.origin)throw Error('JUNTAS_DESTINATION_FORBIDDEN');
     if(clock()>=deadline)throw Error('JUNTAS_WINDOW_EXPIRED');
-    return fetcher(input,{...init,redirect:'error',headers:{...Object.fromEntries(new Headers(init.headers)),Authorization:`Bearer ${cfg.secret}`,'X-Import-Gate-Owner':cfg.owner},signal:AbortSignal.any([...(init.signal?[init.signal]:[]),AbortSignal.timeout(Math.max(1,Math.min(20000,deadline-clock())))])});
+    const headers=new Headers(init.headers);
+    headers.set('Authorization',`Bearer ${cfg.secret}`);
+    headers.set('X-Import-Gate-Owner',cfg.owner);
+    return fetcher(input,{...init,redirect:'error',headers,signal:AbortSignal.any([...(init.signal?[init.signal]:[]),AbortSignal.timeout(Math.max(1,Math.min(20000,deadline-clock())))])});
   };
   const gate=async action=>{
     // Closure is independent of deadline and enabled flags, but always authenticated.
@@ -31,7 +34,7 @@ export async function runJuntasProduction(env,sha,{fetcher=fetch,maintenance=run
     attempted=true;const opened=await gate('open'),expires=Date.parse(opened.expiresAt);if(!Number.isFinite(expires)||expires<=clock()||expires-clock()>600000)throw Error('JUNTAS_EXPIRATION_INVALID');deadline=expires-30000;
     const db=createJuntasGatewayDb({origin:cfg.origin,secret:cfg.secret},receive);
     const sourceFetch=(input,init={})=>{if(clock()>=deadline)throw Error('JUNTAS_WINDOW_EXPIRED');return fetcher(input,{...init,signal:AbortSignal.any([...(init.signal?[init.signal]:[]),AbortSignal.timeout(Math.max(1,deadline-clock()))])});};
-    result=await maintenance({db,driveKey:cfg.driveKey,sources:JUNTA_EXTERNAL_SOURCES.filter(s=>['Padrones','Comunicados'].includes(s[1])),maxRequests:25,maxPublicationWrites:20,sourceFetch,receiverOverride:{token:cfg.secret,endpoint:p=>cfg.origin+p,receiverFetch:receive}});
+    result=await maintenance({db,driveKey:cfg.driveKey,sources:JUNTA_EXTERNAL_SOURCES.filter(s=>['Padrones','Comunicados'].includes(s[1])),maxRequests:25,maxPublicationWrites:20,receiverRetries:4,sourceFetch,receiverOverride:{token:cfg.secret,endpoint:p=>cfg.origin+p,receiverFetch:receive}});
     if(!Number.isInteger(result.publicationAttempts)||result.publicationAttempts<0||result.publicationAttempts>20||!Number.isInteger(result.sourceRequests)||result.sourceRequests<0||result.sourceRequests>25)throw Error('JUNTAS_BUDGET_INVALID');
     return {created:result.created,updated:result.updated,unchanged:result.unchanged,publicationAttempts:result.publicationAttempts,sourceRequests:result.sourceRequests,completed:result.completed,status:result.completed?'OK':'PARTIAL',coverage:result.coverage,roots:result.results?.map(row=>({rootId:row.rootId,created:row.created,updated:row.updated,unchanged:row.unchanged,publicationAttempts:row.publicationAttempts})),checkpointTransport:db.metrics(),closed:true};
   }finally{if(attempted)await gate('close');}

@@ -7,11 +7,15 @@ on:
         description: Stable operation ID reused to resume this canary
         required: true
         type: string
+      candidate_sha:
+        description: Exact reviewed commit SHA on the authorized candidate branch
+        required: true
+        type: string
       entity:
         description: Transfer or reconcile one bounded News entity page
         required: true
         type: choice
-        options: [news_item, news_source, news_reconcile, news_reconcile_check]
+        options: [news_item, news_source, news_reconcile]
       direction:
         description: Forward canary copy or guarded inverse recovery
         required: true
@@ -40,16 +44,11 @@ jobs:
       - name: Require the reviewed candidate SHA and a stable operation ID
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ github.sha }}
-          ENTITY: ${{ inputs.entity }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: |
           [[ "$OPERATION_ID" =~ ^[A-Za-z0-9:_-]{6,100}$ ]]
           [[ "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$CANDIDATE_SHA" == "$GITHUB_SHA" ]]
-          if [[ "$ENTITY" == 'news_reconcile_check' ]]; then
-            test "$OPERATION_ID" = 'news-catalog-reconcile-v1'
-            test '${{ inputs.direction }}' = 'd1-to-turso'
-          fi
 
   cloudflare:
     needs: identity
@@ -61,22 +60,24 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
+      - name: Require the reviewed candidate SHA before exposing metrics token
+        env:
+          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
+        run: test "$REVIEWED_SHA" = "$GITHUB_SHA"
       - name: Read fresh Cloudflare quotas
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_USAGE_REPORT_FILE: cloudflare-usage.json
-        run: node scripts/cloudflare-resource-analytics-report.mjs ${{ inputs.operation_id == 'cloudflare-diagnostics' && '--diagnose' || '' }}
+        run: node scripts/cloudflare-resource-analytics-report.mjs
       - name: Attest the current operation
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ github.sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: node scripts/create-provider-preflight-attestation.mjs --provider cloudflare --report cloudflare-usage.json --output cloudflare-attestation.json
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('cloudflare-usage.json') != '' }}
         with: { name: preflight-cloudflare, path: '*cloudflare*.json', if-no-files-found: error }
 
   turso:
-    if: inputs.operation_id != 'cloudflare-diagnostics'
     needs: identity
     runs-on: ubuntu-latest
     environment: turso-news-canary-turso-read
@@ -86,22 +87,21 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
-      - name: Reserve prior Turso usage from verified receipts
+      - name: Require the reviewed candidate SHA before exposing usage token
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/prepare-turso-catalog-reservations.mjs
+          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
+        run: test "$REVIEWED_SHA" = "$GITHUB_SHA"
       - name: Read fresh organization-wide Turso quotas
         env:
           TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
           TURSO_ORGANIZATION_SLUG: possee41
-          TURSO_PLATFORM_TOKEN_NAME: docentetuc-analytics-org-readcombo-20261202
           TURSO_USAGE_MAX_PERCENT: '75'
           TURSO_USAGE_REPORT_FILE: turso-usage.json
         run: node scripts/check-turso-free-usage.mjs
       - name: Attest the current operation
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ github.sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: node scripts/create-provider-preflight-attestation.mjs --provider turso --report turso-usage.json --output turso-attestation.json
       - uses: actions/upload-artifact@v4
         with: { name: preflight-turso, path: '*turso*.json', if-no-files-found: error }
@@ -119,7 +119,7 @@ jobs:
       - name: Verify fresh paired budgets for the same run, SHA and operation
         env:
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ github.sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
           PREFLIGHT_CLOUDFLARE: provider-reports/cloudflare-attestation.json
           PREFLIGHT_TURSO: provider-reports/turso-attestation.json
         run: node scripts/verify-provider-preflight-pair.mjs --cloudflare "$PREFLIGHT_CLOUDFLARE" --turso "$PREFLIGHT_TURSO"
@@ -127,7 +127,7 @@ jobs:
         with: { name: paired-news-canary-preflight, path: provider-reports/*.json, if-no-files-found: error }
 
   transfer-page:
-    if: inputs.execute == true && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
+    if: inputs.execute == true && needs.paired-preflight.result == 'success' && github.repository == 'possee41/docentetuc' && vars.D1_TURSO_MIGRATION_FREEZE == 'false' && vars.D1_TURSO_MIGRATION_FREEZE != 'true' && github.ref == 'refs/heads/candidate/turso-stage7-consolidated-20261202'
     needs: [identity, cloudflare, turso, paired-preflight]
     runs-on: ubuntu-latest
     environment: turso-news-canary-apply
@@ -146,29 +146,25 @@ jobs:
         env:
           APPLY_APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
           ROLLBACK_APPROVED: ${{ vars.TURSO_CANARY_ROLLBACK_APPROVED }}
-          RECONCILE_APPROVED: ${{ vars.TURSO_NEWS_RECONCILE_APPROVED }}
           DIRECTION: ${{ inputs.direction }}
-          ENTITY: ${{ inputs.entity }}
+          REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
         run: |
-          if [[ "$DIRECTION" == "d1-to-turso" && "$ENTITY" == "news_reconcile_check" ]]; then test "$RECONCILE_APPROVED" = true
-          elif [[ "$DIRECTION" == "d1-to-turso" ]]; then test "$APPLY_APPROVED" = true
+          test "$REVIEWED_SHA" = "$GITHUB_SHA"
+          if [[ "$DIRECTION" == "d1-to-turso" ]]; then test "$APPLY_APPROVED" = true
           else test "$ROLLBACK_APPROVED" = true; fi
       - name: Copy one resumable public News page
         env:
-          GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           OPERATION_ID: ${{ inputs.operation_id }}
-          CANDIDATE_SHA: ${{ github.sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          TURSO_NEWS_CANARY_REVIEWED_SHA: ${{ vars.TURSO_NEWS_CANARY_REVIEWED_SHA }}
           NEWS_CANARY_ENTITY: ${{ inputs.entity }}
           NEWS_CANARY_DIRECTION: ${{ inputs.direction }}
-          ENTITY: ${{ inputs.entity }}
           TURSO_CANARY_APPLY_APPROVED: ${{ vars.TURSO_CANARY_APPLY_APPROVED }}
           TURSO_CANARY_ROLLBACK_APPROVED: ${{ vars.TURSO_CANARY_ROLLBACK_APPROVED }}
-          NEWS_RECONCILE_APPROVED: ${{ vars.TURSO_NEWS_RECONCILE_APPROVED }}
-          NEWS_RECONCILE_OPERATION_ID: ${{ inputs.operation_id }}
           CLOUDFLARE_PREFLIGHT_REPORT: provider-reports/cloudflare-attestation.json
           TURSO_PREFLIGHT_REPORT: provider-reports/turso-attestation.json
           D1_READ_TOKEN: ${{ inputs.direction == 'd1-to-turso' && secrets.D1_READ_TOKEN || '' }}
@@ -176,17 +172,5 @@ jobs:
           D1_ACCOUNT_ID: ${{ vars.D1_ACCOUNT_ID }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
           TURSO_DATABASE_URL: ${{ vars.TURSO_DATABASE_URL }}
-          TURSO_SYNC_AUTH_TOKEN: ${{ inputs.entity != 'news_reconcile_check' && secrets.TURSO_SYNC_AUTH_TOKEN || '' }}
-          TURSO_READ_AUTH_TOKEN: ${{ secrets.TURSO_READ_AUTH_TOKEN }}
-        run: |
-          if [[ "$ENTITY" == 'news_reconcile_check' ]]; then node scripts/reconcile-news-turso.mjs
-          else node scripts/run-news-turso-canary-page.mjs; fi
-      - name: Require exact public News reconciliation
-        if: ${{ inputs.entity == 'news_reconcile_check' }}
-        run: node -e "const r=require('./news-reconciliation-report.json');if(r.match!==true)process.exit(1)"
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('d1-receipt.json') != '' }}
-        with: { name: d1-resource-receipt, path: d1-receipt.json, retention-days: 90 }
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && hashFiles('news-reconciliation-report.json') != '' }}
-        with: { name: news-reconciliation-report, path: news-reconciliation-report.json, retention-days: 90 }
+          TURSO_SYNC_AUTH_TOKEN: ${{ secrets.TURSO_SYNC_AUTH_TOKEN }}
+        run: node scripts/run-news-turso-canary-page.mjs

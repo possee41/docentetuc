@@ -29,7 +29,6 @@ jobs:
   preflight:
     if: >-
       github.repository == 'possee41/docentetuc' &&
-      vars.D1_TURSO_MIGRATION_FREEZE != 'true' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       vars.JUNTAS_PRODUCTION_ENABLED == 'true' && github.run_attempt == 1 &&
       (
@@ -118,8 +117,16 @@ jobs:
           import { readFileSync } from 'node:fs';
           const lines = readFileSync('juntas-production-result.jsonl', 'utf8').trim().split(/\r?\n/).filter(Boolean);
           const result = lines.map(line => JSON.parse(line)).reverse().find(item => typeof item?.completed === 'boolean');
-          if (!result || result.completed !== true || result.status !== 'OK') throw Error('JUNTAS_SYNC_INCOMPLETE');
-          console.log(JSON.stringify({ completed: true, sourceRequests: result.sourceRequests, publicationAttempts: result.publicationAttempts }));
+          // El mantenimiento acotado de Juntas puede cerrar un lote válido como PARTIAL
+          // con checkpoints persistentes; sólo se rechazan ejecuciones sin evidencia,
+          // límites inválidos, lease sin cerrar o estados incoherentes.
+          if (!result || typeof result.completed !== 'boolean' || !['OK', 'PARTIAL'].includes(result.status) ||
+              result.closed !== true ||
+              !Number.isInteger(result.sourceRequests) || result.sourceRequests < 0 || result.sourceRequests > 25 ||
+              !Number.isInteger(result.publicationAttempts) || result.publicationAttempts < 0 || result.publicationAttempts > 20 ||
+              (result.completed ? result.status !== 'OK' : result.status !== 'PARTIAL' || result.sourceRequests === 0 && result.publicationAttempts === 0))
+            throw Error('JUNTAS_SYNC_INCOMPLETE');
+          console.log(JSON.stringify({ completed: result.completed, status: result.status, partial: result.completed === false, closed: true, sourceRequests: result.sourceRequests, publicationAttempts: result.publicationAttempts }));
           NODE
       - name: Independent idempotent closure, including failures
         if: always()

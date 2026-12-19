@@ -28,6 +28,16 @@ const paths = { news: "/api/internal/news-discovery", fdci: "/api/internal/fdci-
   infd: "/api/internal/public-source-import/infd" };
 const GATE_PATH = "/api/internal/import-gate";
 const LEASE_MIN_SECONDS = 60, LEASE_MAX_SECONDS = 900, LEASE_DEFAULT_SECONDS = 600;
+// Turso control-plane identity and usage are stable within a short window. A
+// per-isolate cache avoids one platform round trip per metadata page while
+// keeping a fresh check at least once a minute. Failures are never cached.
+const PLATFORM_CACHE_MS = 60_000;
+let budgetCache = { key: "", at: 0, value: null };
+let identityCache = { key: "", at: 0, value: null };
+const budgetKey = env => [env.TURSO_PLATFORM_READ_TOKEN, env.TURSO_ORGANIZATION_SLUG || "possee41",
+  env.TURSO_USAGE_MAX_PERCENT || "75"].join("\n");
+const identityKey = env => [env.TURSO_PRIVATE_DATABASE_URL, env.TURSO_PRIVATE_AUTH_TOKEN,
+  env.TURSO_DATABASE_URL, env.TURSO_SYNC_AUTH_TOKEN, env.TURSO_PLATFORM_READ_TOKEN].join("\n");
 const noStore = { "Cache-Control": "no-store" };
 const reply = (status, code) => Response.json({ error: code }, { status, headers: noStore });
 const sourceByPath = new Map(Object.entries(paths).map(([source, path]) => [path, source]));
@@ -222,16 +232,28 @@ export function createSourceImportGateway(dependencies = {}) { return { async fe
   if (!env.TURSO_PRIVATE_DATABASE_URL || !env.TURSO_PRIVATE_AUTH_TOKEN) return reply(503, "IMPORT_DISABLED");
   let client;
   try {
-    const budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env);
-    if (!budget.ok) { console.error("turso_budget_blocked", budget.reason); return reply(503, "TURSO_RESOURCE_BUDGET_BLOCKED"); }
+    const realBudget = !dependencies.checkResourceBudget, key = budgetKey(env);
+    let budget;
+    if (realBudget && budgetCache.key === key && Date.now() - budgetCache.at < PLATFORM_CACHE_MS) budget = budgetCache.value;
+    else {
+      budget = await (dependencies.checkResourceBudget || checkTursoFreeResourceBudget)(env);
+      if (realBudget && budget.ok) budgetCache = { key, at: Date.now(), value: budget };
+    }
+    if (!budget.ok) return reply(503, "TURSO_RESOURCE_BUDGET_BLOCKED");
     const [{ createClient }, { privateDatabaseFor }] = await Promise.all([
       dependencies.createClient ? Promise.resolve({ createClient: dependencies.createClient }) : import("@libsql/client/web"),
       dependencies.privateDatabaseFor ? Promise.resolve({ privateDatabaseFor: dependencies.privateDatabaseFor }) : import("../lib/private-database-factory.ts")]);
-    const identity = await (dependencies.verifyTursoTargets || verifyTursoProductionTargets)({
-      platformToken: env.TURSO_PLATFORM_READ_TOKEN,
-      private: { url: env.TURSO_PRIVATE_DATABASE_URL, token: env.TURSO_PRIVATE_AUTH_TOKEN },
-      public: { url: env.TURSO_DATABASE_URL, token: env.TURSO_SYNC_AUTH_TOKEN },
-    }, { createClient });
+    const realIdentity = !dependencies.verifyTursoTargets, targetKey = identityKey(env);
+    let identity;
+    if (realIdentity && identityCache.key === targetKey && Date.now() - identityCache.at < PLATFORM_CACHE_MS) identity = identityCache.value;
+    else {
+      identity = await (dependencies.verifyTursoTargets || verifyTursoProductionTargets)({
+        platformToken: env.TURSO_PLATFORM_READ_TOKEN,
+        private: { url: env.TURSO_PRIVATE_DATABASE_URL, token: env.TURSO_PRIVATE_AUTH_TOKEN },
+        public: { url: env.TURSO_DATABASE_URL, token: env.TURSO_SYNC_AUTH_TOKEN },
+      }, { createClient });
+      if (realIdentity && identity?.verified === true) identityCache = { key: targetKey, at: Date.now(), value: identity };
+    }
     if (identity?.verified !== true || !identity.targets?.private) return reply(503, "DATABASE_IDENTITY_UNAVAILABLE");
     client = createClient({ url: env.TURSO_PRIVATE_DATABASE_URL, authToken: env.TURSO_PRIVATE_AUTH_TOKEN });
     const privateBindings = { AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: env.TURSO_PRIVATE_DATABASE_URL,
@@ -239,8 +261,7 @@ export function createSourceImportGateway(dependencies = {}) { return { async fe
     const database = privateDatabaseFor(privateBindings, () => client);
     return await handleRequest(request, { ...env, DB: database, __NEWS_PRIVATE_DATABASE: database,
       [tursoIdentity]: identity.targets.private }, dependencies);
-  } catch (error) {
-    console.error("turso_gateway_failure", error?.message);
+  } catch {
     return reply(503, "PRIVATE_DATABASE_UNAVAILABLE");
   } finally { client?.close(); }
 } }; }
