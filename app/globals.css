@@ -760,7 +760,7 @@ button:disabled { opacity: .68; }
   --text-muted: #5f7a8c;
   --surface-primary: rgb(255 255 255 / .97);
   --surface-secondary: rgb(247 251 252 / .95);
-  --surface-glass: rgb(255 255 255 / .86);
+  --surface-glass: rgb(255 255 255 / .92);
   --accent-soft: rgb(216 238 244 / .8);
   --accent-text: #0b6690;
   --radius: 1.15rem;
@@ -795,7 +795,7 @@ button:disabled { opacity: .68; }
   --text-muted: #93b6c7;
   --surface-primary: rgb(10 34 54 / .96);
   --surface-secondary: rgb(13 42 61 / .94);
-  --surface-glass: rgb(6 22 34 / .82);
+  --surface-glass: rgb(6 22 34 / .92);
   --accent-soft: rgb(18 63 87 / .86);
   --accent-text: #7cd8f2;
 }

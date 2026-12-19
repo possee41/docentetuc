@@ -73,7 +73,7 @@
   --text-muted: #7b6a91;
   --surface-primary: rgb(255 253 255 / .94);
   --surface-secondary: rgb(251 246 255 / .9);
-  --surface-glass: rgb(255 252 255 / .82);
+  --surface-glass: rgb(255 252 255 / .92);
   --input-background: rgb(255 253 255 / .96);
   --accent-soft: rgb(234 223 255 / .82);
   --accent-text: #5b3fbf;
@@ -135,7 +135,7 @@
   --text-muted: #b3a3cc;
   --surface-primary: rgb(30 21 51 / .95);
   --surface-secondary: rgb(36 25 56 / .92);
-  --surface-glass: rgb(18 12 33 / .78);
+  --surface-glass: rgb(18 12 33 / .92);
   --input-background: rgb(41 29 64 / .96);
   --accent-soft: rgb(70 48 108 / .72);
   --accent-text: #d3c0ff;

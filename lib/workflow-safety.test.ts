@@ -26,9 +26,9 @@ test("FDCI deja preparada la programación acotada sin activarla", () => {
 
 test("FDCI abre una compuerta autolimitada y la cierra incluso ante fallos", () => {
   const yaml = readFileSync(new URL("../.github/workflows/fdci-gateway-import.yml", import.meta.url), "utf8");
-  assert.match(yaml, /scripts\/fdci-release\/import-gate\.mjs preflight/);
-  assert.match(yaml, /scripts\/fdci-release\/import-gate\.mjs run/);
-  assert.match(yaml, /scripts\/fdci-release\/import-gate\.mjs close/);
+  assert.match(yaml, /scripts\/import-gate\.mjs preflight/);
+  assert.match(yaml, /scripts\/import-gate\.mjs run/);
+  assert.match(yaml, /scripts\/import-gate\.mjs close/);
   assert.match(yaml, /IMPORT_GATE_TTL_SECONDS: '600'/);
   assert.match(yaml, /if: always\(\)/);
   assert.match(yaml, /set -o pipefail/);
@@ -47,7 +47,7 @@ test("FDCI exige destino, SHA separado y límites fijos sin exponer secretos al 
   assert.match(yaml, /FDCI_MAX_PUBLICATIONS: '2'/);
   assert.match(yaml, /FDCI_PAUSE_MS: '400'/);
   assert.doesNotMatch(yaml, /options:.*full|d321e722/);
-  assert.ok(yaml.indexOf("scripts/fdci-release/import-gate.mjs preflight") < yaml.indexOf("scripts/fdci-release/import-gate.mjs run"));
+  assert.ok(yaml.indexOf("scripts/import-gate.mjs preflight") < yaml.indexOf("scripts/import-gate.mjs run"));
   const jobEnv = yaml.slice(yaml.indexOf("    env:"), yaml.indexOf("    steps:"));
   assert.doesNotMatch(jobEnv, /secrets\./);
   assert.match(yaml, /persist-credentials: false/);

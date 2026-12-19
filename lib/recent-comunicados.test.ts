@@ -18,7 +18,7 @@ test('hoy y ayer cambian en medianoche de TucumÃ¡n, sin usar fecha de importaciÃ
 test('API paginada muestra solo avisos individuales recientes y conserva filas antiguas', async () => {
   const db = new DatabaseSync(':memory:');
   try {
-    db.exec('CREATE TABLE publications (id TEXT, source TEXT, kind TEXT, category TEXT, metadata TEXT, removed_at TEXT, source_published_at TEXT, junta TEXT, level TEXT, title TEXT, summary TEXT, updated_at TEXT)');
+    db.exec('CREATE TABLE publications (id TEXT, source TEXT, kind TEXT, category TEXT, metadata TEXT, removed_at TEXT, source_published_at TEXT, junta TEXT, level TEXT, title TEXT, summary TEXT, updated_at TEXT); CREATE TABLE sync_state (source TEXT PRIMARY KEY, last_attempt_at TEXT, last_successful_sync_at TEXT)');
     const days = recentComunicadoDays();
     const old = new Date(Date.parse(`${days.yesterday}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
     const meta = JSON.stringify({ official: { sourceCategory: 'Comunicados' } });

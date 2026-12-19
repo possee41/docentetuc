@@ -17,12 +17,14 @@ test("D1 news outbox emits public stable IDs and tombstones without queueing oth
       CREATE TABLE juntas_import_checkpoint(root_id TEXT PRIMARY KEY,category TEXT,state_json TEXT,status TEXT,last_attempt_at TEXT,last_success_at TEXT,error_code TEXT,lease_owner TEXT,lease_until TEXT);
       CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY,revision INTEGER,cycle INTEGER,after_key TEXT,upper_key TEXT,failures INTEGER,last_error_code TEXT,last_cycle_status TEXT,last_completed_at TEXT);
       CREATE TABLE sync_state(source TEXT PRIMARY KEY,synced_at TEXT,last_attempt_at TEXT,last_successful_sync_at TEXT,sync_status TEXT,error_code TEXT,error_message TEXT);`);
-    const migration37=readFileSync(new URL("../migrations/0037_turso_public_catalog_outbox.sql", import.meta.url));
-    const migration38=readFileSync(new URL("../migrations/0038_turso_news_outbox_only.sql", import.meta.url), "utf8");
+    const migration37=readFileSync(new URL("../migrations/0037_turso_public_catalog_outbox.sql", import.meta.url), "utf8").replace(/\r\n/g,"\n");
+    const migration38=readFileSync(new URL("../migrations/0038_turso_catalog_transfer_state.sql", import.meta.url), "utf8");
+    const migration39=readFileSync(new URL("../migrations/0039_turso_news_outbox_only.sql", import.meta.url), "utf8");
     assert.equal(createHash("sha256").update(migration37).digest("hex"),"b21ce2a0d66fa2fdfedf080063cbb1da43326ba89ba8295d83185740f23bf5a7");
-    assert.doesNotMatch(migration38,/DROP\s+TABLE|DELETE\s+FROM/i);
-    db.exec(migration37.toString("utf8"));
+    assert.doesNotMatch(migration39,/DROP\s+TABLE|DELETE\s+FROM/i);
+    db.exec(migration37);
     db.exec(migration38);
+    db.exec(migration39);
     const watermarkPlan=db.prepare(`EXPLAIN QUERY PLAN ${NEWS_OUTBOX_WATERMARK_QUERY}`).all().map(row=>row.detail).join(" ");
     assert.match(watermarkPlan,/idx_turso_public_catalog_outbox_entity_id/);
     const insert = db.prepare(`INSERT INTO publications(id,source,kind,category,title,content_hash,metadata,removed_at)

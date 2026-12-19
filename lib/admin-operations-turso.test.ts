@@ -2,8 +2,38 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { createClient } from "@libsql/client";
+
+// Local libSQL native bindings in @libsql/client 0.18 keep Windows file handles
+// open until process exit, making temp backup cleanup fail with EPERM. These
+// tests exercise the SQL migrations; node:sqlite uses the same SQLite engine
+// and releases handles synchronously, while remote libSQL compatibility stays
+// covered by the Turso schema/outbox suites.
+function createClient(config: { url: string }) {
+  const file = config.url.replace(/^file:/, "");
+  const db = new DatabaseSync(file);
+  let closed = false;
+  const params = (args: unknown[] | undefined) => (args || []).map(value => value === undefined ? null : value) as never[];
+  return {
+    async execute(input: string | { sql: string; args?: unknown[] }, args?: unknown[]) {
+      const sql = typeof input === "string" ? input : input.sql;
+      const values = params(typeof input === "string" ? args : input.args);
+      const statement = db.prepare(sql);
+      if (/^\s*(?:SELECT|WITH|EXPLAIN)\b/i.test(sql) || /^\s*PRAGMA\b/i.test(sql) && !sql.includes("=")) {
+        return { rows: statement.all(...values) as Record<string, unknown>[] };
+      }
+      statement.run(...values);
+      return { rows: [] as Record<string, unknown>[] };
+    },
+    async executeMultiple(sql: string) { db.exec(sql); return { rows: [] }; },
+    close() {
+      if (closed) return;
+      closed = true;
+      db.close();
+    },
+  };
+}
 
 const migration40 = readFileSync(new URL("../migrations/0040_admin_operations.sql", import.meta.url), "utf8");
 const migration41 = readFileSync(new URL("../migrations/0041_admin_automation_lock.sql", import.meta.url), "utf8");
@@ -147,8 +177,8 @@ test("0006 se aplica de forma aditiva sobre un privado Turso ya inicializado (00
     assert.equal((await restored.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='admin_operations'")).rows.length, 0);
     await restored.close(); restored = null;
   } finally {
-    try { await client.close(); } catch { /* ya cerrado */ }
-    try { await restored?.close(); } catch { /* ya cerrado */ }
+    try { client.close(); } catch { /* ya cerrado */ }
+    try { restored?.close(); } catch { /* ya cerrado */ }
     rmSync(directory, { recursive: true, force: true });
   }
 });
