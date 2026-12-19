@@ -77,10 +77,11 @@ export async function runDailyNews(config, codeSha, { store, sourceFetch = fetch
         body: JSON.stringify({ articles: [payload.items[0].article], maxCandidates: 1 }), signal: AbortSignal.timeout(20_000) });
       if (!r.ok) throw Error(`NEWS_RECEIVER_HTTP_${r.status}`);
       const ack = await r.json(), result = ack.result, published = Number(result?.published ?? 0);
+      const delivered = Number(result?.created) + Number(result?.updated) + Number(result?.unchanged);
+      const retainedOld = result?.skipped === 1 && delivered === 0 && Number(result?.created) === 0 && Number(result?.updated) === 0 && Number(result?.unchanged) === 0;
       if (ack.status !== "OK" || typeof ack.autoPublish !== "boolean" || ack.notifications !== false || ack.totalReceived !== 1 ||
-          !result || result.skipped !== 0 || !Number.isSafeInteger(published) || published < 0 || published > 1 ||
-          result.created + result.updated + result.unchanged !== 1 || published > result.created ||
-          !ack.autoPublish && published !== 0 || published > 0 && result.created !== 1)
+          !result || !(retainedOld || result.skipped === 0 && delivered === 1) || !Number.isSafeInteger(published) || published < 0 || published > 1 ||
+          published > result.created || !ack.autoPublish && published !== 0 || published > 0 && result.created !== 1)
         throw Error("NEWS_RECEIVER_ACK_INVALID");
       return { ok: true, received: 1, created: result.created, updated: result.updated, unchanged: result.unchanged, published };
     } }), snapshot);

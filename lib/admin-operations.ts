@@ -180,12 +180,28 @@ function sourceImpact(source: string) {
   return "Las publicaciones nuevas de esta fuente pueden no estar actualizadas para los usuarios.";
 }
 
-function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSources>>["sources"]): AdminIncident[] {
+const JUNTAS_AGGREGATE_SOURCE = "Padrones y Comunicados";
+const JUNTAS_CATEGORY_SOURCES = new Set(["Padrones", "Comunicados"]);
+const JUNTAS_FRESHNESS_MS = 26 * 60 * 60 * 1000;
+
+function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSources>>["sources"], now = new Date()): AdminIncident[] {
   const incidents: AdminIncident[] = [];
   for (const row of sources) {
     if (!["degraded", "unknown"].includes(row.health.state)) continue;
+    // "Padrones y Comunicados" is the aggregate view of the same checkpoints
+    // already represented by Padrones and Comunicados; never duplicate it.
+    if (row.source === JUNTAS_AGGREGATE_SOURCE) continue;
+    if (JUNTAS_CATEGORY_SOURCES.has(row.source)) {
+      // A bounded partial sweep without errors and with recent activity is
+      // normal pending work, not an incident. Errors and stale activity stay
+      // visible as incidents below.
+      if (row.health.subtype === "partial-expected") continue;
+      const lastAttempt = row.lastAttemptAt ? Date.parse(row.lastAttemptAt) : Number.NaN;
+      const recent = Number.isFinite(lastAttempt) && now.getTime() - lastAttempt <= JUNTAS_FRESHNESS_MS;
+      if (row.health.state === "degraded" && !row.errorCode && recent) continue;
+    }
     const externalCode = EXTERNAL_SOURCE_CODES.has(row.status) || row.health.subtype === "external";
-    const partial = row.health.subtype === "partial" || row.health.subtype === "juntas-error";
+    const partial = row.health.subtype === "partial" || row.health.subtype === "partial-expected" || row.health.subtype === "juntas-error";
     const classification: IncidentClassification = externalCode ? "external" : "requires_programming";
     const confirmed = partial;
     const severity: IncidentSeverity = row.health.state === "unknown" ? "low" : "medium";
@@ -503,7 +519,7 @@ export async function adminIncidents(database: CommunityDatabase, publicDatabase
   const operations = await listAdminOperations(database, 40);
   const sourcesResult = await adminSources(database, publicDatabase, settings, now).catch(() => null);
   const sources = sourcesResult?.sources || [];
-  const incidents: AdminIncident[] = sourceAttentionIncidents(sources).map((incident) => ({ ...incident, technicalReport: buildReport(incident, operations) }));
+  const incidents: AdminIncident[] = sourceAttentionIncidents(sources, now).map((incident) => ({ ...incident, technicalReport: buildReport(incident, operations) }));
   const newsSync = await safeFirst<Row>(database, "SELECT last_attempt_at AS lastAttemptAt,last_successful_at AS lastSuccessfulAt,status,pending_candidates AS pendingCandidates FROM news_sync_status WHERE id=1");
   const newsStatus = text(newsSync?.status, 30) || "unknown";
   const newsLastAttempt = iso(newsSync?.lastAttemptAt);

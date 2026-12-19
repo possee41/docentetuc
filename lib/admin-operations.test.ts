@@ -348,21 +348,32 @@ test("diagnóstico específico de una fuente entrega comprobaciones propias y no
   } finally { raw.close(); }
 });
 
-test("fuentes históricas y deshabilitadas no generan incidencias operativas ocultas y los informes son específicos", async () => {
+test("Juntas parciales esperadas no generan incidencias; un error real sí queda visible y sin duplicar el agregado", async () => {
   const { raw, database } = fixture();
   try {
     const juntas = raw.prepare(`INSERT INTO juntas_import_checkpoint
       (root_id,category,status,last_attempt_at,last_success_at,error_code,lease_owner,lease_until,state_json)
       VALUES(?,?,?,?,?,?,?,?,?)`);
+    juntas.run("pad-primaria","Padrones","PARTIAL","2026-12-15T11:00:00Z","2026-12-14T11:00:00Z",null,null,null,
+      JSON.stringify({ queue: Array(33).fill({ id: "folder" }) }));
+    juntas.run("pad-secundaria","Padrones","OK","2026-12-15T11:05:00Z","2026-12-15T11:00:00Z",null,null,null,"{}");
     juntas.run("com-tecnica","Comunicados","PARTIAL","2026-12-15T11:10:00Z","2026-12-14T11:00:00Z",null,null,null,JSON.stringify({ docIndex: 3, queue: [] }));
-    const result = await adminIncidents(database, database, { PUSH_DISPATCH_MODE: "disabled" }, NOW);
-    const byId = Object.fromEntries(result.incidents.map((incident) => [incident.id, incident]));
-    assert.equal(byId["source:Capacitación Docente"], undefined);
-    assert.equal(byId["source:Llamados abiertos"], undefined);
-    assert.equal(byId["source:Resoluciones"], undefined);
-    assert.equal(byId["source:Información oficial Tucumán"], undefined);
-    const juntasIncident = byId["source:Comunicados"];
+    const initial = await adminIncidents(database, database, { PUSH_DISPATCH_MODE: "disabled" }, NOW);
+    const initialById = Object.fromEntries(initial.incidents.map((incident) => [incident.id, incident]));
+    assert.equal(initialById["source:Padrones"], undefined, "el lote parcial acotado sin errores no es una incidencia");
+    assert.equal(initialById["source:Comunicados"], undefined, "el recorrido parcial acotado sin errores no es una incidencia");
+    assert.equal(initialById["source:Padrones y Comunicados"], undefined, "el agregado no duplica las categorías de Juntas");
+    assert.equal(initialById["source:Llamados abiertos"], undefined);
+    assert.equal(initialById["source:Resoluciones"], undefined);
+    assert.equal(initialById["source:Información oficial Tucumán"], undefined);
+
+    raw.prepare("UPDATE juntas_import_checkpoint SET error_code='JUNTAS_GATEWAY_UNAVAILABLE' WHERE root_id='pad-primaria'").run();
+    const failed = await adminIncidents(database, database, { PUSH_DISPATCH_MODE: "disabled" }, NOW);
+    const byId = Object.fromEntries(failed.incidents.map((incident) => [incident.id, incident]));
+    const juntasIncident = byId["source:Padrones"];
     assert.ok(juntasIncident);
+    assert.equal(byId["source:Padrones y Comunicados"], undefined);
+    assert.equal(byId["source:Comunicados"], undefined);
     assert.equal(juntasIncident.classification, "requires_programming");
     assert.equal(juntasIncident.actions.some((action) => action.label === "Diagnosticar esta fuente"), true);
     assert.ok(juntasIncident.actions.some((action) => action.navigateTo === "sources"));
@@ -370,6 +381,22 @@ test("fuentes históricas y deshabilitadas no generan incidencias operativas ocu
     assert.ok(juntasIncident.openCodeContext?.some((line) => line.includes("Referencias sugeridas")));
     assert.match(juntasIncident.technicalReport, /## Contexto específico para OpenCode/);
     assert.match(juntasIncident.technicalReport, /Pendientes conocidos: Pendientes actuales de Juntas/);
+    assert.match(juntasIncident.evidence.join(" "), /JUNTAS_GATEWAY_UNAVAILABLE/);
+  } finally { raw.close(); }
+});
+
+test("Juntas sin actividad reciente sigue visible como incidencia necesaria", async () => {
+  const { raw, database } = fixture();
+  try {
+    raw.prepare(`INSERT INTO juntas_import_checkpoint
+      (root_id,category,status,last_attempt_at,last_success_at,error_code,lease_owner,lease_until,state_json)
+      VALUES('com-tecnica','Comunicados','PARTIAL','2026-12-13T09:00:00Z','2026-12-12T09:00:00Z',NULL,NULL,NULL,'{}')`).run();
+    const result = await adminIncidents(database, database, { PUSH_DISPATCH_MODE: "disabled" }, NOW);
+    const byId = Object.fromEntries(result.incidents.map((incident) => [incident.id, incident]));
+    assert.ok(byId["source:Comunicados"]);
+    assert.equal(byId["source:Comunicados"].classification, "requires_programming");
+    assert.match(byId["source:Comunicados"].title, /cobertura parcial sin actividad reciente/i);
+    assert.equal(byId["source:Padrones y Comunicados"], undefined);
   } finally { raw.close(); }
 });
 

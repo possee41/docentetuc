@@ -328,7 +328,7 @@ test('Comunicación Tucumán entra como candidata oficial por su extractor HTML 
   const store = memory();
   const source = feeds({ 'www.comunicaciontucuman.gob.ar': { html: [
     { id: 244512, slug: 'celebraron-dia', title: 'Celebraron el Día de la Educación', date: '27 Nov 2026' },
-    { id: 244473, slug: 'nuevos-materiales', title: 'Escuelas con nuevos materiales', date: '25 Nov 2026' },
+    { id: 244473, slug: 'nuevos-materiales', title: 'Escuelas con nuevos materiales', date: '28 Nov 2026' },
   ] } });
   const sink = receiver();
   const later = new Date('2026-11-29T12:00:00Z');

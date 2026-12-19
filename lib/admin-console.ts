@@ -258,6 +258,14 @@ function sourceHealth(row: { source: string; syncedAt: string | null; lastAttemp
     return { state: "unknown", label: "No verificado", reason: "No hay un estado reciente verificable para esta fuente.", subtype: "unknown" };
   }
   if (status === "PARTIAL") {
+    const success = parseTimestamp(row.lastSuccessfulSyncAt || row.syncedAt);
+    const threshold = DAILY_ACTIVE_SOURCES.has(row.source) ? DAILY_FRESHNESS_MS : DEFAULT_FRESHNESS_MS;
+    if (Number.isFinite(success) && now - success > threshold) {
+      const hours = Math.floor((now - success) / 3_600_000);
+      return { state: "degraded", label: "Sin éxito reciente",
+        reason: `La última ejecución no completó todo el recorrido y el último éxito fue hace ${hours} h; supera el umbral diario de 26 horas. Puede haber contenido pendiente.`,
+        subtype: "stale" };
+    }
     return { state: "degraded", label: "Recorrido parcial", reason: "La última ejecución no completó todo el recorrido; puede haber contenido pendiente.", subtype: "partial" };
   }
   if (status === "OK") {
@@ -308,10 +316,27 @@ function juntasHealth(summary: JuntaSummary | null, now: number, labelPrefix = "
     };
   }
   const hasErrors = summary.errors.length > 0;
+  const attemptAge = summary.latestAttemptAt ? now - parseTimestamp(summary.latestAttemptAt) : Number.NaN;
+  const recent = Number.isFinite(attemptAge) && attemptAge <= DAILY_FRESHNESS_MS;
+  if (!hasErrors && recent) {
+    return {
+      health: { state: "degraded" as const, label: "Cobertura parcial en curso", subtype: "partial-expected",
+        reason: `${labelPrefix}Juntas continúa el recorrido acotado mediante ejecuciones programadas: ${detail}. No hay errores registrados; cobertura parcial no equivale a sincronización completa.` },
+      pendingNote: `Pendientes actuales de Juntas: ${detail}.`,
+      lastAttemptAt: summary.latestAttemptAt, lastSuccessAt: summary.latestSuccessAt,
+    };
+  }
+  if (!hasErrors) {
+    return {
+      health: { state: "degraded" as const, label: "Cobertura parcial sin actividad reciente", subtype: "stale",
+        reason: `${labelPrefix}Juntas informa cobertura parcial: ${detail}. No hay errores registrados, pero la última actividad supera el umbral diario de 26 horas.` },
+      pendingNote: `Pendientes actuales de Juntas: ${detail}.`,
+      lastAttemptAt: summary.latestAttemptAt, lastSuccessAt: summary.latestSuccessAt,
+    };
+  }
   return {
-    health: { state: "degraded" as const, label: hasErrors ? "Cobertura parcial con error" : "Cobertura parcial",
-      subtype: hasErrors ? "juntas-error" : "partial",
-      reason: `${labelPrefix}Juntas informa cobertura parcial: ${detail}. ${hasErrors ? "Hay errores registrados que requieren revisión." : "No hay errores registrados; el recorrido continúa por ejecuciones acotadas."}` },
+    health: { state: "degraded" as const, label: "Cobertura parcial con error", subtype: "juntas-error",
+      reason: `${labelPrefix}Juntas informa cobertura parcial: ${detail}. Hay errores registrados que requieren revisión.` },
     pendingNote: `Pendientes actuales de Juntas: ${detail}.`,
     lastAttemptAt: summary.latestAttemptAt, lastSuccessAt: summary.latestSuccessAt,
   };

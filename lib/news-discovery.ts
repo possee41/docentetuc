@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { CommunityDatabase } from "./community.ts";
 import { isPrivateOrLoopbackHost, normalizeNewsSourceUrl } from "./news-editorial.ts";
 import { NEWS_AUTO_POLICY_VERSION, newsAutoPublishDecision } from "./news-auto-publish.ts";
+import { isNewsOlderThanRetention, NEWS_RETENTION_MS } from "./news-retention.ts";
 
 export const NEWS_FEEDS = [
   { key: "ministry", name: "Ministerio de Educación de Tucumán", type: "official", topic: "Educación", url: "https://www.educaciontuc.gov.ar/feed/", host: "www.educaciontuc.gov.ar", format: "rss" },
@@ -80,8 +81,9 @@ export function parseNewsFeed(xml: string, feed: Feed, now = new Date(), maxArti
     const updatedText = feed.format === "atom" ? tag(block, "updated") : tag(block, "pubDate");
     const updated = new Date(decode(updatedText).trim());
     if (!title || !url || Number.isNaN(published.getTime()) || Number.isNaN(updated.getTime()) || seen.has(url)) continue;
-    // Discovery is for current articles. Old source archives remain accessible at their source.
-    if (published.getTime() > now.getTime() + 86_400_000 || published.getTime() < now.getTime() - 45 * 86_400_000) continue;
+    // Discovery is for current articles; the 48h retention window also prevents
+    // a deleted old article from being re-inserted by a later feed read.
+    if (published.getTime() > now.getTime() + 86_400_000 || published.getTime() < now.getTime() - NEWS_RETENTION_MS) continue;
     seen.add(url);
     const excerpt = tag(block, feed.format === "rss" ? "description" : "content");
     const summary = cleanExcerpt(excerpt);
@@ -190,6 +192,9 @@ export async function importNewsCandidates(database: CommunityDatabase, articles
     const url = canonical(article.url, article.feed.host, pathPrefix);
     if (!url || !article.title.trim() || article.title.length > 160 || !/^[0-9a-f]{64}$/.test(article.fingerprint))
       throw new Error("NEWS_ARTICLE_INVALID");
+    // Defense in depth for a residual queue item created before the 48h policy:
+    // never re-insert an old article. Exact 48h boundary is still accepted.
+    if (isNewsOlderThanRetention(article.publishedAt, now)) { skipped++; continue; }
     const itemId = uuid(`news:${article.feed.key}:${url}`);
     const sourceId = uuid(`source:${article.feed.key}:${url}`);
     const existing = await database.prepare("SELECT news_item_id FROM news_sources WHERE normalized_url=? LIMIT 1").bind(url)
