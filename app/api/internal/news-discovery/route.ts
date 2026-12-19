@@ -87,14 +87,18 @@ export async function POST(request: Request) {
         errorType: typeof source.errorType === "string" && /^[A-Z_]{1,40}$/.test(source.errorType) ? source.errorType : null });
     }
     const status = input.status as "success" | "partial" | "failed";
-    const lastSuccess = status === "success" ? observedAt : null;
     try {
-      const retention = await purgeExpiredNews(database, new Date(observedAt));
+      let retention, retentionFailed = false;
+      try { retention = await purgeExpiredNews(database, new Date(observedAt)); }
+      catch { retentionFailed = true; }
+      const effectiveStatus = retentionFailed ? "failed" : status;
+      const lastSuccess = effectiveStatus === "success" ? observedAt : null;
       await database.prepare(`INSERT INTO news_sync_status(id,last_attempt_at,last_successful_at,status,sources_json,pending_candidates,updated_at)
         VALUES(1,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
         last_successful_at=COALESCE(excluded.last_successful_at,news_sync_status.last_successful_at),status=excluded.status,
         sources_json=excluded.sources_json,pending_candidates=excluded.pending_candidates,updated_at=excluded.updated_at`)
-        .bind(observedAt, lastSuccess, status, JSON.stringify(sources), Number(input.pendingCandidates), observedAt).run();
+        .bind(observedAt, lastSuccess, effectiveStatus, JSON.stringify(sources), Number(input.pendingCandidates), observedAt).run();
+      if (retentionFailed) return Response.json({ error: "No pudimos aplicar la retención de Noticias." }, { status: 503, headers: { "Cache-Control": "no-store" } });
       return Response.json({ status: "OK", retention }, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
       console.error("[news-discovery] status write failed", error);

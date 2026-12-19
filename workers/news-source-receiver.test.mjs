@@ -87,3 +87,24 @@ test("el receptor rechaza estado inválido sin ejecutar la purga", async () => {
   } finally { raw.close(); }
 });
 
+
+test("un error de purga se registra como fallo y nunca como sincronización exitosa", async () => {
+  const { raw, database } = fixture();
+  try {
+    addItem(raw, "old", new Date(Date.parse(CUTOFF) - 1).toISOString());
+    raw.prepare("INSERT INTO news_sync_status(id,last_attempt_at,last_successful_at,status,sources_json,pending_candidates,updated_at) VALUES(1,?,?,'success','[]',0,?)")
+      .run("2026-12-18T10:00:00.000Z", "2026-12-18T10:00:00.000Z", "2026-12-18T10:00:00.000Z");
+    const failing = { ...database, async batch() { throw new Error("DELETE_FAILED"); } };
+    const response = await receiver.fetch(new Request("https://worker.invalid/api/internal/news-discovery", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "status", status: "success", observedAt: NOW.toISOString(), sources: [], pendingCandidates: 0 }),
+    }), { AUTH_DATABASE_BACKEND: "d1", DB: failing });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "NEWS_RETENTION_FAILED" });
+    const status = raw.prepare("SELECT last_attempt_at,last_successful_at,status FROM news_sync_status WHERE id=1").get();
+    assert.equal(status.status, "failed");
+    assert.equal(status.last_attempt_at, NOW.toISOString());
+    assert.equal(status.last_successful_at, "2026-12-18T10:00:00.000Z");
+    assert.equal(raw.prepare("SELECT COUNT(*) AS n FROM news_items").get().n, 1);
+  } finally { raw.close(); }
+});
