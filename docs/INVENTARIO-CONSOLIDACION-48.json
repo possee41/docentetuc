@@ -1,0 +1,403 @@
+{
+  "base": "eee35f591e952b0d4bd3025289198b2c9ce1865d",
+  "defaultBranch": "3968ba63d83b14cfd73ed68511582e61033f113e",
+  "total": 48,
+  "nonMerge": 34,
+  "merges": 14,
+  "counts": {
+    "preserved": 1,
+    "integrated_selective": 4,
+    "integrated": 20,
+    "superseded": 3,
+    "merge_no_own_changes": 13,
+    "already_present": 5,
+    "rejected": 1,
+    "merge_resolution_preserved": 1
+  },
+  "items": [
+    {
+      "sha": "7684c5804d6473d00d68f0640ef25b625d23ab0e",
+      "short": "7684c580",
+      "type": "commit",
+      "subject": "ci(comunicados): disable daily schedule",
+      "decision": "preserved",
+      "rationale": "Calendario Comunicados sigue deshabilitado; workflow final igual a default."
+    },
+    {
+      "sha": "c0fbb91869cf6a476fc1be4fd46aedfd2d2d6be0",
+      "short": "c0fbb918",
+      "type": "commit",
+      "subject": "ci: gate production syncs on account quota",
+      "decision": "integrated_selective",
+      "rationale": "Workflows quota gate y analytics read incorporados; scripts de presupuesto mas nuevos del linaje conservados."
+    },
+    {
+      "sha": "d4d382185d547b34cfe3207a83ff0819521a64bb",
+      "short": "d4d38218",
+      "type": "commit",
+      "subject": "feat: enforce per-run Cloudflare resource ceilings",
+      "decision": "integrated",
+      "rationale": "Guard runtime, test y documentacion incorporados; Comunicados lo usa."
+    },
+    {
+      "sha": "00211198ba8f34453fc015c80f821842f90575a2",
+      "short": "00211198",
+      "type": "commit",
+      "subject": "fix: meter direct D1 REST operations",
+      "decision": "integrated",
+      "rationale": "Incluido en version final del guard runtime."
+    },
+    {
+      "sha": "ae16d8d5dbbe7dd01daa7bee3f54e652446a8b71",
+      "short": "ae16d8d5",
+      "type": "commit",
+      "subject": "ci: gate FDCI gateway automation on account quotas",
+      "decision": "superseded",
+      "rationale": "Gate de cuota FDCI retirado luego por 84196be7; workflow final default preservado."
+    },
+    {
+      "sha": "6129fe1bbb3a5d183e2f46f8ca7ab290b6a4b8da",
+      "short": "6129fe1b",
+      "type": "commit",
+      "subject": "fix: block unbounded direct D1 queries",
+      "decision": "integrated",
+      "rationale": "Incluido en version final del guard runtime y documentacion."
+    },
+    {
+      "sha": "de0e56cf4a964f976e4dd280d433ee7bc8194e75",
+      "short": "de0e56cf",
+      "type": "commit",
+      "subject": "ci: use shared quota gate for Comunicados",
+      "decision": "integrated",
+      "rationale": "Workflow Comunicados final con gate compartido."
+    },
+    {
+      "sha": "1acf3f76fd8a657ef219c1db5b795de22614f3f7",
+      "short": "1acf3f76",
+      "type": "commit",
+      "subject": "fix: allow bounded Juntas health reads",
+      "decision": "integrated",
+      "rationale": "Incluido en version final del guard runtime."
+    },
+    {
+      "sha": "2e962b7b59579bd77938d3781762694bb2beda5e",
+      "short": "2e962b7b",
+      "type": "commit",
+      "subject": "fix: cap daily SIME recovery at 50k reads",
+      "decision": "superseded",
+      "rationale": "Tope 50k pertenecia al gate D1 retirado por 84196be7; SIME no modificado."
+    },
+    {
+      "sha": "14c513c31d24c7ecf47a6df0def27fd06c4e79af",
+      "short": "14c513c3",
+      "type": "commit",
+      "subject": "Register manual Turso news canary workflow",
+      "decision": "integrated",
+      "rationale": "Workflow final de canary News de default incorporado con verificacion de SHA revisado."
+    },
+    {
+      "sha": "a0d0313b3de33245bc7ea731184863015ec26ae5",
+      "short": "a0d0313b",
+      "type": "commit",
+      "subject": "Register bounded catalog migration workflow",
+      "decision": "superseded",
+      "rationale": "Se conserva version mas completa del workflow de migracion del linaje desplegado."
+    },
+    {
+      "sha": "21c26250520f6f303852840f8cd27e9dfd0c9499",
+      "short": "21c26250",
+      "type": "merge",
+      "subject": "Merge pull request #5 from possee41/codex/register-turso-public-catalog-dispatch-20261204",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "2de0bb439afdfd69f97a81911c59e36d0d155978",
+      "short": "2de0bb43",
+      "type": "commit",
+      "subject": "Gate D1 workflows and retain partial analytics",
+      "decision": "integrated_selective",
+      "rationale": "Endurecimiento freeze D1 legacy y workflows manuales; scripts analiticos mas nuevos conservados y ampliados con estado parcial."
+    },
+    {
+      "sha": "29bc97abc5612e138f27873484debdaf0d4ca73f",
+      "short": "29bc97ab",
+      "type": "merge",
+      "subject": "Merge pull request #11 from possee41/codex/d1-freeze-gates-analytics-20261205",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "84196be7b9ae3e805bf131b37688919ba8337d18",
+      "short": "84196be7",
+      "type": "commit",
+      "subject": "Port Turso source automations to the default branch",
+      "decision": "already_present",
+      "rationale": "Automatizaciones Turso base ya presentes; se portaron correcciones posteriores faltantes sin sobrescribir mejoras del linaje."
+    },
+    {
+      "sha": "9f55f259ed6ad3406de89281416dc98be89ed18a",
+      "short": "9f55f259",
+      "type": "commit",
+      "subject": "Keep the default community module unchanged",
+      "decision": "rejected",
+      "rationale": "Revertiria comunidad con premoderacion y cambios publicados del linaje."
+    },
+    {
+      "sha": "2d3f05d600abd03b9b6b3004770de1c2d1901172",
+      "short": "2d3f05d6",
+      "type": "commit",
+      "subject": "Use manual redirects in Worker control-plane identity check",
+      "decision": "already_present",
+      "rationale": "Identico en workers/turso-target-identity.mjs y configs equivalentes."
+    },
+    {
+      "sha": "7a55f2a3926c16a9143326b9d692ef1002c1d1fb",
+      "short": "7a55f2a3",
+      "type": "merge",
+      "subject": "Merge pull request #35 from possee41/fix/turso-automations-on-default-20261211",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "8cfd1e385a172cc6686c2ca60268372db8711c49",
+      "short": "8cfd1e38",
+      "type": "commit",
+      "subject": "Complete Turso automation restoration safeguards",
+      "decision": "integrated_selective",
+      "rationale": "saveTransition, CLIs de ledger, workers_dev Juntas y pruebas incorporados; retencion News y estado del linaje conservados."
+    },
+    {
+      "sha": "a3bcda4f124ff08eb8186fef1847f5a853035358",
+      "short": "a3bcda4f",
+      "type": "commit",
+      "subject": "Retry one transient SIME metadata read",
+      "decision": "integrated",
+      "rationale": "Reintento acotado de lectura de metadatos SIME incorporado con prueba."
+    },
+    {
+      "sha": "e5709052727ac4e9c8981c216f5cc2e1db006896",
+      "short": "e5709052",
+      "type": "commit",
+      "subject": "Enable gated daily Juntas schedule",
+      "decision": "already_present",
+      "rationale": "Calendario Juntas activo y condicionado por variables ya presente; workflow final igual a default."
+    },
+    {
+      "sha": "e9f665999bc281aecd902353c296a362b3a076fd",
+      "short": "e9f66599",
+      "type": "commit",
+      "subject": "Cache Turso platform checks per isolate",
+      "decision": "integrated",
+      "rationale": "Cache de 60 s para identidad/cuota Turso en source-import-gateway."
+    },
+    {
+      "sha": "573d5f057df4f61650ebadef244d196e6a106c78",
+      "short": "573d5f05",
+      "type": "merge",
+      "subject": "Merge pull request #37 from possee41/fix/turso-restoration-20261212",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "95aa8fc7a237de0a53a83c0ce1a3a77e26856d82",
+      "short": "95aa8fc7",
+      "type": "commit",
+      "subject": "Fix duplicate Juntas authorization header",
+      "decision": "integrated",
+      "rationale": "Headers.set evita Authorization duplicado en juntas-production."
+    },
+    {
+      "sha": "333d990019835622020341150f198b048334f833",
+      "short": "333d9900",
+      "type": "merge",
+      "subject": "Merge pull request #38 from possee41/fix/juntas-gateway-auth-20261212",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "705c17576beb840efc59d1a20f7efa8eae0c8bed",
+      "short": "705c1757",
+      "type": "commit",
+      "subject": "Complete the official ministry TLS chain for News",
+      "decision": "already_present",
+      "rationale": "Certificado ZeroSSL, README y env News identicos ya presentes."
+    },
+    {
+      "sha": "5a85390e0b43b7c03ef0e1268dcea33efe07cc15",
+      "short": "5a85390e",
+      "type": "merge",
+      "subject": "Merge pull request #39 from possee41/fix/news-ministry-ca-20261212",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "f52f837b2233d581b74af05bef50aa08ed5a6e6c",
+      "short": "f52f837b",
+      "type": "commit",
+      "subject": "Enable daily Juntas maintenance and document outbox cron",
+      "decision": "integrated",
+      "rationale": "wrangler.turso-outbox-production.jsonc incorporado sin tocar cron remoto."
+    },
+    {
+      "sha": "0570fc1022410d33985304792135751996fe2721",
+      "short": "0570fc10",
+      "type": "commit",
+      "subject": "Fix outbox cron binding and redact private contacts in Juntas payloads",
+      "decision": "integrated_selective",
+      "rationale": "Redaccion de contactos privados, fix randomUUID, docs y prueba incorporados; retencion News conservada."
+    },
+    {
+      "sha": "b242c57f756823dd23f47355a6d4a4077407a25c",
+      "short": "b242c57f",
+      "type": "commit",
+      "subject": "Use focused regression test for contact redaction",
+      "decision": "integrated",
+      "rationale": "Prueba focalizada de redaccion de contactos incorporada."
+    },
+    {
+      "sha": "f9434394bd1f270a143c26b2e7e020a7775e319d",
+      "short": "f9434394",
+      "type": "merge",
+      "subject": "Merge pull request #40 from possee41/fix/automation-juntas-outbox-20261212",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "a3efe18dddbb60ba76cec42463dfda70973a9a80",
+      "short": "a3efe18d",
+      "type": "commit",
+      "subject": "Retry transient Juntas receiver failures in production",
+      "decision": "integrated",
+      "rationale": "Reintentos transitorios de receptor Juntas incorporados en import-juntas-checkpoint y juntas-production."
+    },
+    {
+      "sha": "8b00259c4d12f0e23142f6df27868762914b512a",
+      "short": "8b00259c",
+      "type": "commit",
+      "subject": "Allow four retries for public lock contention",
+      "decision": "integrated",
+      "rationale": "Reintentos acotados de contencion de lock incorporados."
+    },
+    {
+      "sha": "59a390c7f33b02c172890e68bff499d035bfe922",
+      "short": "59a390c7",
+      "type": "merge",
+      "subject": "Merge pull request #41 from possee41/fix/automation-juntas-outbox-20261212",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "da36a2c6f3843951e1f91d58a0463150e2fe3222",
+      "short": "da36a2c6",
+      "type": "commit",
+      "subject": "Probe CeNET before import and skip while the source is unavailable",
+      "decision": "already_present",
+      "rationale": "Probe CeNET previo a importacion ya presente; workflow final igual a default."
+    },
+    {
+      "sha": "b68c963ffa6d1834dd4df8cddd9b2d48c63e42b0",
+      "short": "b68c963f",
+      "type": "commit",
+      "subject": "Restore Turso identity check for Juntas production",
+      "decision": "integrated",
+      "rationale": "Chequeo de identidad Turso privada de Juntas incorporado."
+    },
+    {
+      "sha": "3e411ee6f694dd438b439ba4e1ae7b7c67978d2f",
+      "short": "3e411ee6",
+      "type": "merge",
+      "subject": "Merge pull request #43 from possee41/fix/juntas-identity-20261212",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "5b4d2752e77b04701af1c72095ddd93da8a63d52",
+      "short": "5b4d2752",
+      "type": "merge",
+      "subject": "Merge pull request #42 from possee41/fix/cenet-auto-recovery-20261212",
+      "decision": "merge_resolution_preserved",
+      "rationale": "Merge con resolucion propia en scripts/juntas-production.mjs, incluida en version final copiada de default."
+    },
+    {
+      "sha": "a1127c1400366c8e28814db55f88211f0d0f2aeb",
+      "short": "a1127c14",
+      "type": "commit",
+      "subject": "Fix duplicated Authorization header in Juntas gateway calls",
+      "decision": "integrated",
+      "rationale": "Correccion de header Authorization de Juntas incorporada."
+    },
+    {
+      "sha": "1f58fcf8a29ac69fdfb690b34d4f1752402fa897",
+      "short": "1f58fcf8",
+      "type": "merge",
+      "subject": "Merge pull request #44 from possee41/fix/juntas-auth-headers-20261212",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "c41ef6b1a0ce8fadc3853882eb6b8c370f785ace",
+      "short": "c41ef6b1",
+      "type": "commit",
+      "subject": "fix(news): evita que un despacho manual bloquee las ejecuciones programadas",
+      "decision": "integrated",
+      "rationale": "Concurrencia News separada por evento preservada en workflow final."
+    },
+    {
+      "sha": "a0451be5713a6e55818e2bbd01bb419ad16d9e96",
+      "short": "a0451be5",
+      "type": "merge",
+      "subject": "Merge pull request #49 from possee41/fix/news-concurrency-default-20261216",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "1d6844d366eee9aa8483d2c54d8c91ebe01c9af4",
+      "short": "1d6844d3",
+      "type": "commit",
+      "subject": "feat(automations): coordina ciclos programados con guardas y dedupe",
+      "decision": "integrated",
+      "rationale": "Guards y dedupe de ciclos programados preservados en workflows finales."
+    },
+    {
+      "sha": "8b6d60cc4e5f91911120693139dc533507100b7f",
+      "short": "8b6d60cc",
+      "type": "commit",
+      "subject": "fix(workflows): evidencia de sincronización completa y guarda de ledger",
+      "decision": "integrated",
+      "rationale": "Evidencia completa y guard de ledger preservados en workflows finales."
+    },
+    {
+      "sha": "52018ecac85651a4553ac0b04ed7e206a77355ee",
+      "short": "52018eca",
+      "type": "commit",
+      "subject": "fix(workflows): acepta lote Juntas PARTIAL válido con evidencia y lease cerrado",
+      "decision": "integrated",
+      "rationale": "Aceptacion de lote Juntas PARTIAL con evidencia y lease cerrado incorporada."
+    },
+    {
+      "sha": "7d2877eb9adc91b0a358fa57cf454b9f98e8287f",
+      "short": "7d2877eb",
+      "type": "merge",
+      "subject": "Merge pull request #52 from possee41/candidate/automation-workflows-publish-20261216",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    },
+    {
+      "sha": "af2064549c3fbcfc92207b070dbe32ff1373dc58",
+      "short": "af206454",
+      "type": "commit",
+      "subject": "fix(workflows): restaura automatizaciones Turso sin levantar freeze D1",
+      "decision": "integrated",
+      "rationale": "Automatizaciones Turso sin freeze D1 y prueba de workflow incorporadas; D1 legacy mantiene freeze."
+    },
+    {
+      "sha": "3968ba63d83b14cfd73ed68511582e61033f113e",
+      "short": "3968ba63",
+      "type": "merge",
+      "subject": "Merge pull request #53 from possee41/candidate/automation-freeze-regression-fix-20261218",
+      "decision": "merge_no_own_changes",
+      "rationale": "Merge de PR sin cambios propios; efecto final evaluado en sus commits."
+    }
+  ]
+}

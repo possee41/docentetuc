@@ -1,6 +1,6 @@
 # Consolidación y estabilización del código — 2026-12-19
 
-**Rama de integración local:** `integration/consolidacion-20261219` (no fusionada, no desplegada, no enviada a remoto).  
+**Rama de integración local:** `integration/consolidacion-20261219` (merge local de la rama predeterminada completado en `43be7475`; no enviada a remoto ni desplegada).  
 **Base:** `stabilization/estabilizacion-20261219` (`29236a12`), que contiene el linaje desplegado `ae17d2cf` y las correcciones de estabilización con 906 pruebas aprobadas.  
 **Objetivo:** base coherente y compatible con los componentes desplegados, sin modificar la rama predeterminada, secretos, variables, cron, reglas, ledgers ni bases de datos.
 
@@ -24,13 +24,17 @@
 
 Divergencia original: `48` commits exclusivos de default y `499` del linaje desplegado respecto de `200533a3`. `main` local es ancestro lejano y no existe rama remota `main`. La rama de integración es descendiente de `ae17d2cf` y `29236a12`; **no** es descendiente de `3968ba63` porque no se realizó ninguna fusión.
 
-### Vista previa de integración con default (sin fusionar)
+### Resolución local de integración con default
 
-`git merge-tree --write-tree --name-only HEAD origin/fix/navigation-community-1.1` detecta **15 conflictos esperados**, todos en archivos donde se conserva deliberadamente la variante más nueva del linaje desplegado. La resolución autorizada futura debe quedarse con la versión de integración en:
+El merge local `43be7475` tiene padres `eee35f59` (candidata de consolidación) y `3968ba63` (rama predeterminada). Los 15 conflictos se resolvieron individualmente y `git merge-tree --write-tree HEAD origin/fix/navigation-community-1.1` ahora termina con código 0 y sin conflictos. La rama predeterminada remota no fue modificada, no hubo push ni despliegue. El detalle de cada resolución está en la sección 8.
+
+### Conflicto original de integración (histórico)
+
+`git merge-tree` previo al merge detectó **15 conflictos esperados**, todos en archivos donde se conserva deliberadamente la variante más nueva del linaje desplegado:
 
 `.github/workflows/turso-public-catalog-migrate.yml`, `app/docente-app.tsx`, `lib/news-discovery.ts`, `lib/news-editorial.ts`, `lib/official-publication.ts`, `lib/sime-publications.ts`, `lib/training.ts`, `scripts/check-d1-free-budget.mjs`, `scripts/check-d1-free-budget.test.mjs`, `scripts/cloudflare-resource-analytics-report.mjs`, `scripts/daily-sources.mjs`, `scripts/news-html-extractor.mjs`, `scripts/news-via-receiver.mjs`, `scripts/reminders-worker.test.mjs`, `workers/news-source-receiver.mjs`.
 
-No se ejecutó `git merge`, no se modificó default y no se desplegó.
+Se ejecutó únicamente el merge local autorizado; no se modificó la rama predeterminada remota y no se desplegó. La resolución final está documentada en la sección 8.
 
 ## 3. Inventario individual de los 48 commits exclusivos de default
 
@@ -43,7 +47,7 @@ No se ejecutó `git merge`, no se modificó default y no se desplegó.
 | `d4d38218` | `feat: enforce per-run Cloudflare resource ceilings` | **Integrado.** Se agrega `scripts/cloudflare-quota-runtime-guard.mjs`, su test y documentación; Comunicados lo usa. |
 | `00211198` | `fix: meter direct D1 REST operations` | **Integrado** dentro de la versión final del guard de cuotas. |
 | `ae16d8d5` | `ci: gate FDCI gateway automation on account quotas` | **Superado por 84196be7.** El workflow final de FDCI no tiene gate de cuota D1; se copia el estado final vigente de default (Turso, deshabilitado por variable). |
-| `6129febb` | `fix: block unbounded direct D1 queries` | **Integrado** en la versión final del guard y documentación. |
+| `6129fe1b` | `fix: block unbounded direct D1 queries` | **Integrado** en la versión final del guard y documentación. |
 | `de0e56cf` | `ci: use shared quota gate for Comunicados` | **Integrado** en el workflow final de Comunicados. |
 | `1acf3f76` | `fix: allow bounded Juntas health reads` | **Integrado** en la versión final del guard. |
 | `2e962b7b` | `fix: cap daily SIME recovery at 50k reads` | **Superado por 84196be7.** El tope pertenecía al gate D1 del workflow diario, retirado al pasar a Turso; no se altera SIME ni su aprobación. |
@@ -133,6 +137,93 @@ Logs: `.wrangler/consolidation-pnpm-test-final.log`, `.wrangler/consolidation-wo
 ## 7. Dictamen GO / NO-GO
 
 - **GO técnico** para `integration/consolidacion-20261219` como candidata de integración auditada: contiene el linaje publicado, las mejoras de estabilización, las correcciones vigentes de default evaluadas individualmente y todas las pruebas/build en verde.
-- **NO-GO para fusionar en la rama predeterminada o desplegar** sin autorización independiente: no se modificó default, no se ejecutó merge ni deploy, no se cambiaron secretos/variables/cron/reglas/bases/ledgers.
-- **Pendiente antes de un futuro despliegue autorizado:** revisar los 15 conflictos esperados de `merge-tree` resolviendo por la versión de integración; ejecutar verificación autenticada con el propietario según `docs/PROTOCOLO-VERIFICACION-AUTENTICADA-2026-12-19.md`; mantener el congelamiento de nuevos despliegues y la recuperación automática de SIME.
+- **NO-GO para push, fusión remota o despliegue** sin autorización independiente: no se modificó default remoto, no hubo push ni deploy, no se cambiaron secretos/variables/cron/reglas/bases/ledgers. El merge local autorizado quedó completado en `43be7475`.
+- **Pendiente antes de un futuro despliegue autorizado:** ejecutar la verificación autenticada con el propietario según `docs/PROTOCOLO-VERIFICACION-AUTENTICADA-2026-12-19.md`; mantener el congelamiento de nuevos despliegues y la recuperación automática de SIME; revisar la matriz de workflows de la sección 8.5.
 - **Presupuesto adicional:** USD 0; solo consultas GitHub/Turso de solo lectura y pruebas locales.
+
+## 8. Cierre de integración local (merge y conflictos)
+
+**Merge local:** `43be7475` (padres `eee35f59` y `3968ba63`). **Rama:** `integration/consolidacion-20261219`.  
+**Commits de cierre:** `43be7475` (merge), `83872b4e` (incluye test de reporte en `pnpm test`) y el commit documental de este informe.  
+**Estado remoto:** sin push, sin modificación de default, sin despliegue.
+
+### 8.1 Resolución individual de los 15 conflictos
+
+Todos los conflictos se resolvieron tomando la versión del linaje desplegado/candidata (`ours`), salvo dos archivos donde además se incorporaron mejoras vigentes de default sin perder la versión más nueva:
+
+| # | Archivo en conflicto | Resolución y justificación |
+|---|---|---|
+| 1 | `.github/workflows/turso-public-catalog-migrate.yml` | **Ours.** Workflow ampliado del linaje (D1/Turso, batch, export, diagnóstico, rollback, inventario) es superconjunto del flujo acotado de default. Se mantienen gates, SHA y entradas. |
+| 2 | `app/docente-app.tsx` | **Ours.** UI 1.3, Admin/navegación, FDCI, clima/reloj, cuentas y búsqueda del linaje. La mejora de orden `SIN_CUPO` de default ya está incorporada en la versión más nueva. |
+| 3 | `lib/news-discovery.ts` | **Ours.** Ventana de retención de 48 h y defensa contra reinserción de artículos antiguos; default conservaba 45 días. |
+| 4 | `lib/news-editorial.ts` | **Ours.** Incluye activos internos del banco editorial de noticias; default no los tenía. |
+| 5 | `lib/official-publication.ts` | **Ours.** Vigencia por fechas exactas SIME, multi-cargo, horas y etiquetas oficiales; default mantenía lógica antigua basada en `abierto`. |
+| 6 | `lib/sime-publications.ts` | **Ours.** Normalización de fechas oficiales, multi-cargo y estado; default conservaba la variante anterior. |
+| 7 | `lib/training.ts` | **Ours.** Es superconjunto: conserva todo lo de default más inscripciones, cupo cero, FDCI y recordatorios del linaje. |
+| 8 | `scripts/check-d1-free-budget.mjs` | **Ours.** Política más nueva con reservas por brechas no observadas, recibos previos y picos por intervalo; default era la versión base de diciembre 2. |
+| 9 | `scripts/check-d1-free-budget.test.mjs` | **Ours.** Pruebas de la política más nueva y fail-closed. |
+| 10 | `scripts/cloudflare-resource-analytics-report.mjs` | **Ours + mejora default.** Se conserva presupuesto por brechas, diagnóstico, escritura de archivo y Workers/DO/storage; se agrega `d1.status` (`OK`/`UNAVAILABLE`), `groups/byDatabase` explícitos y `safeToStart` condicionado, preservando la semántica de analítica parcial de `2de0bb43`. |
+| 11 | `scripts/daily-sources.mjs` | **Ours.** Incluye ciclos automáticos coordinados, disposición de reintentos y deduplicación de SIME; default no tenía el coordinador. |
+| 12 | `scripts/news-html-extractor.mjs` | **Ours.** Ventana de retención 48 h; default usaba 45 días. |
+| 13 | `scripts/news-via-receiver.mjs` | **Ours.** Acepta ACK de retención de artículo antiguo y conserva validaciones de creación/actualización; default no lo contemplaba. |
+| 14 | `scripts/reminders-worker.test.mjs` | **Ours + mejora default.** Conserva prueba de configs production y canary; agrega aserciones de default: producción con `AUTH_DATABASE_BACKEND=turso` y sin binding D1. |
+| 15 | `workers/news-source-receiver.mjs` | **Ours.** Incluye estado News, retención física de 48 h y propagación de fallo de purga; default no tenía la retención. |
+
+**Archivo autoincorporado desde default:** `scripts/cloudflare-resource-analytics-report.test.mjs` (6 pruebas) se conserva y se agregó a `pnpm test` en `83872b4e`. Las pruebas de estado parcial y D1 del reporte pasan con la versión combinada.
+
+### 8.2 Evidencia de resolución
+
+- `git diff --stat eee35f59..HEAD` (excluyendo documentación): solo `scripts/cloudflare-resource-analytics-report.mjs` (+5/−2), `scripts/cloudflare-resource-analytics-report.test.mjs` (nuevo), `scripts/reminders-worker.test.mjs` (+4) y `package.json` (+1 línea de test). Ningún otro archivo cambió respecto de la candidata auditada.
+- `git ls-files -u` vacío; `git merge-tree --write-tree --name-only HEAD origin/fix/navigation-community-1.1` termina en 0 y sin conflictos.
+- `origin/fix/navigation-community-1.1` es ahora ancestro de `HEAD`; `eee35f59`, `29236a12` y `ae17d2cf` siguen siendo ancestros.
+- Cero archivos eliminados respecto de `ae17d2cf`.
+- Pruebas focalizadas de conflictos (reporte, presupuesto, reminders, workflow safety, freeze, SIME/Juntas): todas verdes.
+
+### 8.3 Reconciliación final de los 48 commits
+
+El inventario completo, uno por uno, está en `docs/INVENTARIO-CONSOLIDACION-48.json` (48 entradas únicas; 34 no-merge + 14 merge; sin hashes faltantes ni duplicados). Resumen contable:
+
+| Resultado | Cantidad |
+|---|---:|
+| `integrated` (portado/preservado) | 20 |
+| `integrated_selective` (portado selectivamente) | 4 |
+| `preserved` (calendario Comunicados deshabilitado) | 1 |
+| `already_present` (ya presente/equivalente) | 5 |
+| `superseded` (superado por versión más nueva/default posterior) | 3 |
+| `rejected` (regresión de comunidad) | 1 |
+| **Subtotal no-merge** | **34** |
+| `merge_no_own_changes` | 13 |
+| `merge_resolution_preserved` | 1 |
+| **Subtotal merge** | **14** |
+| **Total** | **48** |
+
+### 8.4 Verificación final ejecutada sobre el resultado
+
+| Comprobación | Resultado |
+|---|---|
+| `pnpm test` | **1.039/1.039**, 0 fallos (incluye `lib/*.test.ts`, scripts de migración/automatización/Workers y nuevo test de reporte) |
+| `node --test workers/*.test.mjs` | **63/63**, 0 fallos |
+| Suite focalizada de seguridad/automatización (cuotas, freeze, reporte, workflow, SIME, privacidad, release guard) | **71/71**, 0 fallos |
+| `pnpm exec tsc --noEmit` | OK |
+| ESLint focalizado | 0 errores (4 advertencias preexistentes de variables sin usar en `sime-publications.ts` y reporte) |
+| `pnpm build` | OK |
+| Base de estabilización | 906/906 preservadas y ampliadas |
+
+Logs: `.wrangler/consolidation-final-pnpm-test.log`, `.wrangler/consolidation-final-workers-tests.log`, `.wrangler/consolidation-final-security-tests.log`, `.wrangler/consolidation-final-build.log`, `.wrangler/consolidation-merge-preview-final.txt`.
+
+### 8.5 Estrategia de incorporación remota y workflows que podrían activarse
+
+**Orden propuesto (requiere autorización independiente; no ejecutado):**
+
+1. **Push autorizado de la rama local** `integration/consolidacion-20261219` (sin force) a un remoto/PR de revisión.
+2. **CI automática esperada en el push de la rama:** `d1-independence-audit.yml` y `turso-automation-audit.yml` (ambas `contents: read`, sin secretos, sin deploy; corren tests/build/tsc/lint). `turso-automation-audit.yml` también corre en PR hacia default. Si no se desea consumo de Actions, la alternativa es revisar el diff local antes del push; no se propone desactivar workflows.
+3. **Workflows inertes en push a esta rama:** los que filtran `feat/1.2-sync-integration`, `feat/turso-secondary-db`, `codex/cloudflare-analytics-check-20261202` o `candidate/turso-stage7-consolidated-20261202` no se disparan. Los `workflow_dispatch` (incluidos FDCI, Comunicados legacy, canary News, migración, owner preflight y recordatorios) requieren ejecución manual y no se activan.
+4. **Automatizaciones productivas existentes:** `daily-production-sources` (`7 9`, `7 10`, `37 10` UTC), `juntas-maintenance-production` (`7 11` UTC) y `news-discovery` (`47 11,23` UTC) corren desde la rama predeterminada. Al fusionar, su contenido queda idéntico al de default actual y sus variables/aprobaciones/ledgers no cambian, por lo que SIME, INFoD, CeNET, Juntas y News continúan sin interrupción. No hay `schedule` nuevo en la integración.
+5. **Merge a default mediante PR protegido** (sin force, con revisión y checks). Como default ya es ancestro, no hay conflictos de merge; se preserva la historia con merge commit o fast-forward autorizado según reglas de rama.
+6. **Después del merge, recién con autorización separada:** desplegar la versión web con build del commit final, `keep_vars`, verificación de bindings y promoción controlada; no aplicar migraciones (no hay cambios de esquema en esta consolidación).
+
+**Rollback del código/workflows:** mantener registrados los SHA previos (`3968ba63` en default y `ae17d2cf`/versiones activas de Workers). Antes de desplegar, conservar la versión web actual `d3df7142-56e5-4562-9e24-d1e38e9282d1` y su deployment como rollback; un rollback de Worker es promover la versión previa al 100 %, sin tocar bases. Un rollback de rama se hace con un commit de reversión autorizado (nunca force-push ni reescritura), manteniendo automatizaciones y ledgers intactos. No hay cambios de datos/ledgers que revertir.
+
+### 8.6 Verificación autenticada con el propietario
+
+Queda preparada en `docs/PROTOCOLO-VERIFICACION-AUTENTICADA-2026-12-19.md`: sesión Google del propietario, 16 secciones Admin y públicas, evidencia sanitizada, paridad Noticias posterior a purga, sin compartir cookies/secretos, sin escrituras reales no autorizadas. Debe ejecutarse después de la publicación autorizada y antes de cerrar la etapa de estabilidad de 7 días.
