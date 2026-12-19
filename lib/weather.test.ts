@@ -133,3 +133,38 @@ test("si ambas fuentes fallan devuelve error honesto salvo memo válido previo",
   const memo = await loadWeatherSnapshot({ fetchImpl: failFetch as typeof fetch, now: NOW + 60_000 });
   assert.equal(memo, first);
 });
+
+test("consulta ambas fuentes en paralelo y no espera el timeout METAR si el modelo responde antes", async () => {
+  resetWeatherMemoryCache();
+  const slowAwc = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).includes("aviationweather.gov")) return Promise.resolve(Response.json(sampleOpenMeteo));
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      const abort = () => reject(new DOMException("Aborted", "AbortError"));
+      if (signal?.aborted) abort();
+      else signal?.addEventListener("abort", abort, { once: true });
+    });
+  }) as typeof fetch;
+  const started = Date.now();
+  const fallback = await loadWeatherSnapshot({ fetchImpl: slowAwc, now: NOW, bypassCache: true, awcTimeoutMs: 40, modelTimeoutMs: 200 });
+  assert.equal(fallback.weather.source.kind, "model");
+  assert.ok(Date.now() - started < 150, "el respaldo no debe agotar los 6 s del METAR");
+});
+
+test("una observación METAR válida cancela el modelo y conserva la prioridad oficial", async () => {
+  resetWeatherMemoryCache();
+  let modelAborted = false;
+  const fastAwc = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes("aviationweather.gov")) return Promise.resolve(Response.json([sampleMetar]));
+    return new Promise<Response>((_resolve, reject) => {
+      const abort = () => { modelAborted = true; reject(new DOMException("Aborted", "AbortError")); };
+      if (init?.signal?.aborted) abort();
+      else init?.signal?.addEventListener("abort", abort, { once: true });
+    });
+  }) as typeof fetch;
+  const result = await loadWeatherSnapshot({ fetchImpl: fastAwc, now: NOW, bypassCache: true, awcTimeoutMs: 500, modelTimeoutMs: 500 });
+  assert.equal(result.weather.source.kind, "observation");
+  assert.equal(result.weather.source.id, "awc-metar");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(modelAborted, true);
+});

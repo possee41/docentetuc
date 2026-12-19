@@ -444,7 +444,10 @@ export function weatherAgeLabel(observedAt: string, now = Date.now()): string {
   return `hace ${Math.floor(hours / 24)} d`;
 }
 
-export type WeatherFetchOptions = { fetchImpl?: typeof fetch; now?: number; bypassCache?: boolean };
+export const WEATHER_AWC_TIMEOUT_MS = 2500;
+export const WEATHER_MODEL_TIMEOUT_MS = 4500;
+export type WeatherFetchOptions = { fetchImpl?: typeof fetch; now?: number; bypassCache?: boolean;
+  awcTimeoutMs?: number; modelTimeoutMs?: number };
 
 let memoryCache: { payload: WeatherApiResponse; expiresAt: number } | null = null;
 
@@ -452,10 +455,14 @@ export function resetWeatherMemoryCache() {
   memoryCache = null;
 }
 
-async function fetchJsonWithTimeout(fetchImpl: typeof fetch, url: string, timeoutMs: number): Promise<unknown> {
+const positiveTimeout = (value: number | undefined, fallback: number) =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+
+async function fetchJsonWithTimeout(fetchImpl: typeof fetch, url: string, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const response = await fetchImpl(url, {
     headers: { Accept: "application/json", "User-Agent": "DocenteTuc/1.3 (+https://docentetuc.com.ar)" },
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
     cache: "no-store",
   });
   if (!response.ok) throw new Error(`Weather source ${url} returned ${response.status}`);
@@ -467,6 +474,9 @@ async function fetchJsonWithTimeout(fetchImpl: typeof fetch, url: string, timeou
  * 1. Official SANT METAR observation (NOAA AWC), if recent and valid.
  * 2. Open-Meteo current model estimate, explicitly labelled as a model estimate.
  * 3. Short-lived stale memo only if both public sources fail after a previous success.
+ * Both public sources are requested concurrently; a valid METAR still wins even
+ * if the model estimate arrives first, while a stalled METAR no longer adds its
+ * timeout before the fallback can be returned.
  */
 export async function loadWeatherSnapshot(options: WeatherFetchOptions = {}): Promise<WeatherApiResponse> {
   const now = options.now ?? Date.now();
@@ -477,16 +487,24 @@ export async function loadWeatherSnapshot(options: WeatherFetchOptions = {}): Pr
     memoryCache = { payload, expiresAt: now + WEATHER_SERVER_CACHE_MS };
     return payload;
   };
-  try {
-    const raw = await fetchJsonWithTimeout(fetchImpl, AWC_METAR_URL, 6000);
-    const observed = parseAwcMetar(raw, now);
-    if (observed) return remember(observed);
-  } catch { /* Fall back to the model estimate below. */ }
-  try {
-    const raw = await fetchJsonWithTimeout(fetchImpl, OPEN_METEO_URL, 4500);
-    const model = parseCurrentWeather(raw, now);
-    if (model) return remember(model);
-  } catch { /* Fall through to the last valid snapshot if one exists. */ }
+  const awcController = new AbortController();
+  const modelController = new AbortController();
+  const observedPromise = fetchJsonWithTimeout(fetchImpl, AWC_METAR_URL,
+    positiveTimeout(options.awcTimeoutMs, WEATHER_AWC_TIMEOUT_MS), awcController.signal)
+    .then((raw) => parseAwcMetar(raw, now)).catch(() => null);
+  const modelPromise = fetchJsonWithTimeout(fetchImpl, OPEN_METEO_URL,
+    positiveTimeout(options.modelTimeoutMs, WEATHER_MODEL_TIMEOUT_MS), modelController.signal)
+    .then((raw) => parseCurrentWeather(raw, now)).catch(() => null);
+  const observed = await observedPromise;
+  if (observed) {
+    modelController.abort();
+    return remember(observed);
+  }
+  const model = await modelPromise;
+  if (model) {
+    awcController.abort();
+    return remember(model);
+  }
   if (memoryCache) return memoryCache.payload;
   throw new Error("No weather source available");
 }
