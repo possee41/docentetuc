@@ -231,3 +231,18 @@ test("un fallo del segundo batch conserva el outbox y reintenta hasta converger 
   assert.equal(calls.appliedIds.filter(id => id === "news:replay-1").length, 2,
     "the committed first row is replayed idempotently before final acknowledgement");
 });
+
+test("los tombstones de Noticias eliminan news_item y news_source en Turso público", async () => {
+  const fixture = setup([
+    { id: 20, entity_type: "news_item", entity_id: "news:old", operation: "delete", payload_json: null },
+    { id: 21, entity_type: "news_source", entity_id: "source-old", operation: "delete", payload_json: null },
+  ]);
+  const result = await syncPublicCatalogOutbox({ ...env(fixture.DB), TURSO_OUTBOX_SCOPE: "news" }, {
+    checkResourceBudget: budget, createClient: () => fixture.client, now: () => 1_000, randomUUID: () => "owner" });
+  assert.equal(result.status, "ok");
+  assert.equal(result.byType.news_item.deletes, 1);
+  assert.equal(result.byType.news_source.deletes, 1);
+  assert.ok(fixture.calls.client.some(item => item.sql === "DELETE FROM news_items WHERE id=?" && item.args?.[0] === "news:old"));
+  assert.ok(fixture.calls.client.some(item => item.sql === "DELETE FROM news_sources WHERE id=?" && item.args?.[0] === "source-old"));
+  assert.deepEqual(fixture.calls.deletedIds, [20, 21]);
+});
