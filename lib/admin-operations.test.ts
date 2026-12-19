@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   adminIncidents, listAdminOperations, runAdminDiagnostics, runAdminOperation,
 } from "./admin-operations.ts";
+import { resetOperationalLedgerCache } from "./operational-status.ts";
 import type { CommunityDatabase } from "./community.ts";
 
 const ADMIN = "550e8400-e29b-41d4-a716-446655440000";
@@ -50,7 +51,8 @@ function fixture() {
     CREATE TABLE saved_publications(user_id TEXT, publication_id TEXT);
     CREATE TABLE manual_events(id TEXT PRIMARY KEY, user_id TEXT);
     CREATE TABLE fdci_automation_control(id INTEGER PRIMARY KEY, status TEXT, last_result TEXT);
-    CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY, revision INTEGER, cycle INTEGER, last_cycle_status TEXT, last_completed_at TEXT);
+    CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY, revision INTEGER, cycle INTEGER, last_cycle_status TEXT, last_completed_at TEXT,
+      failures INTEGER NOT NULL DEFAULT 0, last_error_code TEXT);
     CREATE TABLE fdci_delta_queue(id INTEGER PRIMARY KEY);
     CREATE TABLE juntas_import_checkpoint(root_id TEXT PRIMARY KEY, category TEXT, status TEXT, last_attempt_at TEXT,
       last_success_at TEXT, error_code TEXT, lease_owner TEXT, lease_until TEXT, state_json TEXT);
@@ -70,7 +72,7 @@ function fixture() {
     INSERT INTO community_moderators VALUES('${ADMIN}','admin','2026-12-02T10:00:00.000Z');
     INSERT INTO news_automation_control VALUES(1,0,'news-auto-v1','2026-12-14T20:48:26.983Z','${ADMIN}');
     INSERT INTO fdci_automation_control VALUES(1,'HALTED',NULL);
-    INSERT INTO fdci_import_checkpoint VALUES(1,4,2,'OK','2026-12-12T17:00:23Z');
+    INSERT INTO fdci_import_checkpoint(id,revision,cycle,last_cycle_status,last_completed_at) VALUES(1,4,2,'OK','2026-12-12T17:00:23Z');
     INSERT INTO news_sync_status VALUES(1,'2026-12-15T08:57:23.638Z','2026-12-15T08:57:23.638Z','success','[]',0,'2026-12-15T08:57:45.207Z');
     INSERT INTO community_posts VALUES('post-1','${USER}','Consulta sintética','2026-12-14T18:00:00.000Z','visible');
     INSERT INTO community_reports VALUES('report-1','${USER}','post','post-1',NULL,'off_topic','open','2026-12-14T19:00:00.000Z');
@@ -398,6 +400,145 @@ test("Juntas sin actividad reciente sigue visible como incidencia necesaria", as
     assert.match(byId["source:Comunicados"].title, /cobertura parcial sin actividad reciente/i);
     assert.equal(byId["source:Padrones y Comunicados"], undefined);
   } finally { raw.close(); }
+});
+
+test("SIME confirma causa externa con el ledger real, pendientes y sin exponer secretos ni pedir Contents con token", async () => {
+  const { raw, database } = fixture();
+  resetOperationalLedgerCache();
+  try {
+    raw.prepare("UPDATE sync_state SET sync_status='PARTIAL', last_attempt_at='2026-12-18T15:44:19.422Z', last_successful_sync_at='2026-12-16T04:19:28.288Z' WHERE source='SIME'").run();
+    const token = "ghp_TEST_SECRET_TOKEN_0123456789ABCDEF";
+    const ledgerCalls: { url: string; init?: RequestInit }[] = [];
+    const simePayload = {
+      sha256: "ignored",
+      data: {
+        format: 1, repository: "possee41/docentetuc", source: "sime",
+        lastAttemptAt: "2026-12-19T14:56:10.697Z", lastSuccessAt: "2026-12-16T04:15:14.922Z", pending: 1,
+        owner: "PRIVATE_OWNER",
+        queue: { "sime:146663": { title: "PRIVATE_TITLE", url: "https://private.invalid/item", metadata: { teacher: "PRIVATE_PERSON" } } },
+        lastRun: { at: "2026-12-19T14:56:10.697Z", completed: false, code: "DAILY_SOURCE_INCOMPLETE", processed: 0, pending: 1, raw: "PRIVATE_RAW_ERROR" },
+        simeMaintenance: { attemptedAt: "2026-12-18T15:41:49.726Z", boardErrors: [{ board: 1, code: "TIMEOUT" }] },
+      },
+    };
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("raw.githubusercontent.com")) {
+        ledgerCalls.push({ url, init });
+        if (url.includes("daily-state-production-sime/")) return new Response(JSON.stringify(simePayload), { status: 200, headers: { "Content-Type": "application/json" } });
+        return new Response("{}", { status: 404 });
+      }
+      return new Response("", { status: 200 });
+    }) as typeof fetch;
+    const now = new Date("2026-12-19T18:00:00.000Z");
+    const settings = { GITHUB_AUTOMATION_TOKEN: token, PUSH_DISPATCH_MODE: "disabled" };
+    const result = await adminIncidents(database, database, settings, now, fetcher);
+    const sime = result.incidents.find((incident) => incident.id === "source:SIME");
+    assert.ok(sime, "la incidencia real de SIME sigue visible");
+    assert.equal(sime.operational?.condition, "external_error");
+    assert.equal(sime.operational?.lastAttemptAt, "2026-12-19T14:56:10.697Z");
+    assert.equal(sime.operational?.lastAttemptSource, "Ledger operativo de la automatización (GitHub)");
+    assert.equal(sime.operational?.lastSuccessAt, "2026-12-16T04:19:28.288Z");
+    assert.equal(sime.operational?.lastSuccessSource, "Estado público sync_state");
+    assert.equal(sime.operational?.pendingCount, 1);
+    assert.equal(sime.operational?.lastFailure?.confirmed, true);
+    assert.equal(sime.operational?.lastFailure?.code, "DAILY_SOURCE_INCOMPLETE");
+    assert.equal(sime.operational?.lastFailure?.codes.includes("TIMEOUT"), false, "no atribuye errores de mantenimiento vencidos de una corrida anterior");
+    assert.equal(sime.classification, "external");
+    assert.equal(sime.cause.status, "confirmed");
+    assert.match(sime.cause.text, /DAILY_SOURCE_INCOMPLETE/);
+    assert.ok(sime.evidence.some((line) => line.includes("Último intento real: 2026-12-19T14:56:10.697Z")));
+    assert.ok(sime.evidence.some((line) => line.includes("Pendientes operativos: 1 publicaciones pendientes")));
+    assert.ok(sime.evidence.some((line) => line.includes("Último intento (estado público): 2026-12-18T15:44:19.422Z")));
+    assert.match(sime.technicalReport, /DAILY_SOURCE_INCOMPLETE/);
+    assert.equal(ledgerCalls.length, 4, "solo consulta los cuatro ledgers fijos, no acceso genérico a Contents");
+    for (const { url, init } of ledgerCalls) {
+      assert.match(url, /^https:\/\/raw\.githubusercontent\.com\/possee41\/docentetuc\/daily-state-production-(sime|infd|cenet|news)\/\1\.json$/);
+      assert.equal(url.includes(token), false);
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.has("authorization"), false);
+      assert.equal(JSON.stringify(init?.headers || {}).includes(token), false);
+      assert.equal(String(init?.body || "").includes(token), false);
+    }
+    const serialized = JSON.stringify(result);
+    for (const secret of [token, "PRIVATE_TITLE", "PRIVATE_PERSON", "PRIVATE_OWNER", "PRIVATE_RAW_ERROR", "https://private.invalid"]) {
+      assert.equal(serialized.includes(secret), false, `No debe exponer ${secret}`);
+    }
+
+    const diagnostics = await runAdminDiagnostics(database, database, settings, now, { target: "source:SIME" }, fetcher);
+    const check = diagnostics.checks.find((item) => item.id === "source-operational");
+    assert.ok(check);
+    assert.equal(check.status, "warning");
+    assert.match(check.detail, /Último intento real: 2026-12-19T14:56:10\.697Z/);
+    assert.match(check.detail, /1 publicaciones pendientes/);
+    assert.equal(JSON.stringify(diagnostics).includes(token), false);
+  } finally {
+    raw.close();
+    resetOperationalLedgerCache();
+  }
+});
+
+test("SIME con estado público OK pero fallo en el ledger no oculta la incidencia y distingue parcial esperada e interna", async () => {
+  const { raw, database } = fixture();
+  resetOperationalLedgerCache();
+  try {
+    raw.prepare("UPDATE sync_state SET sync_status='OK', last_attempt_at='2026-12-15T11:00:00.000Z', last_successful_sync_at='2026-12-15T11:00:00.000Z' WHERE source='SIME'").run();
+    const token = "ghp_TEST_SECRET_TOKEN_0123456789ABCDEF";
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    const makeFetcher = (lastRun: Record<string, unknown>) => (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("daily-state-production-sime/")) {
+        return new Response(JSON.stringify({
+          data: {
+            format: 1, repository: "possee41/docentetuc", source: "sime",
+            lastAttemptAt: "2026-12-15T11:30:00.000Z", lastSuccessAt: "2026-12-15T11:00:00.000Z", pending: 1,
+            lastRun: { at: "2026-12-15T11:30:00.000Z", ...lastRun },
+          },
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    const settings = { GITHUB_AUTOMATION_TOKEN: token, PUSH_DISPATCH_MODE: "disabled" };
+
+    const partial = await adminIncidents(database, database, settings, now, makeFetcher({ completed: false, code: "DAILY_SYNC_INCOMPLETE", processed: 48, pending: 1 }));
+    const partialIncident = partial.incidents.find((incident) => incident.id === "source:SIME");
+    assert.ok(partialIncident, "el recorrido parcial de SIME sigue visible aunque el estado público figure OK");
+    assert.equal(partialIncident.operational?.condition, "expected_partial");
+    assert.equal(partialIncident.operational?.lastFailure?.confirmed, true);
+    assert.equal(partialIncident.cause.status, "confirmed");
+    assert.match(partialIncident.cause.text, /48 procesadas y 1 pendientes/);
+
+    const partialDiagnostics = await runAdminDiagnostics(database, database, settings, now, { target: "source:SIME" }, makeFetcher({ completed: false, code: "DAILY_SYNC_INCOMPLETE", processed: 48, pending: 1 }));
+    assert.equal(partialDiagnostics.source?.health?.state, "degraded");
+    assert.equal(partialDiagnostics.source?.health?.label, "Recorrido parcial");
+
+    resetOperationalLedgerCache();
+    const internal = await adminIncidents(database, database, settings, now, makeFetcher({ completed: false, code: "DAILY_STATE_INVALID", processed: 1, pending: 0 }));
+    const internalIncident = internal.incidents.find((incident) => incident.id === "source:SIME");
+    assert.ok(internalIncident, "el fallo interno confirmado tampoco se oculta");
+    assert.equal(internalIncident.operational?.condition, "internal_error");
+    assert.equal(internalIncident.operational?.lastFailure?.confirmed, true);
+    assert.equal(internalIncident.operational?.lastFailure?.code, "DAILY_STATE_INVALID");
+    assert.equal(internalIncident.cause.status, "confirmed");
+    assert.equal(internalIncident.classification, "requires_programming");
+  } finally {
+    raw.close();
+    resetOperationalLedgerCache();
+  }
+});
+
+test("paneles muestran el detalle operativo real en Fuentes e incidencias sin marcadores faltantes", () => {
+  const sections = readFileSync(new URL("../components/admin/admin-sections.tsx", import.meta.url), "utf8");
+  const incidents = readFileSync(new URL("../components/admin/admin-incidents-section.tsx", import.meta.url), "utf8");
+  for (const marker of [
+    "Último intento real", "Última ejecución exitosa", "Pendientes operativos", "Estado operativo",
+    "Último fallo técnico", "Causa técnica confirmada", "Causa técnica no confirmada", "Clasificación operativa",
+    "lastAttemptSource", "lastSuccessSource", "pendingSource", "operationalConditionLabel",
+  ]) assert.ok(sections.includes(marker), `Fuentes debe mostrar ${marker}`);
+  for (const marker of [
+    "Detalle de la última ejecución real", "Último intento real", "Última ejecución exitosa", "Pendientes operativos",
+    "Estado operativo", "Último fallo técnico", "Causa técnica confirmada", "Causa técnica no confirmada",
+    "OPERATIONAL_CONDITION_LABELS", "lastAttemptSource", "lastSuccessSource", "pendingSource",
+  ]) assert.ok(incidents.includes(marker), `Incidencias debe mostrar ${marker}`);
 });
 
 test("paneles muestran resultados legibles en español y estados diferenciados sin JSON crudo como resultado principal", () => {

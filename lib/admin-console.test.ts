@@ -6,6 +6,7 @@ import {
   adminAISection, adminAndroid, adminConsoleOverview, adminInfrastructure, adminMonetization, adminNotifications,
   adminOpportunities, adminResourceUsage, adminSecurity, adminSources, adminTrainings, adminUsersDirectory,
 } from "./admin-console.ts";
+import { resetOperationalLedgerCache } from "./operational-status.ts";
 import type { CommunityDatabase } from "./community.ts";
 
 const ADMIN = "550e8400-e29b-41d4-a716-446655440000";
@@ -32,7 +33,7 @@ function fixture() {
     CREATE TABLE admin_notices(id TEXT PRIMARY KEY, title TEXT, body TEXT, priority TEXT, starts_at TEXT, ends_at TEXT, url TEXT, active INTEGER, created_at TEXT, updated_at TEXT, created_by TEXT, updated_by TEXT);
     CREATE TABLE admin_notice_events(id TEXT PRIMARY KEY, notice_id TEXT, actor_user_id TEXT, action TEXT, created_at TEXT);
     CREATE TABLE news_items(id TEXT PRIMARY KEY, status TEXT);
-    CREATE TABLE news_sync_status(id INTEGER PRIMARY KEY, last_attempt_at TEXT, last_successful_at TEXT, status TEXT, pending_candidates INTEGER);
+    CREATE TABLE news_sync_status(id INTEGER PRIMARY KEY, last_attempt_at TEXT, last_successful_at TEXT, status TEXT, sources_json TEXT, pending_candidates INTEGER);
     CREATE TABLE news_automation_control(id INTEGER PRIMARY KEY, auto_publish_enabled INTEGER, policy_version TEXT, updated_at TEXT);
     CREATE TABLE news_events(id TEXT PRIMARY KEY, news_item_id TEXT, actor_user_id TEXT, actor_kind TEXT, action TEXT, created_at TEXT);
     CREATE TABLE push_deliveries(id INTEGER PRIMARY KEY, endpoint TEXT, notification_id INTEGER, event_key TEXT, status TEXT, attempts INTEGER, failure_reason TEXT, created_at TEXT, scheduled_at TEXT, attempted_at TEXT, accepted_at TEXT);
@@ -42,7 +43,8 @@ function fixture() {
     CREATE TABLE saved_publications(user_id TEXT, publication_id TEXT);
     CREATE TABLE manual_events(id TEXT PRIMARY KEY, user_id TEXT);
     CREATE TABLE fdci_automation_control(id INTEGER PRIMARY KEY, status TEXT, last_result TEXT);
-    CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY, revision INTEGER, cycle INTEGER, last_cycle_status TEXT, last_completed_at TEXT);
+    CREATE TABLE fdci_import_checkpoint(id INTEGER PRIMARY KEY, revision INTEGER, cycle INTEGER, last_cycle_status TEXT, last_completed_at TEXT,
+      failures INTEGER NOT NULL DEFAULT 0, last_error_code TEXT);
     CREATE TABLE fdci_delta_queue(id INTEGER PRIMARY KEY);
     CREATE TABLE juntas_import_checkpoint(root_id TEXT PRIMARY KEY, category TEXT, status TEXT, last_attempt_at TEXT,
       last_success_at TEXT, error_code TEXT, lease_owner TEXT, lease_until TEXT, state_json TEXT);
@@ -71,7 +73,7 @@ function fixture() {
     INSERT INTO news_items VALUES('news-1','published');
     INSERT INTO news_items VALUES('news-2','candidate');
     INSERT INTO news_items VALUES('news-3','approved');
-    INSERT INTO news_sync_status VALUES(1,'2026-12-14T14:00:00.000Z','2026-12-14T14:00:00.000Z','success',1);
+    INSERT INTO news_sync_status VALUES(1,'2026-12-14T14:00:00.000Z','2026-12-14T14:00:00.000Z','success','[]',1);
     INSERT INTO news_automation_control VALUES(1,0,'news-auto-v1','2026-12-14T13:00:00.000Z');
     INSERT INTO news_events VALUES('ne1','news-2','${ADMIN}','admin','create_candidate','2026-12-14T14:30:00.000Z');
     INSERT INTO admin_notice_events VALUES('ae1','n1','${ADMIN}','create','2026-12-14T14:20:00.000Z');
@@ -89,7 +91,7 @@ function fixture() {
     INSERT INTO saved_publications VALUES('${USER}','pub-1');
     INSERT INTO manual_events VALUES('ev1','${USER}');
     INSERT INTO fdci_automation_control VALUES(1,'HALTED','raw error secret token');
-    INSERT INTO fdci_import_checkpoint VALUES(1,7,2,'OK','2026-12-12T17:00:23Z');
+    INSERT INTO fdci_import_checkpoint(id,revision,cycle,last_cycle_status,last_completed_at) VALUES(1,7,2,'OK','2026-12-12T17:00:23Z');
   `);
   const publication = raw.prepare(`INSERT INTO publications
     (id,source,kind,category,title,status,normalized_status,source_status,junta,level,location,character,starts_at,ends_at,
@@ -428,4 +430,117 @@ test("fuentes distingue Juntas parciales, registros históricos, estáticos y fr
     assert.equal(bySource["Información oficial Tucumán"].lifecycle, "static");
     assert.equal(bySource["Capacitación Docente"].lifecycle, "manual");
   } finally { raw.close(); }
+});
+
+test("fuentes y resumen usan el ledger operativo para intento real, pendientes y causa sin exponer token ni datos privados", async () => {
+  const { raw, database } = fixture();
+  resetOperationalLedgerCache();
+  try {
+    const token = "ghp_TEST_SECRET_TOKEN_0123456789ABCDEF";
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const ledger = (source: string, data: Record<string, unknown>) => ({
+      sha256: "ignored",
+      data: {
+        format: 1, repository: "possee41/docentetuc", source,
+        owner: "PRIVATE_OWNER",
+        queue: { "sime:1": { title: "PRIVATE_TITLE", url: "https://private.invalid/item" } },
+        ...data,
+      },
+    });
+    const responses: Record<string, unknown> = {
+      sime: ledger("sime", {
+        lastAttemptAt: "2026-12-14T14:50:00.000Z", lastSuccessAt: "2026-12-14T14:30:00.000Z", pending: 4,
+        lastRun: { at: "2026-12-14T14:50:00.000Z", completed: false, code: "DAILY_SOURCE_INCOMPLETE", processed: 0, pending: 4, raw: "PRIVATE_RAW_ERROR" },
+        simeMaintenance: { attemptedAt: "2026-12-13T15:00:00.000Z", boardErrors: [{ board: 1, code: "TIMEOUT" }] },
+      }),
+      infd: ledger("infd", { lastAttemptAt: "2026-12-14T14:50:00.000Z", lastSuccessAt: "2026-12-14T14:50:00.000Z", pending: 0 }),
+      cenet: ledger("cenet", { lastAttemptAt: "2026-12-14T14:55:00.000Z", lastSuccessAt: "2026-12-14T14:55:00.000Z", pending: 0 }),
+      news: ledger("news", {
+        lastAttemptAt: "2026-12-14T14:58:00.000Z", lastSuccessAt: "2026-12-14T14:55:00.000Z", pending: 2, newsCollectionComplete: true,
+        newsFeeds: { ministry: { status: "ERROR", errorType: "TIMEOUT", error: "PRIVATE_LEDGER_ERROR" }, atep: { status: "OK" } },
+      }),
+    };
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init });
+      for (const source of ["sime", "infd", "cenet", "news"]) {
+        if (url.endsWith(`/daily-state-production-${source}/${source}.json`)) {
+          return new Response(JSON.stringify(responses[source]), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    const settings = { GITHUB_AUTOMATION_TOKEN: token };
+    const result = await adminSources(database, database, settings, NOW, fetcher);
+    const bySource = Object.fromEntries(result.sources.map((row) => [row.source, row]));
+    assert.equal(bySource.SIME.operational?.condition, "external_error");
+    assert.equal(bySource.SIME.operational?.lastAttemptAt, "2026-12-14T14:50:00.000Z");
+    assert.equal(bySource.SIME.operational?.lastAttemptSource, "Ledger operativo de la automatización (GitHub)");
+    assert.equal(bySource.SIME.operational?.lastSuccessAt, "2026-12-14T14:30:00.000Z");
+    assert.equal(bySource.SIME.operational?.lastSuccessSource, "Ledger operativo de la automatización (GitHub)");
+    assert.equal(bySource.SIME.operational?.pendingCount, 4);
+    assert.equal(bySource.SIME.operational?.pendingSource, "Ledger operativo de la automatización (GitHub)");
+    assert.equal(bySource.SIME.operational?.lastFailure?.confirmed, true);
+    assert.equal(bySource.SIME.operational?.lastFailure?.code, "DAILY_SOURCE_INCOMPLETE");
+    assert.equal(bySource.SIME.operational?.lastFailure?.codes.includes("TIMEOUT"), false, "ignora mantenimiento vencido");
+    assert.equal(bySource.SIME.health.state, "degraded");
+    assert.equal(bySource.SIME.health.label, "Falla de comunicación");
+    assert.match(bySource.SIME.pendingNote || "", /4 publicaciones pendientes/);
+    assert.equal(bySource["INFoD / AulaS-TIC"].operational?.condition, "expected_partial");
+    assert.equal(bySource["INFoD / AulaS-TIC"].operational?.pendingCount, 0);
+    assert.equal(bySource["INFoD / AulaS-TIC"].operational?.pendingSource, "Ledger operativo de la automatización (GitHub)");
+    assert.equal(bySource["CeNET / INET"].operational?.condition, "external_error");
+    assert.equal(bySource["CeNET / INET"].operational?.lastFailure?.confirmed, false);
+    assert.equal(bySource["CeNET / INET"].operational?.lastFailure?.source, "Estado público sync_state");
+    assert.equal(result.news.operational?.lastAttemptAt, "2026-12-14T14:58:00.000Z");
+    assert.equal(result.news.operational?.lastSuccessAt, "2026-12-14T14:55:00.000Z");
+    assert.equal(result.news.operational?.pendingCount, 2);
+    assert.equal(result.news.operational?.pendingSource, "Ledger operativo de la automatización (GitHub)");
+    assert.equal(result.news.operational?.condition, "external_error");
+    assert.equal(result.news.operational?.lastFailure?.confirmed, true);
+    assert.deepEqual(result.news.operational?.lastFailure?.codes, ["TIMEOUT"]);
+    assert.equal(calls.length, 4);
+    for (const { url, init } of calls) {
+      assert.match(url, /^https:\/\/raw\.githubusercontent\.com\/possee41\/docentetuc\/daily-state-production-(sime|infd|cenet|news)\/\1\.json$/);
+      assert.equal(url.includes(token), false);
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.has("authorization"), false);
+    }
+    const serialized = JSON.stringify(result);
+    for (const secret of [token, "PRIVATE_OWNER", "PRIVATE_TITLE", "PRIVATE_RAW_ERROR", "PRIVATE_LEDGER_ERROR", "https://private.invalid"]) {
+      assert.equal(serialized.includes(secret), false, `No debe exponer ${secret}`);
+    }
+
+    const overview = await adminConsoleOverview(database, database, settings, NOW, fetcher);
+    assert.equal(overview.services.news.operational?.lastAttemptAt, "2026-12-14T14:58:00.000Z");
+    assert.equal(overview.services.news.operational?.pendingCount, 2);
+    assert.match(overview.sources.rows.find((row) => row.source === "SIME")?.pendingNote || "", /4 publicaciones pendientes/);
+    assert.equal(JSON.stringify(overview).includes(token), false);
+    assert.equal(calls.length, 4, "el resumen reutiliza los ledgers en caché dentro de la ventana de 30 s");
+  } finally {
+    raw.close();
+    resetOperationalLedgerCache();
+  }
+});
+
+test("si los ledgers no responden, fuentes degrada al estado público sin inventar valores ni exponer el token", async () => {
+  const { raw, database } = fixture();
+  resetOperationalLedgerCache();
+  try {
+    const token = "ghp_TEST_SECRET_TOKEN_0123456789ABCDEF";
+    const fetcher = (async () => new Response("", { status: 503 })) as typeof fetch;
+    const result = await adminSources(database, database, { GITHUB_AUTOMATION_TOKEN: token }, NOW, fetcher);
+    const bySource = Object.fromEntries(result.sources.map((row) => [row.source, row]));
+    assert.equal(bySource.SIME.health.state, "operational");
+    assert.equal(bySource.SIME.operational?.condition, "ok");
+    assert.equal(bySource.SIME.operational?.pendingCount, null);
+    assert.equal(bySource.SIME.operational?.lastAttemptSource, "Estado público sync_state");
+    assert.equal(bySource["INFoD / AulaS-TIC"].operational?.condition, "expected_partial");
+    assert.equal(bySource["CeNET / INET"].operational?.condition, "external_error");
+    assert.equal(bySource["CeNET / INET"].operational?.lastFailure?.confirmed, false);
+    assert.equal(JSON.stringify(result).includes(token), false);
+  } finally {
+    raw.close();
+    resetOperationalLedgerCache();
+  }
 });

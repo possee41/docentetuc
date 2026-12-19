@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { ArrowLeft, Check, ClipboardCopy, RefreshCw } from "lucide-react";
+import { OPERATIONAL_CONDITION_LABELS, type OperationalStatus } from "@/lib/operational-status";
 import {
   AdminCard, AdvancedDetails, Callout, createOperationKey, EmptyState, ErrorMessage, formatDate, formatNumber, LoadingMessage, Metric,
   SectionHeader, StatusBadge, useAdminSection, usePersistentState, type Tone,
@@ -24,6 +25,7 @@ type Incident = {
   cause: { status: "confirmed" | "pending"; text: string };
   classification: "resolvable_admin" | "requires_configuration" | "external" | "requires_programming" | "resolved";
   suggestions: string[]; evidence: string[]; actions: IncidentAction[]; technicalReport: string; lastIntervention?: Operation;
+  operational?: OperationalStatus;
 };
 type DiagnosticCheck = { id: string; label: string; status: "ok" | "warning" | "failed" | "not_verified" | "disabled"; detail: string };
 type IncidentsData = {
@@ -44,6 +46,9 @@ const CLASS_LABELS: Record<string, string> = {
 };
 const CLASS_TONES: Record<string, Tone> = {
   resolvable_admin: "ok", requires_configuration: "warning", external: "warning", requires_programming: "info", resolved: "ok",
+};
+const OPERATIONAL_CONDITION_TONES: Record<string, Tone> = {
+  ok: "ok", expected_partial: "info", external_error: "warning", internal_error: "danger", unknown: "neutral", not_applicable: "neutral",
 };
 const SEVERITY_LABELS: Record<string, string> = { high: "Alta", medium: "Media", low: "Baja" };
 const SEVERITY_TONES: Record<string, Tone> = { high: "danger", medium: "warning", low: "neutral" };
@@ -161,6 +166,7 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
           <StatusBadge tone={SEVERITY_TONES[selected.severity]}>Gravedad {SEVERITY_LABELS[selected.severity]}</StatusBadge>
           <StatusBadge tone={CLASS_TONES[selected.classification]}>{CLASS_LABELS[selected.classification]}</StatusBadge>
           <StatusBadge tone={selected.cause.status === "confirmed" ? "neutral" : "warning"}>{selected.cause.status === "confirmed" ? "Causa confirmada" : "Causa pendiente de diagnóstico"}</StatusBadge>
+          {selected.operational && selected.operational.condition !== "not_applicable" && <StatusBadge tone={OPERATIONAL_CONDITION_TONES[selected.operational.condition] || "neutral"}>{OPERATIONAL_CONDITION_LABELS[selected.operational.condition] || selected.operational.condition}</StatusBadge>}
         </div>
         {["requires_programming", "requires_configuration", "external"].includes(selected.classification) && <Callout tone="warning" title="Requiere intervención técnica o reprogramación">
           {selected.classification === "requires_configuration"
@@ -188,6 +194,43 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
             {selected.actions.some((action) => !action.enabled) && <p className="dt-admin-meta">Las acciones deshabilitadas no son seguras o no están disponibles en el estado actual del sistema.</p>}
           </AdminCard>
         </div>
+        {selected.operational && selected.operational.condition !== "not_applicable" && <AdminCard title="Detalle de la última ejecución real" description="Tomado del ledger operativo de la automatización o del estado verificado disponible, sin exponer contenidos privados ni credenciales.">
+          <div className="dt-admin-status-list">
+            <div className="dt-admin-status-row">
+              <div>
+                <p className="dt-admin-status-title">Último intento real</p>
+                <p className="dt-admin-meta">{formatDate(selected.operational.lastAttemptAt, "sin registro")} · Fuente: {selected.operational.lastAttemptSource}</p>
+              </div>
+            </div>
+            <div className="dt-admin-status-row">
+              <div>
+                <p className="dt-admin-status-title">Última ejecución exitosa</p>
+                <p className="dt-admin-meta">{formatDate(selected.operational.lastSuccessAt, "sin registro")} · Fuente: {selected.operational.lastSuccessSource}</p>
+              </div>
+            </div>
+            <div className="dt-admin-status-row">
+              <div>
+                <p className="dt-admin-status-title">Pendientes operativos</p>
+                <p className="dt-admin-meta">{selected.operational.pendingCount == null ? "No disponible" : `${formatNumber(selected.operational.pendingCount)} ${selected.operational.pendingLabel}`} · Fuente: {selected.operational.pendingSource}</p>
+              </div>
+              <strong>{selected.operational.pendingCount == null ? "—" : formatNumber(selected.operational.pendingCount)}</strong>
+            </div>
+            <div className="dt-admin-status-row">
+              <div>
+                <p className="dt-admin-status-title">Estado operativo</p>
+                <p className="dt-admin-meta">{selected.operational.conditionDetail}</p>
+              </div>
+              <StatusBadge tone={OPERATIONAL_CONDITION_TONES[selected.operational.condition] || "neutral"}>{OPERATIONAL_CONDITION_LABELS[selected.operational.condition] || selected.operational.condition}</StatusBadge>
+            </div>
+            {selected.operational.lastFailure && <div className="dt-admin-status-row">
+              <div>
+                <p className="dt-admin-status-title">Último fallo técnico{selected.operational.lastFailure.code ? ` · ${selected.operational.lastFailure.code}` : ""}</p>
+                <p className="dt-admin-meta">{selected.operational.lastFailure.message} · {formatDate(selected.operational.lastFailure.at, "sin fecha")} · Fuente: {selected.operational.lastFailure.source}</p>
+              </div>
+              <StatusBadge tone={selected.operational.lastFailure.confirmed ? "warning" : "neutral"}>{selected.operational.lastFailure.confirmed ? "Causa técnica confirmada" : "Causa técnica no confirmada"}</StatusBadge>
+            </div>}
+          </div>
+        </AdminCard>}
         <div className="dt-admin-layout-2">
           <AdminCard title="Evidencias disponibles" description="Datos controlados; no se muestran secretos ni contenidos privados.">
             <ul className="dt-admin-plain-list">{selected.evidence.map((item) => <li key={item}>{item}</li>)}</ul>
@@ -292,6 +335,7 @@ export function IncidentsSection({ onNavigate, detailId, onOpenIncident, onClose
                 <h3>{incident.title}</h3>
                 <StatusBadge tone={SEVERITY_TONES[incident.severity]}>Gravedad {SEVERITY_LABELS[incident.severity]}</StatusBadge>
                 <StatusBadge tone={CLASS_TONES[incident.classification]}>{CLASS_LABELS[incident.classification]}</StatusBadge>
+                {incident.operational && incident.operational.condition !== "not_applicable" && <StatusBadge tone={OPERATIONAL_CONDITION_TONES[incident.operational.condition] || "neutral"}>{OPERATIONAL_CONDITION_LABELS[incident.operational.condition] || incident.operational.condition}</StatusBadge>}
               </div>
               <p className="dt-admin-meta">{incident.area} · {incident.service} · Ocurrió: {formatDate(incident.occurredAt, "sin fecha confirmada")}</p>
               <p className="dt-admin-meta">{incident.summary}</p>

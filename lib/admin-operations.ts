@@ -1,10 +1,11 @@
 import { adminNotificationStatus } from "./admin-data.ts";
-import { adminResourceUsage, adminSources } from "./admin-console.ts";
+import { adminResourceUsage, adminSources, buildNewsOperationalStatus, readNewsSyncStatus } from "./admin-console.ts";
 import { requireCommunityAdmin } from "./community-admin.ts";
 import { CommunityError, type CommunityDatabase } from "./community.ts";
 import { publishEligibleCandidates } from "./news-admin.ts";
 import { readNewsAutomation, writeNewsAutomation } from "./news-auto-publish.ts";
 import { AUTOMATION_SYSTEM_VERSION, automationName, executeAutomationOperation, isAutomationId, isAutomationOperationKind, runConnectivityDiagnostic } from "./automation-control.ts";
+import { OPERATIONAL_CONDITION_LABELS, type OperationalStatus } from "./operational-status.ts";
 
 type Row = Record<string, unknown>;
 type Settings = Record<string, string | undefined>;
@@ -34,7 +35,7 @@ export type AdminDiagnostics = {
   checkedAt: string;
   overall: "ok" | "warning" | "failed";
   scope?: "general" | "source";
-  source?: { id: string; label: string; lifecycle?: string; health?: { state: string; label: string; reason: string }; pendingNote?: string };
+  source?: { id: string; label: string; lifecycle?: string; health?: { state: string; label: string; reason: string }; pendingNote?: string; operational?: OperationalStatus };
   checks: DiagnosticCheck[];
 };
 export type AdminOperation = {
@@ -77,6 +78,7 @@ export type AdminIncident = {
   technicalReport: string;
   openCodeContext?: string[];
   lastIntervention?: AdminOperation;
+  operational?: OperationalStatus;
 };
 
 const SEVERITY_ORDER: Record<IncidentSeverity, number> = { high: 0, medium: 1, low: 2 };
@@ -183,6 +185,19 @@ function sourceImpact(source: string) {
 const JUNTAS_AGGREGATE_SOURCE = "Padrones y Comunicados";
 const JUNTAS_CATEGORY_SOURCES = new Set(["Padrones", "Comunicados"]);
 const JUNTAS_FRESHNESS_MS = 26 * 60 * 60 * 1000;
+function operationalEvidence(operational?: OperationalStatus): string[] {
+  if (!operational) return [];
+  const lines = [
+    `Último intento real: ${operational.lastAttemptAt || "sin registro"} (${operational.lastAttemptSource})`,
+    `Última ejecución exitosa: ${operational.lastSuccessAt || "sin registro"} (${operational.lastSuccessSource})`,
+    `Pendientes operativos: ${operational.pendingCount == null ? "no disponible" : `${operational.pendingCount} ${operational.pendingLabel}`} (${operational.pendingSource})`,
+    `Clasificación operativa: ${OPERATIONAL_CONDITION_LABELS[operational.condition] || operational.condition} — ${operational.conditionDetail}`,
+  ];
+  if (operational.lastFailure) {
+    lines.push(`Último fallo técnico: ${operational.lastFailure.confirmed ? "confirmado" : "no confirmado"}${operational.lastFailure.code ? ` (${operational.lastFailure.code})` : ""} — ${operational.lastFailure.message} (${operational.lastFailure.source})`);
+  }
+  return lines;
+}
 
 function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSources>>["sources"], now = new Date()): AdminIncident[] {
   const incidents: AdminIncident[] = [];
@@ -200,28 +215,36 @@ function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSource
       const recent = Number.isFinite(lastAttempt) && now.getTime() - lastAttempt <= JUNTAS_FRESHNESS_MS;
       if (row.health.state === "degraded" && !row.errorCode && recent) continue;
     }
-    const externalCode = EXTERNAL_SOURCE_CODES.has(row.status) || row.health.subtype === "external";
+    const operational = row.operational;
+    const lastFailure = operational?.lastFailure || null;
+    const operationalExternal = operational?.condition === "external_error" && !JUNTAS_CATEGORY_SOURCES.has(row.source);
+    const externalCode = operationalExternal || EXTERNAL_SOURCE_CODES.has(row.status) || row.health.subtype === "external";
     const partial = row.health.subtype === "partial" || row.health.subtype === "partial-expected" || row.health.subtype === "juntas-error";
     const classification: IncidentClassification = externalCode ? "external" : "requires_programming";
-    const confirmed = partial;
+    const confirmed = Boolean(lastFailure?.confirmed) || partial;
     const severity: IncidentSeverity = row.health.state === "unknown" ? "low" : "medium";
-    const causeText = partial ? row.health.reason
+    const operationalCauseText = lastFailure
+      ? `${lastFailure.confirmed ? "Causa técnica confirmada" : "Causa técnica no confirmada"}${lastFailure.code ? ` (${lastFailure.code})` : ""}: ${lastFailure.message} Fuente: ${lastFailure.source}.`
+      : null;
+    const causeText = operationalCauseText || (partial ? row.health.reason
       : externalCode ? `La fuente informa un código de comunicación ${row.status}; el detalle controlado está en la evidencia.`
       : row.health.subtype === "stale" ? `${row.health.reason} El estado disponible no registra la causa de la corrida faltante.`
-      : `La fuente informa estado ${row.status || "desconocido"}; la causa raíz no está confirmada y requiere diagnóstico.`;
+      : `La fuente informa estado ${row.status || "desconocido"}; la causa raíz no está confirmada y requiere diagnóstico.`);
     const suggestions = partial
       ? ["Continuar con las ejecuciones programadas acotadas de Juntas; no se ejecuta una importación manual desde Administración.",
          "Si se necesita adelantar la cola, generar el informe técnico para una continuación autorizada."]
       : ["Ejecutar el diagnóstico específico de esta fuente para revisar estado, catálogo, checkpoints y conectividad.",
          "Generar el informe técnico para revisar el workflow, receptor o fuente sin exponer credenciales.",
          "No se ejecuta una sincronización manual no autorizada."];
+    const operationalLines = operationalEvidence(operational);
     const openCodeContext = [
       `Fuente técnica: ${row.source} (${row.label || row.source})`,
       `Ciclo de vida: ${row.lifecycle || "no informado"}`,
       `Salud clasificada: ${row.health.state} · ${row.health.label} · subtipo ${row.health.subtype}`,
-      `sync_state: status=${row.status}; último intento=${row.lastAttemptAt || "sin registro"}; último éxito=${row.lastSuccessfulSyncAt || "sin registro"}; error=${row.errorCode || "ninguno"}`,
+      `sync_state: status=${row.status}; último intento=${row.syncStateLastAttemptAt || "sin registro"}; último éxito=${row.syncStateLastSuccessfulAt || "sin registro"}; error=${row.errorCode || "ninguno"}`,
       `Catálogo público: ${row.itemCount == null ? "conteo no disponible" : `${row.itemCount} registros`}`,
       `Pendientes conocidos: ${row.pendingNote || "no informado"}`,
+      ...operationalLines.map((line) => `Operación real: ${line}`),
       `Umbral aplicado: ${["SIME", "INFoD / AulaS-TIC", "CeNET / INET"].includes(row.source) ? "26 h para fuente diaria activa" : "checkpoints/cobertura de Juntas o 48 h"}`,
       `Referencias sugeridas: ${sourceReferenceFiles(row.source).join(", ")}`,
       "Restricción: no modificar estados ni datos manualmente; no ejecutar importaciones productivas sin autorización explícita.",
@@ -231,8 +254,8 @@ function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSource
       area: "Fuentes y automatizaciones",
       service: row.label || row.source,
       title: `${row.label || row.source}: ${row.health.label.toLowerCase()}`,
-      summary: `${row.health.reason} Último intento: ${displayDateTime(row.lastAttemptAt)}. Último éxito: ${displayDateTime(row.lastSuccessfulSyncAt)}. ${row.pendingNote || ""}`,
-      occurredAt: iso(row.lastAttemptAt) || iso(row.lastSuccessfulSyncAt),
+      summary: `${row.health.reason} Último intento real: ${displayDateTime(operational?.lastAttemptAt || row.lastAttemptAt)}. Último éxito: ${displayDateTime(operational?.lastSuccessAt || row.lastSuccessfulSyncAt)}. ${row.pendingNote || ""}`,
+      occurredAt: iso(operational?.lastAttemptAt || row.lastAttemptAt) || iso(operational?.lastSuccessAt || row.lastSuccessfulSyncAt),
       severity,
       impact: sourceImpact(row.source),
       cause: { status: confirmed ? "confirmed" : "pending", text: causeText },
@@ -242,10 +265,11 @@ function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSource
         `Fuente: ${row.label || row.source} (${row.source})`,
         `Tipo de proceso: ${row.lifecycle || "no informado"}`,
         `Estado informado: ${row.status || "sin datos"}`,
-        `Último intento: ${iso(row.lastAttemptAt) || "sin registro"}`,
-        `Último éxito: ${iso(row.lastSuccessfulSyncAt) || "sin registro"}`,
+        `Último intento (estado público): ${iso(row.syncStateLastAttemptAt) || "sin registro"}`,
+        `Último éxito (estado público): ${iso(row.syncStateLastSuccessfulAt) || "sin registro"}`,
         `Registros en catálogo: ${row.itemCount == null ? "no informado" : row.itemCount}`,
         `Pendientes: ${row.pendingNote || "no informado"}`,
+        ...operationalLines,
         row.errorCode ? `Código de error controlado: ${row.errorCode}` : "Sin código de error controlado",
       ],
       actions: [
@@ -254,6 +278,7 @@ function sourceAttentionIncidents(sources: Awaited<ReturnType<typeof adminSource
         { id: "automations", label: "Abrir Automatizaciones", kind: "navigate", navigateTo: "automations", enabled: true },
       ],
       openCodeContext,
+      operational,
       technicalReport: "",
     });
   }
@@ -350,6 +375,12 @@ async function sourceDiagnosticChecks(database: CommunityDatabase, publicDatabas
     `${row.health.label}: ${row.health.reason} Último intento: ${displayDateTime(row.lastAttemptAt)}. Último éxito: ${displayDateTime(row.lastSuccessfulSyncAt)}.`);
   push("source-lifecycle", "Tipo de proceso", row.lifecycle === "active" ? "ok" : "disabled",
     `${lifecycleDescription(row.lifecycle)} Estado registrado en sync_state: ${row.status || "sin datos"}.`);
+  if (row.operational) {
+    const op = row.operational;
+    const opStatus: DiagnosticCheck["status"] = op.condition === "not_applicable" ? "disabled"
+      : op.condition === "ok" ? "ok" : op.condition === "unknown" ? "not_verified" : "warning";
+    push("source-operational", "Detalle operativo de la automatización", opStatus, operationalEvidence(op).join(" · "));
+  }
   push("source-pending", "Publicaciones pendientes", row.health.state === "degraded" ? "warning" : row.health.state === "disabled" ? "disabled" : row.health.state === "unknown" ? "not_verified" : "ok",
     row.pendingNote || "Sin información adicional de pendientes.");
   const catalogLast = await safeFirst<Row>(publicDatabase,
@@ -433,7 +464,7 @@ async function sourceDiagnosticChecks(database: CommunityDatabase, publicDatabas
 export async function runAdminDiagnostics(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date(),
   focus?: { incidentId?: string; target?: string }, fetcher: typeof fetch = fetch): Promise<AdminDiagnostics> {
   const checkedAt = now.toISOString();
-  const sourcesResult = await adminSources(database, publicDatabase, settings, now).catch(() => null);
+  const sourcesResult = await adminSources(database, publicDatabase, settings, now, fetcher).catch(() => null);
   const focusSource = sourceFocusId(focus);
   if (focusSource && sourcesResult) {
     const row = sourcesResult.sources.find((item) => item.source === focusSource);
@@ -443,7 +474,7 @@ export async function runAdminDiagnostics(database: CommunityDatabase, publicDat
       return {
         checkedAt, overall, scope: "source",
         source: { id: row.source, label: row.label || row.source, lifecycle: row.lifecycle,
-          health: { state: row.health.state, label: row.health.label, reason: row.health.reason }, pendingNote: row.pendingNote },
+          health: { state: row.health.state, label: row.health.label, reason: row.health.reason }, pendingNote: row.pendingNote, operational: row.operational },
         checks,
       };
     }
@@ -515,33 +546,45 @@ export async function runAdminDiagnostics(database: CommunityDatabase, publicDat
   return { checkedAt, overall: diagnosticOverall(checks), scope: "general", checks };
 }
 
-export async function adminIncidents(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date()) {
+export async function adminIncidents(database: CommunityDatabase, publicDatabase: CommunityDatabase, settings: Settings, now = new Date(), fetcher: typeof fetch = fetch) {
   const operations = await listAdminOperations(database, 40);
-  const sourcesResult = await adminSources(database, publicDatabase, settings, now).catch(() => null);
+  const sourcesResult = await adminSources(database, publicDatabase, settings, now, fetcher).catch(() => null);
   const sources = sourcesResult?.sources || [];
   const incidents: AdminIncident[] = sourceAttentionIncidents(sources, now).map((incident) => ({ ...incident, technicalReport: buildReport(incident, operations) }));
-  const newsSync = await safeFirst<Row>(database, "SELECT last_attempt_at AS lastAttemptAt,last_successful_at AS lastSuccessfulAt,status,pending_candidates AS pendingCandidates FROM news_sync_status WHERE id=1");
-  const newsStatus = text(newsSync?.status, 30) || "unknown";
-  const newsLastAttempt = iso(newsSync?.lastAttemptAt);
-  const newsLastSuccess = iso(newsSync?.lastSuccessfulAt);
+  const newsSync = await readNewsSyncStatus(database);
+  const newsOperational = sourcesResult?.news?.operational || buildNewsOperationalStatus(newsSync, undefined, now);
+  const newsStatus = text(newsSync?.status, 30).toLowerCase() || "unknown";
+  const newsLastAttempt = newsOperational.lastAttemptAt;
+  const newsLastSuccess = newsOperational.lastSuccessAt;
   const staleNews = !newsLastSuccess || now.getTime() - Date.parse(newsLastSuccess) > NEWS_SYNC_STALE_MS;
-  if (newsStatus === "failed" || newsStatus === "partial" || staleNews) {
-    const failed = newsStatus === "failed";
+  const newsFailed = newsStatus === "failed" || newsOperational.condition === "internal_error";
+  const newsPartial = newsStatus === "partial";
+  const newsIssue = newsFailed || newsPartial || staleNews || Boolean(newsOperational.lastFailure);
+  if (newsIssue) {
+    const failed = newsFailed;
     const severity: IncidentSeverity = failed ? "high" : "medium";
+    const failure = newsOperational.lastFailure;
+    const external = newsOperational.condition === "external_error";
+    const confirmed = failure ? failure.confirmed : staleNews && !failed && !newsPartial;
+    const causeText = failure
+      ? `${failure.confirmed ? "Causa técnica confirmada" : "Causa técnica no confirmada"}${failure.code ? ` (${failure.code})` : ""}: ${failure.message} Fuente: ${failure.source}.`
+      : staleNews && !failed && !newsPartial ? "La última ejecución exitosa supera el umbral de 26 horas para un esquema de dos corridas diarias."
+      : "La automatización informó un resultado no exitoso; la causa raíz no está confirmada.";
+    const operationalLines = operationalEvidence(newsOperational);
     const base = {
       id: "news-sync",
       area: "Noticias",
       service: "Recolección automática de Noticias (GitHub Actions / puerta de importación)",
-      title: failed ? "La última recolección automática de Noticias falló" : newsStatus === "partial" ? "Recolección de Noticias completada parcialmente" : "Recolección de Noticias sin éxito reciente",
-      summary: `Estado informado: ${newsStatus}. Último intento: ${displayDateTime(newsLastAttempt)}. Último éxito: ${displayDateTime(newsLastSuccess)}.`,
+      title: failed ? "La última recolección automática de Noticias falló" : newsPartial ? "Recolección de Noticias completada parcialmente"
+        : staleNews ? "Recolección de Noticias sin éxito reciente" : "Recolección de Noticias con intento posterior sin resultado exitoso",
+      summary: `Estado informado: ${newsStatus}. Último intento real: ${displayDateTime(newsLastAttempt)}. Último éxito: ${displayDateTime(newsLastSuccess)}.`,
       occurredAt: newsLastAttempt || newsLastSuccess,
       severity,
       impact: "Las noticias nuevas de las fuentes pueden no incorporarse a tiempo a la bandeja editorial; Inicio no se actualiza hasta que haya noticias publicadas.",
-      cause: { status: failed || newsStatus === "partial" ? "pending" as const : "confirmed" as const,
-        text: failed || newsStatus === "partial" ? "La automatización informó un resultado no exitoso; la causa raíz no está confirmada." : "La última ejecución exitosa supera el umbral de 26 horas para un esquema de dos corridas diarias." },
-      classification: "requires_programming" as const,
+      cause: { status: confirmed ? "confirmed" as const : "pending" as const, text: causeText },
+      classification: (external ? "external" : "requires_programming") as IncidentClassification,
       suggestions: ["Ejecutar diagnóstico y revisar el estado de las fuentes.", "Generar un informe técnico para revisar el workflow o el ledger de ejecución.", "No se dispara una sincronización manual desde Administración."],
-      evidence: [`Estado: ${newsStatus}`, `Último intento: ${newsLastAttempt || "sin registro"}`, `Último éxito: ${newsLastSuccess || "sin registro"}`, `Pendientes en la última corrida: ${Number(newsSync?.pendingCandidates || 0)}`],
+      evidence: [`Estado: ${newsStatus}`, `Último intento (estado de Noticias): ${iso(newsSync?.lastAttemptAt) || "sin registro"}`, `Último éxito (estado de Noticias): ${iso(newsSync?.lastSuccessfulAt) || "sin registro"}`, `Pendientes en la última corrida: ${Number(newsSync?.pendingCandidates || 0)}`, ...operationalLines],
       actions: [
         { id: "diagnose", label: "Ejecutar diagnóstico", kind: "operation" as const, operationAction: "run_diagnostics" as const, enabled: true },
         { id: "news", label: "Abrir Noticias", kind: "navigate" as const, navigateTo: "news", enabled: true },
@@ -549,9 +592,11 @@ export async function adminIncidents(database: CommunityDatabase, publicDatabase
       openCodeContext: [
         `Proceso: recolección de Noticias · workflow .github/workflows/news-discovery.yml`,
         `Estado news_sync_status: ${newsStatus}; último intento ${newsLastAttempt || "sin registro"}; último éxito ${newsLastSuccess || "sin registro"}; pendientes ${Number(newsSync?.pendingCandidates || 0)}.`,
+        ...operationalLines.map((line) => `Operación real: ${line}`),
         `Referencias sugeridas: .github/workflows/news-discovery.yml, lib/news-discovery.ts, workers/news-only-gateway.mjs, lib/admin-operations.ts`,
         "Restricción: no ejecutar sincronizaciones manuales ni modificar datos de producción sin autorización explícita.",
       ],
+      operational: newsOperational,
       technicalReport: "",
     };
     incidents.push({ ...base, technicalReport: buildReport(base, operations) });

@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { ArrowRight, ExternalLink, Search, ShieldCheck } from "lucide-react";
+import { OPERATIONAL_CONDITION_LABELS, type OperationalStatus } from "@/lib/operational-status";
 import {
   ActivityList, AdminCard, AdvancedDetails, Callout, EmptyState, ErrorMessage, formatBytes, formatDate, formatDay, formatNumber,
   LoadingMessage, Metric, Pagination, ProgressBar, QuickDiagnosticButton, safeHttpsUrl, SectionHeader, StatusBadge, statusLabel, statusTone,
@@ -17,6 +18,7 @@ type SourceRow = {
   pendingNote?: string;
   lastAttemptAt: string | null; lastSuccessfulSyncAt: string | null; syncedAt: string | null; itemCount: number | null;
   errorCode: string | null;
+  operational?: OperationalStatus;
 };
 type Activity = { area: string; actionLabel: string; actor: string; createdAt: string | null };
 type ResourceMetric = { key: string; label: string; unit: string; used: number; limit: number; remaining: number; percent: number };
@@ -52,6 +54,15 @@ type OverviewData = {
 const MODE_LABELS: Record<string, string> = { worker: "Worker de DocenteTuc", external: "Ejecutor externo", disabled: "Deshabilitado" };
 const SOURCE_STATE_LABELS: Record<SourceState, string> = { operational: "Operativo", degraded: "Degradado", disabled: "Deshabilitado", unknown: "No verificado" };
 const SOURCE_STATE_TONES: Record<SourceState, Tone> = { operational: "ok", degraded: "warning", disabled: "neutral", unknown: "neutral" };
+const OPERATIONAL_CONDITION_TONES: Record<string, Tone> = {
+  ok: "ok", expected_partial: "info", external_error: "warning", internal_error: "danger", unknown: "neutral", not_applicable: "neutral",
+};
+const operationalConditionLabel = (operational?: OperationalStatus) =>
+  operational ? OPERATIONAL_CONDITION_LABELS[operational.condition] || operational.condition : "";
+const operationalPendingText = (operational: OperationalStatus) =>
+  operational.pendingCount == null
+    ? `No disponible (${operational.pendingSource})`
+    : `${formatNumber(operational.pendingCount)} ${operational.pendingLabel} (${operational.pendingSource})`;
 const LIFECYCLE_LABELS: Record<string, string> = { active: "Proceso activo", legacy: "Registro histórico", static: "Contenido estático", manual: "Manual deshabilitado" };
 const serviceStateLabel = (status: string) => status === "operational" ? "Operativo" : status === "degraded" ? "Degradado" : status === "disabled" ? "Deshabilitado" : "No verificado";
 const serviceStateTone = (status: string): Tone => status === "operational" ? "ok" : status === "degraded" ? "warning" : "neutral";
@@ -393,8 +404,8 @@ export function TrainingsSection() {
 
 type SourcesData = {
   generatedAt: string; sources: SourceRow[];
-  news: { lastAttemptAt: string | null; lastSuccessfulAt: string | null; status: string; pendingCandidates: number; autoPublishEnabled: boolean; policyVersion: string; updatedAt: string | null };
-  fdci: { controlStatus: string; lastResult: string | null; checkpointRevision: number; checkpointCycle: number; lastCycleStatus: string | null; lastCompletedAt: string | null; pendingQueue?: number | null };
+  news: { lastAttemptAt: string | null; lastSuccessfulAt: string | null; status: string; pendingCandidates: number; autoPublishEnabled: boolean; policyVersion: string; updatedAt: string | null; operational?: OperationalStatus };
+  fdci: { controlStatus: string; lastResult: string | null; checkpointRevision: number; checkpointCycle: number; lastCycleStatus: string | null; lastCompletedAt: string | null; pendingQueue?: number | null; lastErrorCode?: string | null; failures?: number | null };
   notes: string[];
 };
 
@@ -421,19 +432,28 @@ export function SourcesSection({ onNavigate }: { onNavigate: Navigate }) {
     </div>
     <AdminCard title="Fuentes oficiales" description="Estados diferenciados: operativo, degradado, deshabilitado intencionalmente/no aplica y no verificado. Los registros históricos no se presentan como fallas actuales.">
       <div className="dt-admin-list">
-        {data.sources.map((row) => <article key={row.source} className="dt-admin-row-card">
+        {data.sources.map((row) => {
+          const operational = row.operational;
+          const showOperational = operational && operational.condition !== "not_applicable";
+          return <article key={row.source} className="dt-admin-row-card">
           <div className="dt-admin-row-main">
-            <div className="dt-admin-row-title-line"><h3>{row.label || row.source}</h3><StatusBadge tone={SOURCE_STATE_TONES[row.health.state]}>{row.health.label}</StatusBadge><StatusBadge tone="neutral">{LIFECYCLE_LABELS[row.lifecycle || "active"] || "Proceso activo"}</StatusBadge></div>
+            <div className="dt-admin-row-title-line"><h3>{row.label || row.source}</h3><StatusBadge tone={SOURCE_STATE_TONES[row.health.state]}>{row.health.label}</StatusBadge>{showOperational && <StatusBadge tone={OPERATIONAL_CONDITION_TONES[operational.condition] || "neutral"}>{operationalConditionLabel(operational)}</StatusBadge>}<StatusBadge tone="neutral">{LIFECYCLE_LABELS[row.lifecycle || "active"] || "Proceso activo"}</StatusBadge></div>
             <p className="dt-admin-meta">{row.health.reason}</p>
             <p className="dt-admin-meta">Pendientes: {row.pendingNote || "No informado"}</p>
             <p className="dt-admin-meta">Último intento: {formatDate(row.lastAttemptAt, "sin registro")} · Último éxito: {formatDate(row.lastSuccessfulSyncAt, "sin registro")} · Registros en catálogo: {row.itemCount == null ? "No informado" : formatNumber(row.itemCount)}</p>
+            {showOperational && <>
+              <p className="dt-admin-meta">Último intento real: {formatDate(operational.lastAttemptAt, "sin registro")} ({operational.lastAttemptSource}) · Última ejecución exitosa: {formatDate(operational.lastSuccessAt, "sin registro")} ({operational.lastSuccessSource})</p>
+              <p className="dt-admin-meta">Pendientes operativos: {operationalPendingText(operational)} · Estado operativo: {operationalConditionLabel(operational)} — {operational.conditionDetail}</p>
+              {operational.lastFailure && <p className="dt-admin-meta">Último fallo técnico: {operational.lastFailure.confirmed ? "Causa técnica confirmada" : "Causa técnica no confirmada"}{operational.lastFailure.code ? ` (${operational.lastFailure.code})` : ""} · {formatDate(operational.lastFailure.at, "sin fecha")} · {operational.lastFailure.message} ({operational.lastFailure.source})</p>}
+            </>}
           </div>
-        </article>)}
+        </article>;
+        })}
       </div>
       <AdvancedDetails title="Diagnóstico técnico de fuentes">
         <div className="dt-admin-table-wrap"><table className="dt-admin-table">
-          <thead><tr><th>Fuente técnica</th><th>Proceso</th><th>Estado sync_state</th><th>Salud</th><th>Código</th><th>Último intento</th></tr></thead>
-          <tbody>{data.sources.map((row) => <tr key={row.source}><td>{row.source}</td><td>{LIFECYCLE_LABELS[row.lifecycle || "active"] || "Activo"}</td><td>{row.status}</td><td>{SOURCE_STATE_LABELS[row.health.state]}</td><td>{row.errorCode || "—"}</td><td>{formatDate(row.lastAttemptAt)}</td></tr>)}</tbody>
+          <thead><tr><th>Fuente técnica</th><th>Proceso</th><th>Estado sync_state</th><th>Salud</th><th>Clasificación operativa</th><th>Pendientes</th><th>Código de fallo</th><th>Último intento</th><th>Último éxito</th></tr></thead>
+          <tbody>{data.sources.map((row) => <tr key={row.source}><td>{row.source}</td><td>{LIFECYCLE_LABELS[row.lifecycle || "active"] || "Activo"}</td><td>{row.status}</td><td>{SOURCE_STATE_LABELS[row.health.state]}</td><td>{operationalConditionLabel(row.operational) || "—"}</td><td>{row.operational?.pendingCount == null ? "—" : formatNumber(row.operational.pendingCount)}</td><td>{row.operational?.lastFailure?.code || row.errorCode || "—"}{row.operational?.lastFailure ? ` (${row.operational.lastFailure.confirmed ? "confirmado" : "no confirmado"})` : ""}</td><td>{formatDate(row.lastAttemptAt)}</td><td>{formatDate(row.lastSuccessfulSyncAt)}</td></tr>)}</tbody>
         </table></div>
         <p className="dt-admin-meta">El historial de corridas y los contadores de altas/cambios de las fuentes diarias no están expuestos en la proyección pública; para Juntas se usan los checkpoints reales y para FDCI el control y la cola propios.</p>
       </AdvancedDetails>
@@ -443,9 +463,11 @@ export function SourcesSection({ onNavigate }: { onNavigate: Navigate }) {
         <div className="dt-admin-status-list">
           <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Publicación automática</p><p className="dt-admin-meta">Política {data.news.policyVersion} · Actualizado: {formatDate(data.news.updatedAt)}</p></div>
             <StatusBadge tone={data.news.autoPublishEnabled ? "ok" : "neutral"}>{data.news.autoPublishEnabled ? "Activada" : "Desactivada"}</StatusBadge></div>
-          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Última sincronización de noticias</p><p className="dt-admin-meta">Último intento: {formatDate(data.news.lastAttemptAt, "sin registro")} · Último éxito: {formatDate(data.news.lastSuccessfulAt, "sin registro")}</p></div>
-            <StatusBadge tone={statusTone(data.news.status)}>{statusLabel(data.news.status)}</StatusBadge></div>
-          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Candidatas pendientes</p><p className="dt-admin-meta">Se revisan y publican desde la sección Noticias.</p></div><strong>{formatNumber(data.news.pendingCandidates)}</strong></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Última sincronización de noticias</p><p className="dt-admin-meta">Último intento real: {formatDate(data.news.operational?.lastAttemptAt || data.news.lastAttemptAt, "sin registro")}{data.news.operational ? ` (${data.news.operational.lastAttemptSource})` : ""} · Última ejecución exitosa: {formatDate(data.news.operational?.lastSuccessAt || data.news.lastSuccessfulAt, "sin registro")}{data.news.operational ? ` (${data.news.operational.lastSuccessSource})` : ""}</p>
+              {data.news.operational && <p className="dt-admin-meta">Estado operativo: {operationalConditionLabel(data.news.operational)} — {data.news.operational.conditionDetail}{data.news.operational.lastFailure ? ` · Último fallo técnico: ${data.news.operational.lastFailure.confirmed ? "Causa técnica confirmada" : "Causa técnica no confirmada"}${data.news.operational.lastFailure.code ? ` (${data.news.operational.lastFailure.code})` : ""}: ${data.news.operational.lastFailure.message} (${data.news.operational.lastFailure.source}).` : ""}</p>}
+            </div>
+            <div className="dt-admin-inline-actions">{data.news.operational && data.news.operational.condition !== "not_applicable" && <StatusBadge tone={OPERATIONAL_CONDITION_TONES[data.news.operational.condition] || "neutral"}>{operationalConditionLabel(data.news.operational)}</StatusBadge>}<StatusBadge tone={statusTone(data.news.status)}>{statusLabel(data.news.status)}</StatusBadge></div></div>
+          <div className="dt-admin-status-row"><div><p className="dt-admin-status-title">Candidatas pendientes</p><p className="dt-admin-meta">Se revisan y publican desde la sección Noticias.{data.news.operational ? ` Fuente del conteo: ${data.news.operational.pendingSource}.` : ""}</p></div><strong>{formatNumber(data.news.operational?.pendingCount ?? data.news.pendingCandidates)}</strong></div>
         </div>
         <div className="dt-admin-inline-actions"><button type="button" className="dt-admin-btn dt-admin-btn-primary" onClick={() => onNavigate("news")}>Ir a Noticias<ArrowRight aria-hidden="true" /></button></div>
       </AdminCard>
