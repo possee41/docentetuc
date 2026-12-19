@@ -56,6 +56,17 @@ export function isFdciUpcomingOpening(item: { kind?: string; metadata?: string |
   return true;
 }
 
+const isFdciSource = (source: string) => {
+  const key = source.toLocaleLowerCase("es").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return /\bfdci\b|capacitacion docente/.test(key);
+};
+
+/** Public visibility summary for manual FDCI: visible rows only when a confirmed opening is still ahead. */
+export function fdciCatalogSummary(items: Array<{ kind?: string; source?: string | null; metadata?: string | null }>, now = new Date()) {
+  const fdci = items.filter((item) => (!item.kind || item.kind === "capacitacion") && isFdciSource(item.source || ""));
+  return { total: fdci.length, upcoming: fdci.filter((item) => isFdciUpcomingOpening(item, now)).length };
+}
+
 export function removeRedundantCourseFallbacks<T extends { kind: string; source: string; metadata?: string | null }>(items: T[]) {
   const commissionKeys = new Set(items.flatMap((item) => {
     if (item.kind !== "capacitacion") return [];
