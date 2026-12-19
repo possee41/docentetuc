@@ -203,7 +203,8 @@ export async function createCloudflareUsageReport({ token, account = DEFAULT_ACC
   });
   return {
     diagnostics, generatedAt: new Date().toISOString(), utcDayStart: since, account, source: process.env.QUOTA_SOURCE || "manual-report",
-    d1: { ...d1Budget, groups: d1Usage.groups, byDatabase: d1Usage.byDatabase,
+    d1: { ...d1Budget, status: d1Usage.status === "OK" ? "OK" : "UNAVAILABLE",
+      groups: d1Usage.groups ?? null, byDatabase: d1Usage.byDatabase ?? null,
       queryCompletedAt: d1Usage.queryCompletedAt, ingestionFreshness: d1Usage.ingestionFreshness,
       accountFreeStorageLimitBytes: 5 * 1024 ** 3, storage },
     workers: { ...workers, coverage: "Adaptive Analytics; metric coverage is subject to Cloudflare's sampling/ingestion window" },
@@ -211,7 +212,7 @@ export async function createCloudflareUsageReport({ token, account = DEFAULT_ACC
     observability: { status: "NOT_QUERIED", detail: "Workers Observability log usage was not included in the datasets queried by this report." },
     limits: { d1: D1_FREE_LIMITS, workerRequestsPerUtcDay: WORKER_FREE_LIMITS.requestsPerUtcDay,
       workerCpuMsPerInvocation: 10, policy: { d1: d1GuardPolicyFromEnv(), workers: workerGuardPolicyFromEnv() } },
-    safeToStart: d1Budget.ok && workers.status === "OK" && workers.budget?.ok === true && storage.status === "OK",
+    safeToStart: d1Usage.status === "OK" && d1Budget.ok && workers.status === "OK" && workers.budget?.ok === true && storage.status === "OK",
   };
 }
 

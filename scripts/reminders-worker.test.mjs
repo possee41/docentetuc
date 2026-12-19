@@ -217,5 +217,9 @@ test("workflow serializado, apagado por defecto, sin schedule ni credenciales Cl
     assert.equal(config.vars.NOTICES_ENABLED, "false");
     assert.deepEqual(config.triggers.crons, []);
     assert.deepEqual(config.routes, []);
+    if (name === "production") {
+      assert.equal(config.vars.AUTH_DATABASE_BACKEND, "turso");
+      assert.equal(config.d1_databases, undefined);
+    }
   }
 });
