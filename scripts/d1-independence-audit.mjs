@@ -12,6 +12,12 @@ const backendAdapterModules = new Set([
   "db/d1.ts", "db/index.ts", "lib/auth-factory.ts", "lib/current-user.ts", "lib/private-database-factory.ts",
   "lib/public-app.ts", "lib/turso-public-catalog.ts", "lib/juntas-public-api.ts", "lib/community-route.ts",
 ]);
+// Explicit allowlist for reviewed routes whose module closure has no database
+// runtime dependency. /api/weather only calls public METAR/Open-Meteo endpoints
+// and reads its own in-memory memo; it imports no DB, auth or private modules.
+const reviewedDatabaseIndependentRoutes = new Set([
+  "app/api/weather/route.ts",
+]);
 
 function filesUnder(directory) {
   const absolute = resolve(root, directory);
@@ -104,7 +110,13 @@ export function auditD1Independence() {
     const adapterModules = route.databaseDependentModules.filter((module) => backendAdapterModules.has(module));
     const unreviewedModules = route.databaseDependentModules.filter((module) => module !== rel(route.sourcePath)
       && !backendAdapterModules.has(module) && !backendSelectorUse.test(source(resolve(root, module))));
-    return { route: route.route, classification: classifyD1Route(routeText, adapterModules, unreviewedModules), adapterModules, unreviewedModules };
+    const baseClassification = classifyD1Route(routeText, adapterModules, unreviewedModules);
+    const classification = baseClassification === "unclassified-d1-path"
+      && route.databaseDependentModules.length === 0
+      && reviewedDatabaseIndependentRoutes.has(rel(route.sourcePath))
+      ? "database-independent"
+      : baseClassification;
+    return { route: route.route, classification, adapterModules, unreviewedModules };
   });
   const scheduledTaskFiles = ["app/api/community/retention/route.ts", "app/api/push/dispatch/route.ts"];
   const scheduledBudgetGuard = scheduledTaskFiles.every((path) => {
@@ -120,7 +132,7 @@ export function auditD1Independence() {
   const independentBlockers = [];
   if (!independentConfig) independentBlockers.push("INDEPENDENT_LOCAL_CONFIG_MISSING");
   if (independentConfig?.d1_databases?.length) independentBlockers.push("INDEPENDENT_LOCAL_CONFIG_HAS_D1");
-  for (const route of routeClassifications) if (route.classification !== "conditional-backend-adapter")
+  for (const route of routeClassifications) if (!["conditional-backend-adapter", "database-independent"].includes(route.classification))
     independentBlockers.push(`${route.route}:UNCLASSIFIED_D1_PATH`);
   if (!scheduledBudgetGuard) independentBlockers.push("SCHEDULED_TURSO_BUDGET_GUARD_MISSING");
 
@@ -135,6 +147,7 @@ export function auditD1Independence() {
     routes: routeInventory.map((route) => ({ route: route.route, databaseDependentModules: route.databaseDependentModules })),
     d1DependentRoutes: routeInventory.filter((route) => route.databaseDependentModules.length).map((route) => route.route),
     routeClassifications,
+    databaseIndependentRoutes: routeClassifications.filter((route) => route.classification === "database-independent").map((route) => route.route),
     operationalD1Routes: routeClassifications.filter((route) => route.classification === "operational-d1-required").map((route) => route.route),
     unclassifiedD1Routes: routeClassifications.filter((route) => route.classification === "unclassified-d1-path").map((route) => route.route),
     scheduledBudgetGuard,

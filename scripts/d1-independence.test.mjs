@@ -33,6 +33,19 @@ test("route, binding, cron, workflow, importer and permission inventory stays re
   assert.equal(report.independentRuntimeConfig.publicBackend, "turso");
   assert.equal(report.routeClassifications.length, baseline.routeCount);
   assert.deepEqual(report.unclassifiedD1Routes, []);
+  assert.deepEqual(report.databaseIndependentRoutes, ["/api/weather"]);
+  const weatherClassification = report.routeClassifications.find((item) => item.route === "/api/weather");
+  assert.deepEqual(weatherClassification, {
+    route: "/api/weather",
+    classification: "database-independent",
+    adapterModules: [],
+    unreviewedModules: [],
+  });
+  assert.deepEqual(report.routes.find((item) => item.route === "/api/weather")?.databaseDependentModules, []);
+  const adminOperationsClassification = report.routeClassifications.find((item) => item.route === "/api/admin/operations");
+  assert.equal(adminOperationsClassification?.classification, "conditional-backend-adapter");
+  assert.ok(adminOperationsClassification?.adapterModules.includes("lib/private-database-factory.ts"));
+  assert.ok(report.d1DependentRoutes.includes("/api/admin/operations"));
   assert.equal(report.scheduledBudgetGuard, true);
   assert.deepEqual(report.independentBlockers, []);
   assert.equal(report.workerBindings.find((item) => item.config === "wrangler.cloudflare.jsonc")?.databaseBindings[0]?.database_name,
@@ -91,6 +104,7 @@ test("candidate runtime has no D1, route, Cron or implicit worker.dev exposure",
 
 test("un selector no oculta un acceso directo y las rutas sin clase bloquean", () => {
   assert.equal(classifyD1Route("getD1().prepare('SELECT 1')", ["lib/private-database-factory.ts"]), "operational-d1-required");
+  assert.equal(classifyD1Route("env.DB.prepare('SELECT 1')", []), "operational-d1-required");
   assert.equal(classifyD1Route("getPrivateD1().prepare('SELECT 1')", ["lib/private-database-factory.ts"], ["lib/unreviewed-direct-d1.ts"]), "operational-d1-required");
   assert.equal(classifyD1Route("getPrivateD1().prepare('SELECT 1')", []), "conditional-backend-adapter");
   assert.equal(classifyD1Route("callDatabaseHelper()", []), "unclassified-d1-path");
