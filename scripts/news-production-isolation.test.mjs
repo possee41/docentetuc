@@ -270,12 +270,16 @@ test('News workflow keeps the guarded production schedule and a closed worker', 
   assert.match(yaml, /cancel-in-progress: false/);
   assert.match(yaml, /queue: max/);
   assert.match(yaml, /NODE_EXTRA_CA_CERTS: \$\{\{ github\.workspace \}\}\/config\/zerossl-rsa-dv-ssl-ca-2\.pem/);
-  // Otros importadores conservan su exclusión propia y no comparten este grupo.
-  for (const other of ["daily-production-sources.yml", "juntas-maintenance-production.yml", "comunicados-daily-production.yml"]) {
+  // Sources y Juntas conservan su exclusión propia por evento; Comunicados usa
+  // el grupo de cuenta compartido con el gate de cuotas, sin compartir el de News.
+  for (const other of ["daily-production-sources.yml", "juntas-maintenance-production.yml"]) {
     const otherYaml = readFileSync(new URL(`../.github/workflows/${other}`, import.meta.url), "utf8");
     assert.match(otherYaml, /group: daily-production-source-writes/);
     assert.doesNotMatch(otherYaml, /daily-public-source-writes/);
   }
+  const comunicadosYaml = readFileSync(new URL("../.github/workflows/comunicados-daily-production.yml", import.meta.url), "utf8");
+  assert.match(comunicadosYaml, /group: cloudflare-account-resource-writes/);
+  assert.doesNotMatch(comunicadosYaml, /daily-public-source-writes/);
   assert.doesNotMatch(yaml, /news-candidates\.yml/);
   const config = JSON.parse(readFileSync(new URL('../wrangler.news-production.json', import.meta.url), 'utf8'));
   assert.equal(config.name, 'docentetuc-news-production-1-2');
