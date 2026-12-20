@@ -1,0 +1,18 @@
+# Content-hashed framework assets
+/_next/static/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Editorial AI bank (fixed 60-image release) and existing SVG fallbacks
+/assets/news-bank/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/assets/news-editorial/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Brand assets and PWA shell: revalidate so obsolete logos are replaced promptly.
+/brand/*
+  Cache-Control: public, max-age=0, must-revalidate
+/manifest.webmanifest
+  Cache-Control: public, max-age=0, must-revalidate
+/sw.js
+  Cache-Control: public, max-age=0, must-revalidate

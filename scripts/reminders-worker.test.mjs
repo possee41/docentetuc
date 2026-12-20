@@ -212,12 +212,14 @@ test("workflow serializado, apagado por defecto, sin schedule ni credenciales Cl
   assert.match(active, /NOTICES_LIMIT: \$\{\{ inputs.limit \|\| '2' \}\}/);
   assert.match(active, /actions: read/);
   assert.doesNotMatch(active, /actions: write|CLOUDFLARE|D1_EDIT|retry/i);
-  for (const name of ["production"]) {
+  for (const name of ["production", "canary"]) {
     const config = JSON.parse(readFileSync(new URL(`../wrangler.1.2-notices-${name}.jsonc`, import.meta.url), "utf8"));
     assert.equal(config.vars.NOTICES_ENABLED, "false");
-    assert.equal(config.vars.AUTH_DATABASE_BACKEND, "turso");
-    assert.equal(config.d1_databases, undefined);
     assert.deepEqual(config.triggers.crons, []);
     assert.deepEqual(config.routes, []);
+    if (name === "production") {
+      assert.equal(config.vars.AUTH_DATABASE_BACKEND, "turso");
+      assert.equal(config.d1_databases, undefined);
+    }
   }
 });

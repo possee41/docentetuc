@@ -34,7 +34,8 @@ export async function resolveCurrentUser(
       if (proof === "valid") return installation;
     } catch (error) {
       if (error instanceof Error && error.message === "UNAUTHENTICATED") throw error;
-      throw new Error("UNAUTHENTICATED");
+      if (error instanceof Error && /no such table:\s*account_installations/i.test(error.message)) throw new Error("UNAUTHENTICATED");
+      throw new Error("DATABASE_UNAVAILABLE");
     }
   }
 

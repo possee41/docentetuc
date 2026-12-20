@@ -1,0 +1,24 @@
+{
+  "engine": "SQLite in-memory / Node (synthetic, local)",
+  "rows": 10000,
+  "kinds": {
+    "vacante": 2500,
+    "capacitacion": 2500,
+    "junta": 2500,
+    "informacion": 2500
+  },
+  "approximate_publication_json_bytes": 2164177,
+  "insert_and_query_elapsed_ms": 338.5,
+  "cpu_user_ms": 313,
+  "cpu_system_ms": 15,
+  "queries": [
+    { "name": "search_capacitacion", "repetitions": 30, "p50_ms": 0.803, "p95_ms": 1.349, "max_ms": 15.324 },
+    { "name": "search_sime", "repetitions": 30, "p50_ms": 0.548, "p95_ms": 1.037, "max_ms": 1.404 },
+    { "name": "board_llamados", "repetitions": 30, "p50_ms": 1.458, "p95_ms": 1.883, "max_ms": 2.6 },
+    { "name": "comunicados", "repetitions": 30, "p50_ms": 4.805, "p95_ms": 5.296, "max_ms": 5.351 },
+    { "name": "training_detail", "repetitions": 30, "p50_ms": 0.029, "p95_ms": 0.149, "max_ms": 1.062 },
+    { "name": "news_list_and_detail", "repetitions": 10, "p50_ms": 0.692, "p95_ms": 2.005, "max_ms": 2.005 }
+  ],
+  "not_measured": ["Turso billable rows", "remote latency", "Turso CPU", "network transfer", "concurrent user load"],
+  "notes": "Balanced synthetic mix; this is a local query smoke benchmark, not a measured production distribution or Turso performance result."
+}

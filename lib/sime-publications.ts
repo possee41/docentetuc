@@ -19,7 +19,10 @@ export function normalizeSimeVacancy(v: SimeVacancy, junta: string, juntaId: num
   m.codes = [v.codigo].filter(Boolean);
   m.procedure = procedureFromText(description);
   m.topics = opportunityTopics(m.procedure);
-  m.positions = v.cargos.split(/,\s*(?=\[\d{7,9}\/\d{2}\])/).map(extractOfficialScope);
+  m.positions = v.cargos.split(/,\s*(?=\[\d{7,9}\/\d{2}\])/).map(position => {
+    const scope = extractOfficialScope(position);
+    return { ...scope, character: scope.character || v.caracter };
+  });
   m.scope = m.positions.length === 1 ? m.positions[0] : extractOfficialScope("");
   m.scope.character = v.caracter;
   const start = parseOfficialDate(v.fechaPublicacionInicio), end = parseOfficialDate(v.fechaPublicacionFin);
@@ -46,9 +49,13 @@ export function normalizeSimeVacancy(v: SimeVacancy, junta: string, juntaId: num
   const first = v.cargos.split(", ")[0].replace(/^\[[^\]]+\]\s*/, "");
   const title = first.split(/\s+\[[^\]]*(?:TURNO|#)/i)[0].slice(0, 220);
   const startsAt = start?.precision === "datetime" ? start.value : null, endsAt = end?.precision === "datetime" ? end.value : null;
+  const startMs = startsAt ? Date.parse(startsAt) : Number.NaN, endMs = endsAt ? Date.parse(endsAt) : Number.NaN;
+  const status = Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= endMs
+    ? now.getTime() < startMs ? "próximamente" : now.getTime() >= endMs ? "cerrada" : "vigente"
+    : "vigencia no informada";
   return { id, source: "SIME", externalId: String(v.id), kind: "vacante", category: m.procedure === "unknown" ? "Procedimiento pendiente de verificar" : m.procedure === "direct" ? "Llamado abierto" : "Vacante", title,
     summary: [v.cargos, description].filter(Boolean).join("\n\n"), level: junta, area: title, junta, location: "", shift: m.scope.shift || "", character: v.caracter,
-    startsAt, endsAt, status: startsAt && Date.parse(startsAt) > now.getTime() ? "próximamente" : !v.abierto || endsAt && Date.parse(endsAt) < now.getTime() ? "cerrada" : "vigente", officialUrl: url,
+    startsAt, endsAt, status, officialUrl: url,
     metadata: withOfficial(JSON.stringify({ ...cached, simeCode: v.codigo, simeRecordId: String(v.id), simeVacancy: v }), m), contentHash: "", sourceUpdatedAt: startsAt, sourcePublishedAt: startsAt };
 }
 

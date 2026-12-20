@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { writeFile } from "node:fs/promises";
 import { D1_FREE_LIMITS, DEFAULT_D1_GUARD_POLICY, d1GuardPolicyFromEnv, evaluateD1Budget, readD1AccountUsage } from "./check-d1-free-budget.mjs";
 
 const DEFAULT_ACCOUNT = "6bbc3dae7e111660f0c835677ceffb69";
@@ -115,24 +116,53 @@ const WORKERS_QUERY = `query($account:String!,$since:Time!,$until:Time!){viewer{
 const DO_QUERY = `query($account:String!,$since:Time!,$until:Time!){viewer{accounts(filter:{accountTag:$account}){durableObjectsInvocationsAdaptiveGroups(limit:${GROUP_LIMIT},filter:{datetime_geq:$since,datetime_leq:$until}){sum{requests} dimensions{datetime}} durableObjectsPeriodicGroups(limit:${GROUP_LIMIT},filter:{datetime_geq:$since,datetime_leq:$until}){sum{cpuTime} dimensions{datetime}}}}}`;
 const STORAGE_QUERY = `query($account:String!,$since:Date!,$until:Date!){viewer{accounts(filter:{accountTag:$account}){d1StorageAdaptiveGroups(limit:${GROUP_LIMIT},filter:{date_geq:$since,date_leq:$until}){max{databaseSizeBytes} dimensions{databaseId date}}}}}`;
 
-export async function createCloudflareUsageReport({ token, account = DEFAULT_ACCOUNT, now = Date.now(), fetcher = fetch }) {
+export async function createCloudflareUsageReport({ token, account = DEFAULT_ACCOUNT, now = Date.now(), fetcher = fetch, diagnostic = false }) {
   if (typeof token !== "string" || !token) throw Error("CLOUDFLARE_API_TOKEN_REQUIRED");
   const date = new Date(now);
   if (!Number.isFinite(date.getTime())) throw Error("CLOCK_INVALID");
   const since = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())).toISOString();
   const until = date.toISOString();
-  let d1Usage = null, d1Budget = null, d1Error = null;
-  try {
-    d1Usage = await readD1AccountUsage({ token, account, now, fetcher });
-    d1Budget = evaluateD1Budget({ ...d1Usage, now, policy: d1GuardPolicyFromEnv() });
-  } catch (error) {
-    d1Error = /^[A-Z0-9_:-]{1,120}$/.test(error?.message || "") ? error.message : "ANALYTICS_FAILED";
-  }
   const range = { account, since, until };
   const optional = async fn => {
     try { return { status: "OK", ...await fn() }; }
     catch (error) { return { status: "UNAVAILABLE", reason: /^(ANALYTICS_AUTH_FAILED|ANALYTICS_FAILED|ANALYTICS_INVALID|.*GROUP_LIMIT_REACHED|.*NO_DATA)$/.test(error?.message) ? error.message : "ANALYTICS_FAILED" }; }
   };
+  const d1Usage = await optional(() => readD1AccountUsage({ token, account, now, fetcher }));
+  const d1Budget = d1Usage.status === "OK" ? evaluateD1Budget({ ...d1Usage, now, policy: d1GuardPolicyFromEnv() })
+    : { ok: false, reason: d1Usage.reason, rowsRead: null, rowsWritten: null };
+  const compare = (start, end, daily) => optional(async () => {
+    const filter = daily ? "date_geq:$start,date_leq:$end" : "datetime_geq:$start,datetime_leq:$end";
+    const type = daily ? "Date" : "Time";
+    const dimension = daily ? "date" : "datetimeFifteenMinutes";
+    const query = `query($account:String!,$start:${type}!,$end:${type}!){viewer{accounts(filter:{accountTag:$account}){
+      d1AnalyticsAdaptiveGroups(limit:10000,filter:{${filter}}){sum{rowsRead rowsWritten} dimensions{databaseId ${dimension}}}}}}`;
+    const root = await analyticsQuery({token, fetcher, query, variables:{account,start,end}});
+    const groups = root.d1AnalyticsAdaptiveGroups;
+    if (!Array.isArray(groups) || groups.length >= GROUP_LIMIT) throw Error("ANALYTICS_INVALID");
+    const rows = groups.map(({dimensions, sum}) => {
+      const at = dimensions?.[dimension];
+      if (!dimensions?.databaseId || !Number.isFinite(Date.parse(at)) ||
+        ![sum?.rowsRead,sum?.rowsWritten].every(n => Number.isSafeInteger(n) && n >= 0))
+        throw Error("ANALYTICS_INVALID");
+      return {at, databaseId:dimensions.databaseId, rowsRead:sum.rowsRead, rowsWritten:sum.rowsWritten};
+    });
+    return {status: rows.length ? "OK" : "NO_DATA", start, end, rows};
+  });
+  const diagnostics = diagnostic ? {
+    accountDay: await optional(async () => {
+      const query = `query($account:String!,$day:Date!){viewer{accounts(filter:{accountTag:$account}){
+        d1AnalyticsAdaptiveGroups(limit:2,filter:{date:$day}){sum{rowsRead rowsWritten}}}}}`;
+      const root = await analyticsQuery({token,query,fetcher,variables:{account,day:since.slice(0,10)}});
+      const groups = root.d1AnalyticsAdaptiveGroups;
+      if (!Array.isArray(groups) || groups.length > 1) throw Error("ANALYTICS_INVALID");
+      if (!groups.length) return {status:"NO_DATA", totals:null};
+      const totals = groups[0]?.sum;
+      if (![totals?.rowsRead,totals?.rowsWritten].every(n => Number.isSafeInteger(n) && n >= 0)) throw Error("ANALYTICS_INVALID");
+      return {totals};
+    }),
+    dailyByDatabase: await compare(new Date(now - 6 * 86400000).toISOString().slice(0,10), until.slice(0,10), true),
+    incidentWindow: await compare("2026-12-04T00:00:00Z", "2026-12-04T03:42:00Z", false)
+  } : undefined;
   const workers = await optional(async () => {
     const root = await analyticsQuery({ token, account, query: WORKERS_QUERY, variables: range, fetcher });
     const usage = sumWorkersGroups(root.workersInvocationsAdaptive);
@@ -171,27 +201,29 @@ export async function createCloudflareUsageReport({ token, account = DEFAULT_ACC
       freeAccountLimitBytes: 5_000_000_000, freePerDatabaseLimitBytes: 500_000_000,
       observedDate: Object.values(byDatabase).map(db => db.date).sort().at(-1) };
   });
-  const d1 = d1Usage
-    ? { status: "OK", ...d1Budget, groups: d1Usage.groups, byDatabase: d1Usage.byDatabase }
-    : { status: "UNAVAILABLE", ok: false, reason: d1Error || "ANALYTICS_FAILED",
-      rowsRead: null, rowsWritten: null, groups: null, byDatabase: null };
   return {
-    generatedAt: until, utcDayStart: since, account, source: process.env.QUOTA_SOURCE || "manual-report",
-    d1: { ...d1, accountFreeStorageLimitBytes: 5 * 1024 ** 3, storage },
+    diagnostics, generatedAt: new Date().toISOString(), utcDayStart: since, account, source: process.env.QUOTA_SOURCE || "manual-report",
+    d1: { ...d1Budget, status: d1Usage.status === "OK" ? "OK" : "UNAVAILABLE",
+      groups: d1Usage.groups ?? null, byDatabase: d1Usage.byDatabase ?? null,
+      queryCompletedAt: d1Usage.queryCompletedAt, ingestionFreshness: d1Usage.ingestionFreshness,
+      accountFreeStorageLimitBytes: 5 * 1024 ** 3, storage },
     workers: { ...workers, coverage: "Adaptive Analytics; metric coverage is subject to Cloudflare's sampling/ingestion window" },
     durableObjects,
     observability: { status: "NOT_QUERIED", detail: "Workers Observability log usage was not included in the datasets queried by this report." },
     limits: { d1: D1_FREE_LIMITS, workerRequestsPerUtcDay: WORKER_FREE_LIMITS.requestsPerUtcDay,
       workerCpuMsPerInvocation: 10, policy: { d1: d1GuardPolicyFromEnv(), workers: workerGuardPolicyFromEnv() } },
-    safeToStart: d1.ok === true && d1Budget?.ok === true && workers.status === "OK" && workers.budget?.ok === true && storage.status === "OK",
+    safeToStart: d1Usage.status === "OK" && d1Budget.ok && workers.status === "OK" && workers.budget?.ok === true && storage.status === "OK",
   };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const report = await createCloudflareUsageReport({ token: process.env.CLOUDFLARE_API_TOKEN,
-      account: process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_ACCOUNT });
+      diagnostic: process.argv.includes("--diagnose"), account: process.env.CLOUDFLARE_ACCOUNT_ID || DEFAULT_ACCOUNT });
     console.log(JSON.stringify(report));
+    if (process.env.CLOUDFLARE_USAGE_REPORT_FILE) {
+      await writeFile(process.env.CLOUDFLARE_USAGE_REPORT_FILE, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
+    }
     if (!report.safeToStart) process.exitCode = 1;
   } catch (error) {
     console.error(error?.message || "ANALYTICS_REPORT_FAILED");

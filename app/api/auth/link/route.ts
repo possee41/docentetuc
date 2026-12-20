@@ -1,4 +1,4 @@
-import { getD1 } from "@/db";
+import { getPrivateD1 } from "@/db";
 import { hasAccountIdentitySchema, hasInstallationCredentialsSchema } from "@/lib/auth-schema";
 import { getAuthenticatedAccount } from "@/lib/auth-session";
 import { InstallationLinkError, installationDataPreview, linkInstallationData, validInstallationId, type IdentityDatabase } from "@/lib/identity-link";
@@ -21,7 +21,7 @@ async function context(request: Request) {
   if (!account) return { response: Response.json({ error: "Iniciá sesión para continuar." }, { status: 401 }) };
   const deviceId = request.headers.get("x-docentetuc-device") || "";
   if (!validInstallationId(deviceId)) return { response: Response.json({ error: "No se pudo identificar esta instalación." }, { status: 400 }) };
-  const db = getD1();
+  const db = getPrivateD1();
   if (!await hasAccountIdentitySchema(db)) return { response: Response.json({ error: "La vinculación todavía no está habilitada en esta base local." }, { status: 503 }) };
   const linked = await db.prepare("SELECT account_id FROM account_installations WHERE device_id=?").bind(deviceId).first<{ account_id: string }>();
   if (linked && linked.account_id !== account.accountId) throw new InstallationLinkError("LINKED_TO_ANOTHER_ACCOUNT");

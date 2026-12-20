@@ -1,3 +1,5 @@
+import { SITE_URL } from "./site-identity.ts";
+
 export type AuthEnvironment = {
   BETTER_AUTH_SECRET?: string;
   BETTER_AUTH_URL?: string;
@@ -18,14 +20,51 @@ export type AuthConfigurationResult =
   | { configured: true; value: AuthConfiguration }
   | { configured: false; missing: string[]; reason?: string };
 
+export const REQUIRED_AUTH_VERSION_BINDINGS = [
+  "DB",
+  "BETTER_AUTH_SECRET",
+  "BETTER_AUTH_URL",
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+] as const;
+export const REQUIRED_TURSO_AUTH_VERSION_BINDINGS = [
+  "AUTH_DATABASE_BACKEND",
+  "TURSO_PRIVATE_DATABASE_URL",
+  "TURSO_PRIVATE_AUTH_TOKEN",
+  "BETTER_AUTH_SECRET",
+  "BETTER_AUTH_URL",
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+] as const;
+
+export function requiredAuthVersionBindings(backend: "d1" | "turso" = "d1") {
+  return backend === "turso" ? REQUIRED_TURSO_AUTH_VERSION_BINDINGS : REQUIRED_AUTH_VERSION_BINDINGS;
+}
+
+/** Checks Worker version metadata by binding name only; it never reads values. */
+export function missingAuthVersionBindings(bindings: unknown, backend: "d1" | "turso" = "d1"): string[] {
+  const names = new Set(
+    Array.isArray(bindings)
+      ? bindings.flatMap((binding) =>
+        typeof binding === "object" && binding !== null && "name" in binding && typeof binding.name === "string"
+          ? [binding.name]
+          : [],
+      )
+      : [],
+  );
+  return requiredAuthVersionBindings(backend).filter((name) => !names.has(name));
+}
+
 /** Validates runtime OAuth settings without returning any secret to callers. */
 export function readAuthConfiguration(
   environment: AuthEnvironment,
   runtime: "development" | "production" | "test" = "production",
 ): AuthConfigurationResult {
+  const configuredUrl = environment.BETTER_AUTH_URL?.trim()
+    || (runtime === "production" ? SITE_URL : undefined);
   const required: [string, string | undefined][] = [
     ["BETTER_AUTH_SECRET", environment.BETTER_AUTH_SECRET],
-    ["BETTER_AUTH_URL", environment.BETTER_AUTH_URL],
+    ["BETTER_AUTH_URL", configuredUrl],
     ["GOOGLE_CLIENT_ID", environment.GOOGLE_CLIENT_ID],
     ["GOOGLE_CLIENT_SECRET", environment.GOOGLE_CLIENT_SECRET],
   ];
@@ -40,7 +79,7 @@ export function readAuthConfiguration(
 
   let url: URL;
   try {
-    url = new URL(environment.BETTER_AUTH_URL!.trim());
+    url = new URL(configuredUrl!);
   } catch {
     return { configured: false, missing: [], reason: "BETTER_AUTH_URL debe ser una URL absoluta." };
   }

@@ -43,6 +43,30 @@ export function trainingCourseFinished(metadata: TrainingMetadata | null | undef
   return Number.isFinite(end) && end < now.getTime();
 }
 
+/** FDCI: only a future, officially confirmed pre-registration opening belongs in the public catalogue. */
+export function isFdciUpcomingOpening(item: { kind?: string; metadata?: string | null }, now = new Date()) {
+  if (item.kind && item.kind !== "capacitacion") return false;
+  const metadata = parseTrainingMetadata(item.metadata || null);
+  if (!metadata || metadata.entity !== "commission" || !metadata.registrationOpensAt) return false;
+  if (metadata.dateStatus !== "confirmed" || metadata.preinscripcionFechaConfirmada !== true) return false;
+  if (trainingCourseFinished(metadata, now)) return false;
+  const opens = Date.parse(metadata.registrationOpensAt);
+  if (!Number.isFinite(opens) || opens <= now.getTime()) return false;
+  if (metadata.registrationClosesAt && Date.parse(metadata.registrationClosesAt) <= now.getTime()) return false;
+  return true;
+}
+
+const isFdciSource = (source: string) => {
+  const key = source.toLocaleLowerCase("es").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return /\bfdci\b|capacitacion docente/.test(key);
+};
+
+/** Public visibility summary for manual FDCI: visible rows only when a confirmed opening is still ahead. */
+export function fdciCatalogSummary(items: Array<{ kind?: string; source?: string | null; metadata?: string | null }>, now = new Date()) {
+  const fdci = items.filter((item) => (!item.kind || item.kind === "capacitacion") && isFdciSource(item.source || ""));
+  return { total: fdci.length, upcoming: fdci.filter((item) => isFdciUpcomingOpening(item, now)).length };
+}
+
 export function removeRedundantCourseFallbacks<T extends { kind: string; source: string; metadata?: string | null }>(items: T[]) {
   const commissionKeys = new Set(items.flatMap((item) => {
     if (item.kind !== "capacitacion") return [];

@@ -10,7 +10,7 @@ Verificación de cierre: GET sin credenciales a `/`, `/privacidad` y `/eliminar-
 - [x] Correo de soporte: `soporte.docentetuc@gmail.com`.
 - [x] Procedimiento administrativo de eliminación D1 documentado en `docs/data-deletion.md`; requiere verificación de titularidad, no es borrado automático.
 - [x] Borradores de Data Safety, información gubernamental, ficha y assets en `docs/google-play-*.md`, basados en el código actual.
-- [x] Icono 512 × 512 candidato en `public/icon-512.png`; pendiente validación visual en Console y teléfono.
+- [x] Icono 512 × 512 candidato en `public/brand/docentetuc-icon-512.png`; pendiente validación visual en Console y teléfono.
 - [x] No hay cuenta propia con contraseña en la arquitectura inspeccionada; existe UUID local de instalación e integración opcional de identidad.
 
 ## PENDIENTE
@@ -27,7 +27,7 @@ Verificación de cierre: GET sin credenciales a `/`, `/privacidad` y `/eliminar-
 - [ ] Completar Data Safety con los resultados auditados, política de privacidad, enlace de eliminación, declaración gubernamental y contacto.
 - [ ] Cargar ficha, icono, feature graphic y capturas reales; revisar cómo los muestra Play.
 - [ ] Definir clasificación de contenido, audiencia, permisos y declaraciones aplicables al artefacto final.
-- [ ] Confirmar último `versionCode` usado por el paquete `ar.com.docentetuc.app` antes de incrementarlo. El repositorio usa actualmente **10** (`versionName` **1.0.9**); **11** es la recomendación siguiente sólo si Console no registra uno mayor.
+- [ ] Confirmar último `versionCode` usado por el paquete `ar.com.docentetuc.app` antes de publicar. El candidato local actual es **13** (`versionName` **1.3.0**, logo DT lavanda y prueba cerrada de Android); Console puede tener un código superior y prevalece sobre este valor.
 - [ ] Subir el AAB definitivo y revisar advertencias/errores; **no** iniciar publicación automáticamente.
 
 ## REQUIERE PAGO/REGISTRO

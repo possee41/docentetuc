@@ -1,25 +1,37 @@
 import application from "./index.js";
+import { createScheduledHandler } from "./scheduled-task.mjs";
+import { runAutomationScheduler } from "./automation-scheduler.mjs";
+import documents from "./juntas-shell.mjs";
+import { juntasDocument } from "./juntas-document.mjs";
+import { juntasPublicApi } from "./juntas-public-api.mjs";
+import { publicAppApi } from "./public-app-api.mjs";
+import { publicSnapshotApi } from "./public-snapshot.mjs";
+import { tursoActivationResponse, tursoScheduledActivationClosed } from "./turso-activation-gate.mjs";
+export { PublicSnapshot } from "./public-snapshot.mjs";
 
-const internalRequest = (path, secret) => new Request(`https://docentetuc.internal${path}`, {
-  method: "POST",
-  headers: { "x-docentetuc-cron": secret },
-});
+const scheduled = createScheduledHandler((request, environment, context) => application.fetch(request, environment, context),
+  (controller, environment) => runAutomationScheduler({ now: new Date(controller.scheduledTime), environment, fetcher: fetch }));
 
 const worker = {
   fetch(request, environment, context) {
-    return application.fetch(request, environment, context);
+    const url = new URL(request.url);
+    if (environment.DOCENTETUC_MAINTENANCE_MODE === "true" && url.pathname.startsWith("/api/"))
+      return Response.json({ error: "MAINTENANCE_MODE" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    const activation = tursoActivationResponse(request, environment);
+    if (activation) return activation;
+    const document = juntasDocument(request, documents);
+    if (document) return document;
+    const database = () => {
+        if (!environment.DB) throw new Error("La base de datos no está disponible.");
+        return environment.DB;
+      };
+    return publicSnapshotApi(request, environment) || publicAppApi(request, database, environment) || juntasPublicApi(request, database, environment)
+      || application.fetch(request, environment, context);
   },
   async scheduled(controller, environment, context) {
-    if (!environment.CRON_SECRET) throw new Error("CRON_SECRET_NOT_CONFIGURED");
-    if (new Date(controller.scheduledTime).getUTCMinutes() === 0) {
-      const sync = await application.fetch(internalRequest("/api/sync", environment.CRON_SECRET), environment, context);
-      if (!sync.ok) console.error("scheduled_sync_failed", sync.status, await sync.text());
-    }
-    const communityRetention = await application.fetch(internalRequest("/api/community/retention", environment.CRON_SECRET), environment, context);
-    if (!communityRetention.ok) console.error("scheduled_community_retention_failed", communityRetention.status, await communityRetention.text());
-    const dispatch = await application.fetch(internalRequest("/api/push/dispatch", environment.CRON_SECRET), environment, context);
-    if (!dispatch.ok) throw new Error(`PUSH_DISPATCH_${dispatch.status}: ${await dispatch.text()}`);
-    console.log("scheduled_push_dispatch_completed", await dispatch.text());
+    if (environment.DOCENTETUC_MAINTENANCE_MODE === "true") return "maintenance-paused";
+    if (tursoScheduledActivationClosed(environment)) return "turso-activation-closed";
+    return scheduled(controller, environment, context);
   },
 };
 

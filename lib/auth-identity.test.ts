@@ -85,3 +85,8 @@ test("una sesión revocada por logout deja de resolverse", async () => {
   revoked = true;
   assert.equal(await authenticatedAccountFromRequest(request, readSession), null);
 });
+
+test("una falla temporal del lector de sesión no se transforma en una sesión anónima", async () => {
+  const request = new Request("https://docentetuc.example.com/api/social", { headers: { cookie: "session=opaque" } });
+  await assert.rejects(authenticatedAccountFromRequest(request, async () => { throw new Error("D1 unavailable"); }), /AUTH_BACKEND_UNAVAILABLE/);
+});

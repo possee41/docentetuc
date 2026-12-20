@@ -21,6 +21,7 @@
 # misc
 .DS_Store
 *.pem
+!config/zerossl-rsa-dv-ssl-ca-2.pem
 
 # debug
 npm-debug.log*
@@ -52,6 +53,9 @@ next-env.d.ts
 /*.apk
 /*.tar.gz
 *.tsbuildinfo
+/turso-test-report.json
+*.d1-batch.sqlite*
+*.d1-extraction.sqlite*
 /.android-toolchain/
 /android/.gradle/
 /android/local.properties

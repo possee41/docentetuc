@@ -6,19 +6,21 @@ export const D1_FREE_LIMITS = Object.freeze({ rowsRead: 5_000_000, rowsWritten: 
 export const DEFAULT_D1_GUARD_POLICY = Object.freeze({
   runRowsRead: 100_000,
   runRowsWritten: 10_000,
+  priorRowsRead: 0,
+  priorRowsWritten: 0,
   webReserveRowsRead: 1_500_000,
   webReserveRowsWritten: 20_000,
   concurrentReserveRowsRead: 1_000_000,
   concurrentReserveRowsWritten: 20_000,
   analyticsLagReserveRowsRead: 500_000,
   analyticsLagReserveRowsWritten: 10_000,
-  maxMetricAgeMs: 30 * 60_000,
+  maxUnobservedGapMs: 6 * 60 * 60_000,
 });
 export function d1GuardPolicyFromEnv(env = process.env) {
   const policy = { ...DEFAULT_D1_GUARD_POLICY };
-  const keys = ["runRowsRead", "runRowsWritten", "webReserveRowsRead", "webReserveRowsWritten",
+  const keys = ["runRowsRead", "runRowsWritten", "priorRowsRead", "priorRowsWritten", "webReserveRowsRead", "webReserveRowsWritten",
     "concurrentReserveRowsRead", "concurrentReserveRowsWritten", "analyticsLagReserveRowsRead",
-    "analyticsLagReserveRowsWritten", "maxMetricAgeMs"];
+    "analyticsLagReserveRowsWritten", "maxUnobservedGapMs"];
   for (const key of keys) {
     const value = env[`D1_GUARD_${key.replace(/[A-Z]/g, letter => `_${letter}`).toUpperCase()}`];
     if (value !== undefined) policy[key] = /^\d+$/.test(value) ? Number(value) : Number.NaN;
@@ -28,20 +30,28 @@ export function d1GuardPolicyFromEnv(env = process.env) {
 const DEFAULT_ACCOUNT = "6bbc3dae7e111660f0c835677ceffb69";
 const GROUP_LIMIT = 10_000;
 const validCount = value => {
-  if (value === null || value === undefined || value === "") return null;
+  if (!(typeof value === "number" || typeof value === "string" && /^\d+$/.test(value))) return null;
   const number = Number(value);
   return Number.isSafeInteger(number) && number >= 0 ? number : null;
 };
+const INTERVAL_MS = 15 * 60_000;
+const utcDayStartMs = now => {
+  const date = new Date(now);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+};
 
-export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT } = {}) {
-  if (!Array.isArray(groups) || groups.length === 0) throw Error("ANALYTICS_NO_DATA");
+export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT, now = Date.now() } = {}) {
+  if (!Array.isArray(groups)) throw Error("ANALYTICS_INVALID");
+  if (groups.length === 0) throw Error("ANALYTICS_NO_DATA");
   if (!Number.isInteger(limit) || limit <= 0 || groups.length >= limit) throw Error("ANALYTICS_GROUP_LIMIT_REACHED");
+  if (!Number.isFinite(now)) throw Error("ANALYTICS_INVALID");
   const total = groups.reduce((total, group) => {
     const rowsRead = validCount(group?.sum?.rowsRead);
     const rowsWritten = validCount(group?.sum?.rowsWritten);
     const timestamp = Date.parse(group?.dimensions?.datetimeFifteenMinutes || "");
     const databaseId = group?.dimensions?.databaseId;
-    if (rowsRead === null || rowsWritten === null || !Number.isFinite(timestamp) || typeof databaseId !== "string" || !databaseId) {
+    if (rowsRead === null || rowsWritten === null || !Number.isFinite(timestamp) || timestamp < utcDayStartMs(now) || timestamp > now ||
+        typeof databaseId !== "string" || !databaseId) {
       throw Error("ANALYTICS_INVALID");
     }
     if (!Number.isSafeInteger(total.rowsRead + rowsRead) || !Number.isSafeInteger(total.rowsWritten + rowsWritten)) {
@@ -49,7 +59,13 @@ export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT } = {}) {
     }
     total.rowsRead += rowsRead;
     total.rowsWritten += rowsWritten;
+    const interval = Math.floor(timestamp / INTERVAL_MS) * INTERVAL_MS;
     total.latestTimestamp = Math.max(total.latestTimestamp, timestamp);
+    const bucket = total.intervals.get(interval) || { rowsRead: 0, rowsWritten: 0 };
+    bucket.rowsRead += rowsRead;
+    bucket.rowsWritten += rowsWritten;
+    if (!Number.isSafeInteger(bucket.rowsRead) || !Number.isSafeInteger(bucket.rowsWritten)) throw Error("ANALYTICS_INVALID");
+    total.intervals.set(interval, bucket);
     total.databases.add(databaseId);
     const database = total.byDatabase.get(databaseId) || {
       rowsRead: 0, rowsWritten: 0, latestTimestamp: -Infinity, groups: 0,
@@ -64,37 +80,63 @@ export function sumD1AnalyticsGroups(groups, { limit = GROUP_LIMIT } = {}) {
     total.byDatabase.set(databaseId, database);
     total.groups++;
     return total;
-  }, { rowsRead: 0, rowsWritten: 0, latestTimestamp: -Infinity, databases: new Set(), byDatabase: new Map(), groups: 0 });
+  }, { rowsRead: 0, rowsWritten: 0, latestTimestamp: -Infinity, databases: new Set(), byDatabase: new Map(), intervals: new Map(), groups: 0 });
+  const latestInterval = Math.floor(total.latestTimestamp / INTERVAL_MS) * INTERVAL_MS;
+  const latestIntervalEnd = latestInterval + INTERVAL_MS;
+  const elapsedIntervals = Math.ceil(Math.max(0, now - utcDayStartMs(now)) / INTERVAL_MS);
+  const unobservedIntervals = Math.max(0, elapsedIntervals - total.intervals.size);
+  const trailingUnobservedIntervals = Math.ceil(Math.max(0, now - latestIntervalEnd) / INTERVAL_MS);
+  const peakIntervalRowsRead = Math.max(...[...total.intervals.values()].map(bucket => bucket.rowsRead));
+  const peakIntervalRowsWritten = Math.max(...[...total.intervals.values()].map(bucket => bucket.rowsWritten));
   total.byDatabase = Object.fromEntries([...total.byDatabase.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([databaseId, usage]) => [databaseId, {
       ...usage,
       observedThrough: new Date(usage.latestTimestamp).toISOString(),
     }]));
-  return total;
+  const result = { ...total };
+  delete result.intervals;
+  return { ...result, latestInterval, latestIntervalEnd, activityAgeMs: now - latestInterval, elapsedIntervals,
+    unobservedIntervals, trailingUnobservedIntervals,
+    peakIntervalRowsRead, peakIntervalRowsWritten };
 }
 
 export function evaluateD1Budget({
-  rowsRead, rowsWritten, observedThrough, now = Date.now(),
+  rowsRead, rowsWritten, observedThrough, unobservedIntervals, trailingUnobservedIntervals, peakIntervalRowsRead, peakIntervalRowsWritten, now = Date.now(),
   policy = DEFAULT_D1_GUARD_POLICY, limits = D1_FREE_LIMITS,
 }) {
   const read = validCount(rowsRead), write = validCount(rowsWritten);
   const observed = typeof observedThrough === "number" ? observedThrough : Date.parse(observedThrough || "");
   if (read === null || write === null || !Number.isFinite(observed) || !Number.isFinite(now) ||
+      !Number.isSafeInteger(unobservedIntervals) || unobservedIntervals < 0 ||
+      !Number.isSafeInteger(trailingUnobservedIntervals) || trailingUnobservedIntervals < 0 || trailingUnobservedIntervals > unobservedIntervals ||
+      validCount(peakIntervalRowsRead) === null || validCount(peakIntervalRowsWritten) === null ||
       !policy || !limits || Object.values(policy).some(value => !Number.isFinite(value) || value < 0) ||
       Object.values(limits).some(value => !Number.isSafeInteger(value) || value <= 0)) {
     return { ok: false, reason: "ANALYTICS_INVALID", rowsRead: read, rowsWritten: write };
   }
-  const metricAgeMs = now - observed;
-  if (metricAgeMs < 0) return { ok: false, reason: "ANALYTICS_FUTURE_TIMESTAMP", rowsRead: read, rowsWritten: write, metricAgeMs };
-  if (metricAgeMs > policy.maxMetricAgeMs) return { ok: false, reason: "ANALYTICS_STALE", rowsRead: read, rowsWritten: write, metricAgeMs };
+  const activityAgeMs = now - observed;
+  if (activityAgeMs < 0) return { ok: false, reason: "ANALYTICS_FUTURE_TIMESTAMP", rowsRead: read, rowsWritten: write, activityAgeMs };
+  const unobservedGapMs = unobservedIntervals * INTERVAL_MS;
+  const trailingUnobservedGapMs = trailingUnobservedIntervals * INTERVAL_MS;
+  if (!Number.isSafeInteger(unobservedGapMs) || !Number.isSafeInteger(trailingUnobservedGapMs) ||
+      trailingUnobservedGapMs > policy.maxUnobservedGapMs) {
+    return { ok: false, reason: "ANALYTICS_GAP_TOO_LARGE", rowsRead: read, rowsWritten: write, activityAgeMs,
+      unobservedIntervals, trailingUnobservedIntervals, unobservedGapMs, trailingUnobservedGapMs,
+      maxUnobservedGapMs: policy.maxUnobservedGapMs };
+  }
 
-  // Analytics is aggregated in 15-minute buckets. The fixed lag reserve is
-  // independent of observed data and covers the blind interval plus late data.
-  // Web, unrelated concurrent consumers, and this run are held back separately.
-  const projectedRead = read + policy.runRowsRead + policy.analyticsLagReserveRowsRead +
+  // Missing buckets anywhere in this UTC-day snapshot may mean zero traffic or delayed ingestion.
+  // Price each one at the larger of the observed peak bucket and daily quota / 96.
+  const gapReserveRowsRead = unobservedIntervals * Math.max(validCount(peakIntervalRowsRead), Math.ceil(limits.rowsRead / 96));
+  const gapReserveRowsWritten = unobservedIntervals * Math.max(validCount(peakIntervalRowsWritten), Math.ceil(limits.rowsWritten / 96));
+  if (![gapReserveRowsRead, gapReserveRowsWritten].every(Number.isSafeInteger))
+    return { ok: false, reason: "ANALYTICS_INVALID", rowsRead: read, rowsWritten: write };
+
+  // Existing fixed lag, web, concurrent-consumer, and per-run reserves still apply.
+  const projectedRead = read + gapReserveRowsRead + policy.priorRowsRead + policy.runRowsRead + policy.analyticsLagReserveRowsRead +
     policy.webReserveRowsRead + policy.concurrentReserveRowsRead;
-  const projectedWrite = write + policy.runRowsWritten + policy.analyticsLagReserveRowsWritten +
+  const projectedWrite = write + gapReserveRowsWritten + policy.priorRowsWritten + policy.runRowsWritten + policy.analyticsLagReserveRowsWritten +
     policy.webReserveRowsWritten + policy.concurrentReserveRowsWritten;
   const ok = projectedRead < limits.rowsRead && projectedWrite < limits.rowsWritten;
   return {
@@ -103,7 +145,16 @@ export function evaluateD1Budget({
     rowsRead: read,
     rowsWritten: write,
     observedThrough: new Date(observed).toISOString(),
-    metricAgeMs,
+    latestActivityAt: new Date(observed).toISOString(),
+    latestIntervalEnd: new Date(observed + INTERVAL_MS).toISOString(),
+    activityAgeMs,
+    unobservedIntervals,
+    trailingUnobservedIntervals,
+    unobservedGapMs,
+    trailingUnobservedGapMs,
+    gapBudgetApplied: true,
+    gapReserveRowsRead,
+    gapReserveRowsWritten,
     projectedRead,
     projectedWrite,
     readHeadroom: Math.max(0, limits.rowsRead - projectedRead),
@@ -145,8 +196,9 @@ export async function readD1AccountUsage({ token, account, now = Date.now(), fet
   if (payload?.errors?.length) throw Error("ANALYTICS_FAILED");
   const accounts = payload?.data?.viewer?.accounts;
   if (!Array.isArray(accounts) || accounts.length !== 1) throw Error("ANALYTICS_INVALID");
-  const totals = sumD1AnalyticsGroups(accounts[0]?.d1AnalyticsAdaptiveGroups);
-  return { ...totals, observedThrough: totals.latestTimestamp };
+  const totals = sumD1AnalyticsGroups(accounts[0]?.d1AnalyticsAdaptiveGroups, { now });
+  return { ...totals, observedThrough: totals.latestInterval, queryCompletedAt: new Date().toISOString(),
+    ingestionFreshness: "NOT_EXPOSED_BY_ACTIVITY_GROUPS" };
 }
 
 const args = process.argv.slice(2);

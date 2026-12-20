@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { getD1 } from "@/db";
-import { authError, currentUser } from "@/lib/current-user";
+import { getPrivateD1 } from "@/db";
+import { authError, authStatus, currentUser } from "@/lib/current-user";
 import { changedRows, mayAccessPushDevice } from "@/lib/installation-ownership";
 import { UPSERT_PUSH_SUBSCRIPTION_SQL, WebPushProvider, validSubscription } from "@/lib/push";
 
@@ -13,7 +13,7 @@ const time = (value: unknown, fallback: string) => typeof value === "string" && 
 
 export async function GET(request: Request) {
   try {
-    const user = await currentUser(request), db = getD1(), id = deviceId(request);
+    const user = await currentUser(request), db = getPrivateD1(), id = deviceId(request);
     if (!await mayAccessPushDevice(db, user.userId, id)) return Response.json({ error: "No se pudo verificar este dispositivo." }, { status: 403 });
     const [subscription, preferences] = await Promise.all([
       db.prepare("SELECT COUNT(*) count FROM push_subscriptions WHERE user_id=? AND device_id=? AND active=1").bind(user.userId, id).first<{ count: number }>(),
@@ -21,13 +21,13 @@ export async function GET(request: Request) {
     ]);
     return Response.json({ supported: Boolean(env.VAPID_PUBLIC_KEY), vapidPublicKey: env.VAPID_PUBLIC_KEY || "", subscribed: Boolean(subscription?.count), preferences: preferences || null });
   } catch (error) {
-    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo consultar el estado de las alertas." }, { status: authError(error) ? 401 : 500 });
+    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo consultar el estado de las alertas." }, { status: authStatus(error) });
   }
 }
 
 export async function POST(request: Request) {
   try {
-    const user = await currentUser(request), db = getD1(), id = deviceId(request);
+    const user = await currentUser(request), db = getPrivateD1(), id = deviceId(request);
     if (!validDevice(id)) return Response.json({ error: "Dispositivo inválido." }, { status: 400 });
     if (!await mayAccessPushDevice(db, user.userId, id)) return Response.json({ error: "No se pudo verificar este dispositivo." }, { status: 403 });
     const body = await request.json() as Record<string, unknown>, action = String(body.action || "");
@@ -64,6 +64,6 @@ export async function POST(request: Request) {
     return Response.json({ ok: true });
   } catch (error) {
     console.error("push_action_failed", error);
-    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo completar la acción de alertas." }, { status: authError(error) ? 401 : 500 });
+    return Response.json({ error: authError(error) ? "Iniciá sesión para continuar." : "No se pudo completar la acción de alertas." }, { status: authStatus(error) });
   }
 }

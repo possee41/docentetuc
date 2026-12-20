@@ -4,10 +4,11 @@
 // downloads images or copies article bodies.
 import { createHash } from 'node:crypto';
 import { NEWS_HTML_FEEDS } from '../lib/news-discovery.ts';
+import { NEWS_RETENTION_MS } from '../lib/news-retention.ts';
 
 export const NEWS_HTML_MAX_BYTES = 300_000;
 export const NEWS_HTML_MAX_ARTICLES = 20;
-export const NEWS_HTML_WINDOW_DAYS = 45;
+export const NEWS_HTML_WINDOW_DAYS = NEWS_RETENTION_MS / 86_400_000;
 export const NEWS_HTML_TIMEOUT_MS = 15_000;
 
 const MONTHS = { ene: 0, feb: 1, mar: 2, abr: 3, may: 4, jun: 5, jul: 6, ago: 7, sep: 8, set: 8, oct: 9, nov: 10, dic: 11 };
@@ -53,7 +54,7 @@ export function extractComTucumanArticles(html, feed, now = new Date()) {
   // with a different layout is a format failure, never an empty-success result.
   const blocks = [...html.matchAll(/<h2[^>]*class="[^"]*\bpost-title\b[^"]*"[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)];
   if (!blocks.length) throw Error('NEWS_HTML_FORMAT');
-  const windowStart = now.getTime() - NEWS_HTML_WINDOW_DAYS * 86_400_000;
+  const windowStart = now.getTime() - NEWS_RETENTION_MS;
   const windowEnd = now.getTime() + 86_400_000;
   const seen = new Set(), articles = [];
   let structural = 0, latest = 0;

@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "docentetuc-ai-route-workerd-test",
+  "main": "scripts/ai-route-workerd-test-worker.mjs",
+  "compatibility_date": "2026-05-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "preview_urls": false,
+  "vars": { "AUTH_DATABASE_BACKEND": "turso", "PUBLIC_APP_BACKEND": "turso", "PUBLIC_NEWS_BACKEND": "turso", "TURSO_LOCAL_SYNTHETIC_MODE": "true" }
+}

@@ -1,0 +1,34 @@
+{
+  "checkedAt": "2026-12-02T08:11:02.960Z",
+  "organization": "possee41",
+  "database": "docentetuc-public-test",
+  "platformTokenPresent": true,
+  "tokenValueIncluded": false,
+  "configuredScopeReportedByOperator": "group:default/read",
+  "requests": [
+    {
+      "method": "GET",
+      "resource": "/v1/organizations/{organizationSlug}/usage",
+      "status": 403,
+      "githubRunId": "46837582229",
+      "conclusion": "This token cannot read organization-wide usage."
+    },
+    {
+      "method": "GET",
+      "resource": "/v1/organizations/{organizationSlug}/databases/{databaseName}/usage",
+      "status": 200,
+      "githubRunId": "46838947787",
+      "conclusion": "Database-scoped monthly usage is available."
+    },
+    {
+      "method": "GET",
+      "resource": "/v1/organizations/{organizationSlug}/databases/{databaseName}/stats",
+      "status": 404,
+      "githubRunId": "46838947787",
+      "conclusion": "No query-level breakdown was available under this access path."
+    }
+  ],
+  "organizationBudgetEnforced": false,
+  "productionDatabaseAccessed": false,
+  "databaseWritesPerformedByTheseRequests": false
+}

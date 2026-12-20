@@ -1,0 +1,50 @@
+{
+  "checkedAt": "2026-12-02T08:11:02.96Z",
+  "organization": "possee41",
+  "database": "docentetuc-public-test",
+  "scope": "database-only",
+  "billingPeriod": "calendar month from 2026-12-01 UTC through check time",
+  "planAssumption": "Free",
+  "maxPercent": 75,
+  "metrics": [
+    {
+      "name": "rows_read",
+      "used": 326533,
+      "limit": 500000000,
+      "remaining": 499673467,
+      "percent": 0.065
+    },
+    {
+      "name": "rows_written",
+      "used": 181645,
+      "limit": 10000000,
+      "remaining": 9818355,
+      "percent": 1.816
+    },
+    {
+      "name": "storage_bytes",
+      "used": 90112,
+      "limit": 5000000000,
+      "remaining": 4999909888,
+      "percent": 0.002
+    },
+    {
+      "name": "bytes_synced",
+      "used": 0,
+      "limit": 3000000000,
+      "remaining": 3000000000,
+      "percent": 0
+    }
+  ],
+  "transfer": {
+    "input_bytes_count": 19583334,
+    "output_bytes_count": 1451385
+  },
+  "databaseStats": {
+    "status": "http-404"
+  },
+  "organizationBudgetEnforced": false,
+  "githubRunId": "46838947787",
+  "sourceSha": "5117646",
+  "note": "The database-scoped API succeeds; organizationBudgetEnforced is false because the token cannot read organization totals."
+}

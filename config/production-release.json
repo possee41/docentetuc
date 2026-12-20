@@ -1,0 +1,85 @@
+{
+  "integrationRef": "origin/release/production-consolidated-20261202",
+  "requiredEndpoints": [
+    "app/api/news/route.ts",
+    "app/api/admin/news/route.ts",
+    "app/api/boards/comunicados/route.ts",
+    "app/api/public-app/route.ts",
+    "app/api/app/route.ts",
+    "app/api/sync/route.ts",
+    "app/api/personalized/route.ts",
+    "app/api/search/route.ts",
+    "app/api/notices/route.ts",
+    "app/api/internal/news-discovery/route.ts"
+  ],
+  "requiredFeatures": [
+    "components/news-admin-panel.tsx",
+    "components/public-news.tsx",
+    "components/padrones-section.tsx",
+    "components/community-phase-3a.tsx",
+    "lib/recent-comunicados.ts",
+    "lib/junta-notices.ts",
+    "lib/ai-web.ts",
+    "lib/web-search.ts",
+    "lib/news-admin.ts",
+    "lib/news-auto-publish.ts",
+    "lib/news-discovery.ts",
+    "workers/news-only-gateway.mjs",
+    "workers/news-source-receiver.mjs",
+    "workers/source-import-gateway.mjs",
+    "migrations/0035_news_automation_control.sql",
+    "migrations/0036_news_sync_status.sql"
+  ],
+  "webConfig": "wrangler.cloudflare.jsonc",
+  "expectedAuthUrl": "https://docentetuc.com.ar",
+  "expectedDatabaseName": "docentetuc-db",
+  "expectedDatabaseId": "baaf5886-0123-4948-96da-aa7106424549",
+  "expectedCrons": [
+    "*/5 * * * *"
+  ],
+  "requiredArtifact": [
+    "dist/server/worker-entry.mjs",
+    "dist/server/index.js",
+    "dist/client/_next/static"
+  ],
+  "functionalTests": [
+    "lib/news-admin.test.ts",
+    "lib/news-discovery.test.ts",
+    "lib/public-news.test.ts",
+    "lib/board-page.test.ts",
+    "lib/legacy-recovery-ui.test.ts"
+  ],
+  "migrationDigest": "36a1f1e6f2fa31175c781d5cf8dc61d68ba2c36aaa7af5a5a21326fb38b6adab",
+  "migrationCount": 40,
+  "migrationBaseline": {
+    "ref": "origin/release/production-consolidated-20261202",
+    "count": 34,
+    "digest": "d80c092eb5149a82d32cf04b3d873897d139a9e79cde29f869be5bbec63a7d43"
+  },
+  "migrationAdditions": [
+    {
+      "path": "migrations/0036_news_sync_status.sql",
+      "sha256": "50a3348fc62d19a771b8ee6f9df3e1f2b70fcb69d121ddd037629b97d9a53d6c"
+    },
+    {
+      "path": "migrations/0037_turso_public_catalog_outbox.sql",
+      "sha256": "b21ce2a0d66fa2fdfedf080063cbb1da43326ba89ba8295d83185740f23bf5a7"
+    },
+    {
+      "path": "migrations/0038_turso_catalog_transfer_state.sql",
+      "sha256": "39bdc4f263d8042fb7f0d053eeedd7a11945d3f932037006e3d2ffc83d666ef3"
+    },
+    {
+      "path": "migrations/0039_turso_news_outbox_only.sql",
+      "sha256": "7a2870f9b7a82e34cb56fee04258dadd2a81b492b20c5f162ca92ea88d78a35e"
+    },
+    {
+      "path": "migrations/0040_admin_operations.sql",
+      "sha256": "33d51cc97b3dd421180b5441f34ca59297c3cdb093f2a9bf87e9a891e389b22f"
+    },
+    {
+      "path": "migrations/0041_admin_automation_lock.sql",
+      "sha256": "ee9f38aeb737c32b10d5f8b18a96158cc0d32f59b9081bf9d0d08a1760fb48ad"
+    }
+  ]
+}

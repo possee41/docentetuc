@@ -50,6 +50,7 @@ export function publicAuthStatus(configured: boolean, account: AuthenticatedAcco
 }
 
 export type SessionReader = (request: Request) => Promise<ValidatedSession>;
+export const AUTH_BACKEND_UNAVAILABLE = "AUTH_BACKEND_UNAVAILABLE";
 export type AccountAuthorization =
   | { authorized: true; account: AuthenticatedAccount }
   | { authorized: false; status: 401 | 403 };
@@ -63,7 +64,7 @@ export async function authenticatedAccountFromRequest(
   try {
     return accountFromValidatedSession(await readSession(request), now);
   } catch {
-    return null;
+    throw new Error(AUTH_BACKEND_UNAVAILABLE);
   }
 }
 

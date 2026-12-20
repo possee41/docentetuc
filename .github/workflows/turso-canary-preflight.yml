@@ -1,0 +1,66 @@
+name: Turso isolated canary preflight
+on:
+  push:
+    branches: [feat/turso-secondary-db]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cloudflare-account-resource-writes
+  cancel-in-progress: false
+jobs:
+  cloudflare-quota:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-canary-preflight]')))
+    uses: possee41/docentetuc/.github/workflows/cloudflare-quota-gate.yml@c1d3b679fc2d57ad8af01548f5b8b744eff1e9e9
+    with:
+      source: turso-isolated-canary
+      d1_run_rows_read: 50000
+      d1_run_rows_written: 0
+      worker_run_requests: 1
+    secrets: inherit
+  turso-quota:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-canary-preflight]')))
+    runs-on: ubuntu-latest
+    environment: TURSO_INIT_AUTH_TOKEN
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify platform token presence without printing it
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+        run: |
+          if [ -z "$TURSO_PLATFORM_READ_TOKEN" ]; then
+            echo "Turso Platform API token is unavailable."
+            exit 1
+          fi
+          echo "Turso Platform API token is available."
+      - name: Require organization-wide Turso quota headroom
+        env:
+          TURSO_PLATFORM_READ_TOKEN: ${{ secrets.TURSO_PLATFORM_READ_TOKEN }}
+          TURSO_ORGANIZATION_SLUG: possee41
+          TURSO_DATABASE_NAME: docentetuc-public-test
+          TURSO_USAGE_MAX_PERCENT: '75'
+        run: node scripts/check-turso-free-usage.mjs
+  synthetic-validation:
+    if: github.repository == 'possee41/docentetuc' && github.ref == 'refs/heads/feat/turso-secondary-db' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[turso-canary-preflight]')))
+    needs: [cloudflare-quota, turso-quota]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.19.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --experimental-strip-types --test lib/turso-public-catalog.test.ts

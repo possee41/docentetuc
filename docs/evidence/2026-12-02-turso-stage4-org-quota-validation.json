@@ -1,0 +1,94 @@
+{
+  "checkedAt": "2026-12-02T09:08:29.432Z",
+  "organization": "possee41",
+  "githubEnvironment": "TURSO_INIT_AUTH_TOKEN",
+  "githubSecretName": "TURSO_PLATFORM_READ_TOKEN",
+  "credentialValueIncluded": false,
+  "platformTokenMetadata": {
+    "tokenName": "docentetuc-analytics-org",
+    "organization": "possee41",
+    "groupRestricted": false,
+    "scopes": ["org:read"],
+    "githubSecretUpdatedAt": "2026-12-02T08:53:33Z"
+  },
+  "githubSecretPreflight": {
+    "runId": "46847339664",
+    "sourceSha": "97c7c6c1a5fcc162fcb3ea0453714f63a2696b23",
+    "tokenValidationHttp": 200,
+    "tokenMetadataHttp": 200,
+    "organizationUsageHttp": 403,
+    "databaseUsageHttp": 403,
+    "subscriptionHttp": 200,
+    "scope": "unavailable",
+    "guardDecision": "fail-closed",
+    "organizationBudgetEnforced": false
+  },
+  "operatorCliSessionReadOnly": {
+    "usageHttp": 200,
+    "subscriptionHttp": 200,
+    "authenticatedTokenValueIncluded": false,
+    "usage": {
+      "rows_read": 326535,
+      "rows_written": 181653,
+      "storage_bytes": 90112,
+      "bytes_synced": 0,
+      "input_bytes_count": 19584457,
+      "output_bytes_count": 1451385,
+      "databases": 1,
+      "locations": 2,
+      "groups": 0
+    },
+    "subscription": {
+      "apiPlan": "starter",
+      "freeTier": true,
+      "overages": false,
+      "timeline": "monthly",
+      "currentBillingPeriodStart": "2026-12-02T05:00:00Z",
+      "currentBillingPeriodEnd": "2027-01-01T05:00:00Z"
+    },
+    "freeTierLimits": {
+      "rows_read": 500000000,
+      "rows_written": 10000000,
+      "storage_bytes": 5000000000,
+      "bytes_synced": 3000000000
+    },
+    "remaining": {
+      "rows_read": 499673465,
+      "rows_written": 9818347,
+      "storage_bytes": 4999909888,
+      "bytes_synced": 3000000000
+    }
+  },
+  "workerGuardWithOperatorCliSession": {
+    "ok": true,
+    "organization": "possee41",
+    "plan": "starter",
+    "freeTier": true,
+    "overages": false,
+    "maxPercent": 75,
+    "metricsMatchOperatorCliSessionReadOnly": true,
+    "credentialValueIncluded": false,
+    "credentialPersisted": false,
+    "note": "Live guard path succeeded with the authenticated local CLI session. The GitHub org:read secret still receives HTTP 403 from usage endpoints and must remain fail-closed."
+  },
+  "cloudflare": {
+    "combinedCanaryRunId": "46847565722",
+    "combinedCanaryResult": "blocked-before-steps-by-juntas-production-environment-branch-policy",
+    "readOnlyAnalyticsRunId": "46847728572",
+    "readOnlyAnalyticsResult": {
+      "safeToStart": false,
+      "d1Reason": "ANALYTICS_STALE",
+      "d1RowsRead": 8520065,
+      "d1RowsWritten": 78204,
+      "d1MetricAgeMs": 5820987,
+      "d1MaximumAgeMs": 1800000,
+      "workersBudgetOk": true,
+      "storageStatus": "OK",
+      "sqlRowsQueried": false
+    }
+  },
+  "productionDatabaseAccessed": false,
+  "dataWritesPerformed": false,
+  "productionDeploymentPerformed": false,
+  "cronEnabled": false
+}

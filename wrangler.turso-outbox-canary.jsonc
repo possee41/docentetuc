@@ -1,0 +1,12 @@
+{
+  "name": "docentetuc-turso-outbox-canary",
+  "main": "workers/turso-public-catalog-outbox.mjs",
+  "compatibility_date": "2026-05-15",
+  "vars": { "TURSO_OUTBOX_SYNC_ENABLED": "false" },
+  "triggers": { "crons": [] },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "docentetuc-turso-outbox-canary-isolated",
+    "database_id": "00000000-0000-4000-8000-000000000000"
+  }]
+}

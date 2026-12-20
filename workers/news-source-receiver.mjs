@@ -3,6 +3,7 @@ import { importNewsCandidates, NEWS_SOURCES } from '../lib/news-discovery.ts';
 import { normalizeNewsSourceUrl } from '../lib/news-editorial.ts';
 import { configuredDatabaseBackend } from '../lib/private-auth-settings.ts';
 import { checkTursoFreeResourceBudget } from './turso-resource-budget.mjs';
+import { purgeExpiredNews } from '../lib/news-retention.ts';
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
 async function newsDatabase(env) {
  if(configuredDatabaseBackend(env)!=='turso') {
@@ -33,17 +34,26 @@ export function validNewsStatus(body){
 }
 // The collector's durable health is written only after authentication and the
 // same expiring lease that guarded the source reads. Never accept arbitrary SQL.
+// Each successful/failed status write also applies the 48h physical News
+// retention in the same private Turso database; its outbox triggers propagate
+// tombstones to the public projection without new schedules or HTTP requests.
 export async function storeNewsStatus(env,body){
  if(!validNewsStatus(body))throw Error('NEWS_STATUS_INVALID');
  const observedAt=new Date(body.observedAt).toISOString(),updatedAt=new Date().toISOString();
- const lastSuccess=body.status==='success'?observedAt:null;
  const store=await newsDatabase(env);
  try{
+  let retention, retentionFailed=false;
+  try{retention=await purgeExpiredNews(store.database,new Date(observedAt));}
+  catch{retentionFailed=true;}
+  const effectiveStatus=retentionFailed?'failed':body.status;
+  const lastSuccess=effectiveStatus==='success'?observedAt:null;
   await store.database.prepare(`INSERT INTO news_sync_status(id,last_attempt_at,last_successful_at,status,sources_json,pending_candidates,updated_at)
    VALUES(1,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
    last_successful_at=COALESCE(excluded.last_successful_at,news_sync_status.last_successful_at),
    status=excluded.status,sources_json=excluded.sources_json,pending_candidates=excluded.pending_candidates,updated_at=excluded.updated_at`)
-   .bind(observedAt,lastSuccess,body.status,JSON.stringify(body.sources),body.pendingCandidates,updatedAt).run();
+   .bind(observedAt,lastSuccess,effectiveStatus,JSON.stringify(body.sources),body.pendingCandidates,updatedAt).run();
+  if(retentionFailed)throw Error('NEWS_RETENTION_FAILED');
+  return retention;
  }finally{store.close();}
 }
 const newsReceiver = {async fetch(request,env){
@@ -57,8 +67,8 @@ const newsReceiver = {async fetch(request,env){
   body=JSON.parse(text+decoder.decode());
  }catch{return reply({error:'INVALID_JSON'},400);}
  if(body?.mode==='status'){
-  try{await storeNewsStatus(env,body);return reply({status:'OK'});}
-  catch(error){return reply({error:error?.message==='NEWS_STATUS_INVALID'?'INVALID_STATUS':'NEWS_STATUS_PERSISTENCE_FAILED'},error?.message==='NEWS_STATUS_INVALID'?400:503);}
+  try{const retention=await storeNewsStatus(env,body);return reply({status:'OK',retention});}
+  catch(error){return reply({error:error?.message==='NEWS_STATUS_INVALID'?'INVALID_STATUS':error?.message==='NEWS_RETENTION_FAILED'?'NEWS_RETENTION_FAILED':'NEWS_STATUS_PERSISTENCE_FAILED'},error?.message==='NEWS_STATUS_INVALID'?400:503);}
  }
  if(!body||!Array.isArray(body.articles)||body.articles.length<1||body.articles.length>5||body.maxCandidates!==1)return reply({error:'INVALID_BATCH'},400);
  const articles=[];

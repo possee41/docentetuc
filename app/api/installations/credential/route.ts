@@ -1,4 +1,4 @@
-import { getD1 } from "@/db";
+import { getPrivateD1 } from "@/db";
 import { hasInstallationCredentialsSchema } from "@/lib/auth-schema";
 import { hashInstallationSecret, createInstallationSecret, installationIdForProof, installationProofCookies, installationProofFor } from "@/lib/installation-ownership";
 import { validInstallationId } from "@/lib/identity-link";
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   if (!isSameOriginMutation(request)) return Response.json({ error: "Solicitud no válida." }, { status: 403 });
   try {
-    const db = getD1(), deviceId = request.headers.get("x-docentetuc-device") || "";
+    const db = getPrivateD1(), deviceId = request.headers.get("x-docentetuc-device") || "";
     if (!await hasInstallationCredentialsSchema(db)) return Response.json({ status: "unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
 
     if (validInstallationId(deviceId)) {
