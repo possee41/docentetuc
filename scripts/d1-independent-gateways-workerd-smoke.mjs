@@ -71,20 +71,21 @@ const request = (worker, path, body, gateOwner = owner) => worker.fetch(`https:/
   method: "POST", headers: { authorization: `Bearer ${secret}`, "content-type": "application/json", "x-import-gate-owner": gateOwner },
   body: JSON.stringify(body),
 });
+const startWorker = () => unstable_dev("fixtures/synthetic-turso-gateway.mjs", {
+  config: "wrangler.gateways-independent.local.jsonc", local: true, bundle: true,
+  ip: "127.0.0.1", port: 0, inspectorPort: 0, logLevel: "none",
+  experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
+  vars: {
+    AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: url,
+    TURSO_PRIVATE_AUTH_TOKEN: "synthetic-private-token", TURSO_PLATFORM_READ_TOKEN: "synthetic-platform-token",
+    TURSO_PLATFORM_API_BASE: `http://127.0.0.1:${port}`, TURSO_LOCAL_SYNTHETIC_MODE: "true",
+    IMPORT_GATE_LEASE_REQUIRED: "true", IMPORT_DATABASE_NAME: "synthetic-private", IMPORT_DATABASE_ID: "synthetic-id",
+    FDCI_IMPORT_SECRET: secret,
+  },
+});
 let worker;
 try {
-  worker = await unstable_dev("fixtures/synthetic-turso-gateway.mjs", {
-    config: "wrangler.gateways-independent.local.jsonc", local: true, bundle: true,
-    ip: "127.0.0.1", port: 0, inspectorPort: 0, logLevel: "none",
-    experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
-    vars: {
-      AUTH_DATABASE_BACKEND: "turso", TURSO_PRIVATE_DATABASE_URL: url,
-      TURSO_PRIVATE_AUTH_TOKEN: "synthetic-private-token", TURSO_PLATFORM_READ_TOKEN: "synthetic-platform-token",
-      TURSO_PLATFORM_API_BASE: `http://127.0.0.1:${port}`, TURSO_LOCAL_SYNTHETIC_MODE: "true",
-      IMPORT_GATE_LEASE_REQUIRED: "true", IMPORT_DATABASE_NAME: "synthetic-private", IMPORT_DATABASE_ID: "synthetic-id",
-      FDCI_IMPORT_SECRET: secret,
-    },
-  });
+  worker = await startWorker();
   const identity = await worker.fetch("https://gateway.local/api/internal/import-identity?source=fdci", {
     headers: { authorization: `Bearer ${secret}` },
   });
@@ -107,6 +108,10 @@ try {
   assert.equal(close.status, 200, await close.clone().text());
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM import_gate_lease").get().n, 0);
 
+  // El presupuesto y la identidad se cachean 60 s por isolate (decisión revisada
+  // de default). Un isolate nuevo verifica que el guard bloquea antes de abrir SQL.
+  await worker.stop();
+  worker = await startWorker();
   budgetRowsRead = 400_000_000;
   const beforeBudgetBlock = metrics.sqlRequests;
   const blocked = await worker.fetch("https://gateway.local/api/internal/import-identity?source=fdci", {
